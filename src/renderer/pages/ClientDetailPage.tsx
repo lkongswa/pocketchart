@@ -1121,7 +1121,7 @@ const ClientDetailPage: React.FC = () => {
   ] as const).filter((c) => !c.complete).map((c) => c.label);
 
   // Treatment-plan cert stats (from compliance tracking)
-  const certThru = compliance?.next_recert_due ? new Date(compliance.next_recert_due) : null;
+  const certThru = compliance?.next_recert_due ? new Date(compliance.next_recert_due.slice(0, 10) + 'T00:00:00') : null;
   const certDaysLeft = certThru ? Math.ceil((certThru.getTime() - Date.now()) / 86400000) : null;
   const treatmentStats: StoryStat[] = [];
   if (certThru) {

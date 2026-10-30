@@ -51,6 +51,20 @@ export const FIELD_PATTERNS = {
 };
 
 /**
+ * Prefix marking a single line of section content as switched off in the editor.
+ * Hidden lines stay in the template (so they can be switched back on) but never render.
+ */
+export const INTAKE_LINE_OFF_MARKER = '~off~ ';
+
+/** Drop lines the user switched off in the template editor. */
+export function stripDisabledLines(content: string): string {
+  return content
+    .split('\n')
+    .filter((line) => !line.startsWith(INTAKE_LINE_OFF_MARKER))
+    .join('\n');
+}
+
+/**
  * Replace template variables with actual values.
  * Used by both PDF generation (main) and HTML preview (renderer).
  */
@@ -60,7 +74,7 @@ export function replaceVariables(
   client?: Partial<ClientInfo>,
 ): string {
   const now = new Date();
-  let result = content;
+  let result = stripDisabledLines(content);
 
   // Practice variables
   result = result.replace(/\{\{practice_name\}\}/g, practice.name || '');

@@ -24,6 +24,8 @@ import CptCombobox from './CptCombobox';
 import PhysicianCombobox from './PhysicianCombobox';
 import PhysicianDirectoryModal from './PhysicianDirectoryModal';
 import type { Physician } from '../../shared/types';
+import { PLACE_OF_SERVICE_OPTIONS, parseModifiers } from '../../shared/billingOptions';
+import ModifierChips from './ModifierChips';
 
 // Auto-capitalize names: "john doe" → "John Doe", handles hyphens/apostrophes
 const titleCase = (str: string): string =>
@@ -116,6 +118,8 @@ interface FormData {
   primary_dx_description: string;
   secondary_dx_entries: SecondaryDxEntry[];
   default_cpt_code: string;
+  default_place_of_service: string;
+  default_modifiers: string; // JSON array
   insurance_payer: string;
   insurance_member_id: string;
   insurance_group: string;
@@ -169,6 +173,8 @@ const emptyForm: FormData = {
   primary_dx_description: '',
   secondary_dx_entries: [],
   default_cpt_code: '',
+  default_place_of_service: '',
+  default_modifiers: '',
   insurance_payer: '',
   insurance_member_id: '',
   insurance_group: '',
@@ -260,6 +266,8 @@ const ClientFormModal: React.FC<ClientFormModalProps> = ({
         primary_dx_description: client.primary_dx_description,
         secondary_dx_entries: secDx,
         default_cpt_code: client.default_cpt_code,
+        default_place_of_service: client.default_place_of_service || '',
+        default_modifiers: client.default_modifiers || '',
         insurance_payer: client.insurance_payer,
         insurance_member_id: client.insurance_member_id,
         insurance_group: client.insurance_group,
@@ -754,6 +762,27 @@ const ClientFormModal: React.FC<ClientFormModalProps> = ({
                   value={form.default_cpt_code}
                   onChange={(code) => setForm(prev => ({ ...prev, default_cpt_code: code }))}
                   placeholder="Search CPT code..."
+                />
+              </div>
+              <div>
+                <label className="label" htmlFor="default_place_of_service">Default Place of Service</label>
+                <select
+                  id="default_place_of_service"
+                  className="select"
+                  value={form.default_place_of_service || '11'}
+                  onChange={(e) => setForm(prev => ({ ...prev, default_place_of_service: e.target.value }))}
+                >
+                  {PLACE_OF_SERVICE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="label">Default Modifiers</label>
+                <ModifierChips
+                  value={parseModifiers(form.default_modifiers)}
+                  onChange={(next) => setForm(prev => ({ ...prev, default_modifiers: next.length ? JSON.stringify(next) : '' }))}
+                  hint={false}
                 />
               </div>
               <div className="relative">

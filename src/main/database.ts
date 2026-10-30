@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { DEFAULT_INTAKE_TEMPLATES } from '../shared/intakeTemplates';
+import { computeRecertDue } from '../shared/recert';
 // V2: Using better-sqlite3 for plaintext mode. @journeyapps/sqlcipher is kept as a dependency
 // for future encryption re-enablement but is not used in V2.
 // Alias for compatibility with existing code that references SqlcipherDatabase
@@ -2629,6 +2630,65 @@ function runMigrations(): void {
         }
       },
     },
+    {
+      version: 77,
+      description: 'Backfill recert due dates from each active client\'s latest signed eval',
+      up: () => {
+        // Recert dates used to be set only by the manual "reset" button, so most clients
+        // had none. Seed them from the latest signed initial eval / re-eval. Only fills
+        // EMPTY due dates — a date someone already set by hand is left alone.
+        // Best-effort: a backfill failure must never block startup.
+        try {
+          const latestEvals = db.prepare(`
+            SELECT e.client_id, e.eval_date, e.content
+            FROM evaluations e
+            JOIN clients c ON c.id = e.client_id
+            WHERE e.deleted_at IS NULL AND e.signed_at IS NOT NULL AND e.signed_at != ''
+              AND COALESCE(e.eval_type, 'initial') IN ('initial', 'reassessment')
+              AND c.deleted_at IS NULL AND c.status = 'active'
+              AND e.eval_date = (
+                SELECT MAX(e2.eval_date) FROM evaluations e2
+                WHERE e2.client_id = e.client_id AND e2.deleted_at IS NULL
+                  AND e2.signed_at IS NOT NULL AND e2.signed_at != ''
+                  AND COALESCE(e2.eval_type, 'initial') IN ('initial', 'reassessment')
+              )
+            GROUP BY e.client_id
+          `).all() as Array<{ client_id: number; eval_date: string; content: string }>;
+
+          const getRow = db.prepare('SELECT next_recert_due, recert_day_threshold FROM compliance_tracking WHERE client_id = ?');
+          const insertRow = db.prepare('INSERT INTO compliance_tracking (client_id) VALUES (?)');
+          const setDates = db.prepare(`
+            UPDATE compliance_tracking SET last_recert_date = ?, next_recert_due = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE client_id = ? AND next_recert_due IS NULL
+          `);
+          for (const ev of latestEvals) {
+            if (!ev.eval_date) continue;
+            let row = getRow.get(ev.client_id) as { next_recert_due: string | null; recert_day_threshold: number } | undefined;
+            if (!row) {
+              insertRow.run(ev.client_id);
+              row = getRow.get(ev.client_id) as typeof row;
+            }
+            if (!row || row.next_recert_due) continue;
+            setDates.run(ev.eval_date, computeRecertDue(ev.eval_date, ev.content, row.recert_day_threshold), ev.client_id);
+          }
+        } catch (err) {
+          console.error('[migration 77] recert backfill skipped:', err);
+        }
+      },
+    },
+    {
+      version: 78,
+      description: 'Client billing defaults: place of service + modifiers (pre-fill new notes)',
+      up: () => {
+        if (!columnExists('clients', 'default_place_of_service')) {
+          db.prepare("ALTER TABLE clients ADD COLUMN default_place_of_service TEXT DEFAULT ''").run();
+        }
+        // JSON array of modifier codes, e.g. ["GN"]
+        if (!columnExists('clients', 'default_modifiers')) {
+          db.prepare("ALTER TABLE clients ADD COLUMN default_modifiers TEXT DEFAULT ''").run();
+        }
+      },
+    },
   ];
 
   const pendingMigrations = migrations.filter((m) => m.version > currentVersion);
@@ -2887,7 +2947,7 @@ function createTables(): void {
 // ── Backup, Restore & Integrity Functions ──
 
 // Must track the highest migration version above — used by the backup restore-compatibility check.
-const LATEST_SCHEMA_VERSION = 76;
+const LATEST_SCHEMA_VERSION = 77;
 
 /**
  * Run PRAGMA quick_check — a fast consistency check on every launch.

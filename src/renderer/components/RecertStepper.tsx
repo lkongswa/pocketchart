@@ -13,6 +13,8 @@ interface RecertStepperProps {
   /** Opens the fax review modal for the current eval. When provided, the Send step
    *  faxes to the MD instead of only marking-as-sent manually. */
   onFax?: () => void;
+  /** Override the next recert due date (YYYY-MM-DD). Renders the due date as an editable field. */
+  onSetDueDate?: (dueDate: string) => void;
 }
 
 type StepKey = 'eval' | 'not_sent' | 'sent' | 'received';
@@ -49,14 +51,19 @@ function getStepState(stepIdx: number, currentIdx: number): 'completed' | 'curre
   return 'future';
 }
 
+/** Parses YYYY-MM-DD as a LOCAL date (bare ISO dates parse as UTC and show a day early in the US). */
+function localDate(iso: string | null): Date | null {
+  return iso ? new Date(iso.slice(0, 10) + 'T00:00:00') : null;
+}
+
 function computeTimeProgress(compliance: ComplianceTracking) {
-  const lastRecert = compliance.last_recert_date ? new Date(compliance.last_recert_date) : null;
-  const nextDue = compliance.next_recert_due ? new Date(compliance.next_recert_due) : null;
-  if (!lastRecert || !nextDue) return { percent: 0, daysLeft: null, urgency: 'calm' as const, dueDate: nextDue };
+  const lastRecert = localDate(compliance.last_recert_date);
+  const nextDue = localDate(compliance.next_recert_due);
+  if (!nextDue) return { percent: 0, daysLeft: null, urgency: 'calm' as const, dueDate: nextDue };
 
   const now = new Date();
-  const totalSpan = nextDue.getTime() - lastRecert.getTime();
-  const elapsed = now.getTime() - lastRecert.getTime();
+  const totalSpan = lastRecert ? nextDue.getTime() - lastRecert.getTime() : 0;
+  const elapsed = lastRecert ? now.getTime() - lastRecert.getTime() : 0;
   const percent = totalSpan > 0 ? Math.min(100, Math.max(0, (elapsed / totalSpan) * 100)) : 0;
   const daysLeft = Math.ceil((nextDue.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
 
@@ -88,7 +95,7 @@ const URGENCY_TEXT: Record<string, string> = {
 };
 
 export default function RecertStepper({
-  compliance, hasEval, compact, onAdvanceStatus, onClearEvalGate, onResetRecert, onEditSettings, onFax,
+  compliance, hasEval, compact, onAdvanceStatus, onClearEvalGate, onResetRecert, onEditSettings, onFax, onSetDueDate,
 }: RecertStepperProps) {
   const signatureStatus = compliance.recert_md_signature_status || 'not_sent';
   const evalCleared = !!compliance.recert_eval_cleared;
@@ -227,10 +234,32 @@ export default function RecertStepper({
             <span className={`text-[10px] ${URGENCY_TEXT[urgency]}`}>
               {daysLeft <= 0 ? 'OVERDUE' : `Due in ${daysLeft} day${daysLeft !== 1 ? 's' : ''}`}
             </span>
-            <span className="text-[10px] text-[var(--color-text-secondary)]">
-              {dueDate.toLocaleDateString()}
-            </span>
+            {onSetDueDate ? (
+              <input
+                type="date"
+                className="text-[10px] bg-transparent border-b border-dashed border-gray-300 hover:border-teal-400 focus:border-teal-500 focus:outline-none cursor-pointer text-[var(--color-text-secondary)]"
+                value={(compliance.next_recert_due || '').slice(0, 10)}
+                title="Change the recert due date"
+                onChange={(e) => { if (e.target.value) onSetDueDate(e.target.value); }}
+              />
+            ) : (
+              <span className="text-[10px] text-[var(--color-text-secondary)]">
+                {dueDate.toLocaleDateString()}
+              </span>
+            )}
           </div>
+        </div>
+      )}
+
+      {!dueDate && currentIdx > 0 && onSetDueDate && (
+        <div className="mb-2 px-1 flex items-center justify-between">
+          <span className="text-[10px] text-[var(--color-text-secondary)]">No recert due date</span>
+          <input
+            type="date"
+            className="text-[10px] bg-transparent border-b border-dashed border-gray-300 hover:border-teal-400 focus:border-teal-500 focus:outline-none cursor-pointer text-[var(--color-text-secondary)]"
+            title="Set the recert due date"
+            onChange={(e) => { if (e.target.value) onSetDueDate(e.target.value); }}
+          />
         </div>
       )}
 

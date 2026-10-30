@@ -26,6 +26,7 @@ import { generateIntakePdf } from './intakeFormGenerator';
 import { buildNotePdf, buildEvalPdf, buildBulkNotesPdf, buildSignatureLogPdf } from './notePdfGenerator';
 import type { NoteRow, EvalRow, PatientInfo, EntityInfo, GoalInfo } from './notePdfGenerator';
 import { DEFAULT_INTAKE_TEMPLATES } from '../shared/intakeTemplates';
+import { computeRecertDue, evalStartsCertPeriod } from '../shared/recert';
 import { FaxRouter, matchFaxToClient, normalizeFaxNumber, type FaxProviderType } from './fax';
 import { MessagingRouter, sendDueReminders, sendReminderForAppointment, DEFAULT_REMINDER_TEMPLATES, DEFAULT_INVOICE_EMAIL_TEMPLATE, mergeInvoiceTemplate, buildInvoiceEmailHtml, DEFAULT_INTAKE_EMAIL_TEMPLATE, mergeIntakeTemplate, buildIntakeEmailHtml, buildDocumentsEmailHtml, type EmailProviderType, type SmsProviderType } from './messaging';
 import { NOTE_FORMAT_SECTIONS, DISCHARGE_REASON_LABELS, DISCHARGE_GOAL_STATUS_LABELS, DISCHARGE_RECOMMENDATION_LABELS, INVOICE_COLUMNS, ENTITY_INVOICE_DEFAULT_COLUMNS, CLIENT_INVOICE_DEFAULT_COLUMNS, parseInvoiceColumns, clientCcList } from '../shared/types';
@@ -1214,8 +1215,9 @@ function registerIpcHandlers() {
         other_accident, claim_accept_assignment, patient_signature_source, insured_signature_source,
         prior_auth_number, additional_claim_info, service_facility_name, service_facility_npi,
         status, discipline,
-        send_appointment_reminders, reminder_channel, sms_consent_at, additional_emails)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        send_appointment_reminders, reminder_channel, sms_consent_at, additional_emails,
+        default_place_of_service, default_modifiers)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       data.first_name, data.last_name, data.dob, data.phone, data.email, data.address,
       data.city || '', data.state || '', data.zip || '', data.gender || '', data.mrn || '',
@@ -1236,7 +1238,8 @@ function registerIpcHandlers() {
       data.service_facility_name || '', data.service_facility_npi || '',
       data.status || 'active', data.discipline,
       data.send_appointment_reminders ? 1 : 0, data.reminder_channel || 'sms', data.sms_consent_at || null,
-      data.additional_emails || ''
+      data.additional_emails || '',
+      data.default_place_of_service || '', data.default_modifiers || ''
     );
     const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(result.lastInsertRowid) as any;
     auditLog({ actionType: 'client_created', entityType: 'client', entityId: client.id, clientId: client.id });
@@ -1252,7 +1255,8 @@ function registerIpcHandlers() {
       'subscriber_dob','referring_physician','referring_npi','referring_physician_qualifier','referral_source',
       'onset_date','onset_qualifier','employment_related','auto_accident','auto_accident_state','other_accident',
       'claim_accept_assignment','patient_signature_source','insured_signature_source','prior_auth_number',
-      'additional_claim_info','service_facility_name','service_facility_npi','status','discipline'];
+      'additional_claim_info','service_facility_name','service_facility_npi','status','discipline',
+      'default_place_of_service','default_modifiers'];
     const changedFields: string[] = [];
     if (before) {
       for (const key of auditKeys) {
@@ -1273,6 +1277,7 @@ function registerIpcHandlers() {
         prior_auth_number=?, additional_claim_info=?, service_facility_name=?, service_facility_npi=?,
         status=?, discipline=?,
         send_appointment_reminders=?, reminder_channel=?, sms_consent_at=?, additional_emails=?,
+        default_place_of_service=?, default_modifiers=?,
         updated_at=CURRENT_TIMESTAMP
       WHERE id=? AND deleted_at IS NULL
     `).run(
@@ -1296,6 +1301,8 @@ function registerIpcHandlers() {
       data.status, data.discipline,
       data.send_appointment_reminders ? 1 : 0, data.reminder_channel || 'sms', data.sms_consent_at || null,
       data.additional_emails ?? before?.additional_emails ?? '',
+      data.default_place_of_service ?? before?.default_place_of_service ?? '',
+      data.default_modifiers ?? before?.default_modifiers ?? '',
       id
     );
 
@@ -2314,6 +2321,52 @@ function registerIpcHandlers() {
     return buildSignatureLogPdf({ log, practice, logoBase64: getLogoBase64() });
   });
 
+  /** Compliance row for the client, created with defaults if missing (same as compliance:getByClient). */
+  function ensureComplianceRow(clientId: number): any {
+    let row = db.prepare('SELECT * FROM compliance_tracking WHERE client_id = ?').get(clientId) as any;
+    if (!row) {
+      db.prepare('INSERT INTO compliance_tracking (client_id) VALUES (?)').run(clientId);
+      row = db.prepare('SELECT * FROM compliance_tracking WHERE client_id = ?').get(clientId);
+    }
+    return row;
+  }
+
+  /**
+   * A signed initial eval / re-eval starts a new certification period: last recert =
+   * eval date, next due = eval date + plan-of-care duration (capped at the client's
+   * recert threshold). An older eval signed late never moves a newer period backwards.
+   * The user can still override the due date (compliance:setRecertDue).
+   */
+  function applyRecertFromSignedEval(evalId: number) {
+    try {
+      updateRecertFromEval(evalId);
+    } catch (err) {
+      // Never block signing on a compliance bookkeeping failure.
+      console.error('[recert] failed to update recert dates from eval', evalId, err);
+    }
+  }
+
+  function updateRecertFromEval(evalId: number) {
+    const ev =db.prepare('SELECT id, client_id, eval_date, eval_type, content FROM evaluations WHERE id = ?').get(evalId) as any;
+    if (!ev?.eval_date || !evalStartsCertPeriod(ev.eval_type)) return;
+    const row = ensureComplianceRow(ev.client_id);
+    if (row.last_recert_date && row.last_recert_date > ev.eval_date) return;
+    const due = computeRecertDue(ev.eval_date, ev.content, row.recert_day_threshold);
+    db.prepare(`
+      UPDATE compliance_tracking
+      SET last_recert_date = ?,
+          next_recert_due = ?,
+          recert_md_signature_received = 0,
+          recert_md_signature_status = 'not_sent',
+          recert_md_signature_sent_at = NULL,
+          recert_eval_cleared = 0,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE client_id = ?
+    `).run(ev.eval_date, due, ev.client_id);
+    auditLog({ actionType: 'recert_due_changed', entityType: 'compliance', clientId: ev.client_id,
+      detail: { previous_due: row.next_recert_due || null, new_due: due, source: 'eval_signed', eval_id: ev.id } });
+  }
+
   safeHandle('evaluations:create', (_event, data) => {
     const result = db.prepare(`
       INSERT INTO evaluations (client_id, eval_date, discipline, content, signed_at,
@@ -2329,6 +2382,7 @@ function registerIpcHandlers() {
       db.prepare('UPDATE evaluations SET content_hash = ? WHERE id = ?').run(hash, evalRecord.id);
       auditLog({ actionType: 'eval_created', entityType: 'evaluation', entityId: evalRecord.id, clientId: data.client_id, contentHash: hash });
       auditLog({ actionType: 'eval_signed', entityType: 'evaluation', entityId: evalRecord.id, clientId: data.client_id, contentHash: hash });
+      applyRecertFromSignedEval(evalRecord.id);
     } else {
       auditLog({ actionType: 'eval_created', entityType: 'evaluation', entityId: evalRecord.id, clientId: data.client_id });
     }
@@ -2359,6 +2413,7 @@ function registerIpcHandlers() {
       const hash = computeContentHash(JSON.parse(data.content || '{}'));
       db.prepare('UPDATE evaluations SET content_hash = ? WHERE id = ?').run(hash, id);
       auditLog({ actionType: 'eval_signed', entityType: 'evaluation', entityId: id, clientId, contentHash: hash });
+      applyRecertFromSignedEval(id);
 
       // NOTE: Compliance visit counter is NOT incremented here.
       // If the eval has an attached session note, notes:create handles the +1.
@@ -8153,6 +8208,35 @@ function registerIpcHandlers() {
       WHERE client_id = ?
     `).run(now, now, clientId);
     return db.prepare('SELECT * FROM compliance_tracking WHERE client_id = ?').get(clientId);
+  });
+
+  // Manual override of the auto-computed recert due date (set when an eval is signed).
+  safeHandle('compliance:setRecertDue', (_event, clientId: number, dueDate: string) => {
+    requireTier('basic');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate || '')) throw new Error('Invalid recert due date');
+    const before = ensureComplianceRow(clientId);
+    db.prepare(`
+      UPDATE compliance_tracking
+      SET next_recert_due = ?,
+          last_recert_date = COALESCE(last_recert_date, ?),
+          updated_at = CURRENT_TIMESTAMP
+      WHERE client_id = ?
+    `).run(dueDate, new Date().toISOString().slice(0, 10), clientId);
+    auditLog({ actionType: 'recert_due_changed', entityType: 'compliance', clientId,
+      detail: { previous_due: before.next_recert_due || null, new_due: dueDate, source: 'manual' } });
+    return db.prepare('SELECT * FROM compliance_tracking WHERE client_id = ?').get(clientId);
+  });
+
+  safeHandle('compliance:listRecertsDue', (_event, throughDate: string) => {
+    requireTier('basic');
+    return db.prepare(`
+      SELECT ct.client_id, c.first_name, c.last_name, ct.next_recert_due, ct.last_recert_date
+      FROM compliance_tracking ct
+      JOIN clients c ON c.id = ct.client_id
+      WHERE ct.tracking_enabled = 1 AND c.deleted_at IS NULL AND c.status = 'active'
+        AND ct.next_recert_due IS NOT NULL AND ct.next_recert_due <= ?
+      ORDER BY ct.next_recert_due
+    `).all(throughDate);
   });
 
   safeHandle('compliance:updateSignatureStatus', (_event, clientId: number, status: string) => {

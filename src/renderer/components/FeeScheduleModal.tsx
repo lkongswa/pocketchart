@@ -10,7 +10,7 @@ interface FeeScheduleModalProps {
 }
 
 // Common CPT codes for therapy with suggested descriptions
-const CPT_PRESETS = [
+export const CPT_PRESETS = [
   { code: '97110', description: 'Therapeutic exercises', defaultUnits: 1, suggestedAmount: 50 },
   { code: '97112', description: 'Neuromuscular reeducation', defaultUnits: 1, suggestedAmount: 50 },
   { code: '97116', description: 'Gait training', defaultUnits: 1, suggestedAmount: 50 },

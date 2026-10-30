@@ -154,6 +154,15 @@ export default function ComplianceSection({ clientId, card }: ComplianceSectionP
     }
   };
 
+  const handleSetRecertDue = async (dueDate: string) => {
+    try {
+      await window.api.compliance.setRecertDue(clientId, dueDate);
+      loadCompliance();
+    } catch (err) {
+      console.error('Failed to set recert due date:', err);
+    }
+  };
+
   const handleUpdateSignatureStatus = async (newStatus: RecertSignatureStatus) => {
     try {
       await window.api.compliance.updateSignatureStatus(clientId, newStatus);
@@ -295,7 +304,7 @@ export default function ComplianceSection({ clientId, card }: ComplianceSectionP
 
   // Progress status
   const progressDue = compliance.next_progress_due ? new Date(compliance.next_progress_due) : null;
-  const recertDue = compliance.next_recert_due ? new Date(compliance.next_recert_due) : null;
+  const recertDue = compliance.next_recert_due ? new Date(compliance.next_recert_due.slice(0, 10) + 'T00:00:00') : null;
   const now = new Date();
   const progressOverdue = progressDue && progressDue < now;
   const recertOverdue = recertDue && recertDue < now;
@@ -355,6 +364,7 @@ export default function ComplianceSection({ clientId, card }: ComplianceSectionP
           onAdvanceStatus={handleUpdateSignatureStatus}
           onClearEvalGate={handleClearEvalGate}
           onResetRecert={handleResetRecertCounter}
+          onSetDueDate={handleSetRecertDue}
           onEditSettings={() => setEditing(true)}
           onFax={handleOpenFax}
         />
@@ -431,6 +441,7 @@ export default function ComplianceSection({ clientId, card }: ComplianceSectionP
           onAdvanceStatus={handleUpdateSignatureStatus}
           onClearEvalGate={handleClearEvalGate}
           onResetRecert={handleResetRecertCounter}
+          onSetDueDate={handleSetRecertDue}
           onEditSettings={() => setEditing(true)}
           onFax={handleOpenFax}
         />

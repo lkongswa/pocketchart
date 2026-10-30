@@ -300,6 +300,8 @@ export interface Client {
   primary_dx_description: string;
   secondary_dx: string; // JSON array
   default_cpt_code: string;
+  default_place_of_service: string;          // POS code pre-filled on new notes ('' = Office)
+  default_modifiers: string;                 // JSON array of modifier codes pre-filled on new notes
   insurance_payer: string;
   insurance_member_id: string;
   insurance_group: string;
@@ -925,6 +927,15 @@ export interface ComplianceTracking {
   physician_order_document_id: number | null;
   created_at: string;
   updated_at: string;
+}
+
+/** A client whose recertification is coming due (Documentation Queue). */
+export interface RecertDueRow {
+  client_id: number;
+  first_name: string;
+  last_name: string;
+  next_recert_due: string;
+  last_recert_date: string | null;
 }
 
 // ── Staged Goals & Progress Report Types ──
@@ -2441,6 +2452,10 @@ export interface PocketChartAPI {
     setVisitCount: (clientId: number, count: number) => Promise<ComplianceTracking>;
     resetProgressCounter: (clientId: number) => Promise<ComplianceTracking>;
     resetRecertCounter: (clientId: number) => Promise<ComplianceTracking>;
+    /** Manually override the next recert due date (YYYY-MM-DD). */
+    setRecertDue: (clientId: number, dueDate: string) => Promise<ComplianceTracking>;
+    /** Active, tracked clients whose recert is due on/before `throughDate` (YYYY-MM-DD). */
+    listRecertsDue: (throughDate: string) => Promise<RecertDueRow[]>;
     updateSignatureStatus: (clientId: number, status: RecertSignatureStatus) => Promise<ComplianceTracking>;
     clearEvalGate: (clientId: number, cleared: boolean) => Promise<ComplianceTracking>;
     getAlerts: () => Promise<ComplianceAlert[]>;

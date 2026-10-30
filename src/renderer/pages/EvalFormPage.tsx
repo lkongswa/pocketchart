@@ -40,6 +40,8 @@ import SignConfirmDialog from '../components/SignConfirmDialog';
 import EvalSectionWrapper from '../components/EvalSectionWrapper';
 import EvalOutlineNav from '../components/EvalOutlineNav';
 import CptCombobox from '../components/CptCombobox';
+import ModifierChips from '../components/ModifierChips';
+import { parseModifiers } from '../../shared/billingOptions';
 import { validateEightMinuteRule, appliesTo as eightMinRuleApplies, formatIndicatorSummary, calculateTreatmentMinutes } from '../../shared/eightMinuteRule';
 import { checkDisciplineCptMismatch, formatMismatchWarning } from '../../shared/cptDisciplineMap';
 import SmartTextarea from '../components/SmartTextarea';
@@ -198,15 +200,6 @@ const EMPTY_SESSION_NOTE: SessionNoteData = {
   plan: '',
 };
 
-const MODIFIER_OPTIONS = [
-  { value: 'GN', label: 'GN - Speech-Language Pathology', tooltip: 'Services delivered under a speech-language pathology plan of care.' },
-  { value: 'GO', label: 'GO - Occupational Therapy', tooltip: 'Services delivered under an occupational therapy plan of care.' },
-  { value: 'GP', label: 'GP - Physical Therapy', tooltip: 'Services delivered under a physical therapy plan of care.' },
-  { value: '59', label: '59 - Distinct Procedural Service', tooltip: 'Procedure/service distinct from other services on the same day.' },
-  { value: 'KX', label: 'KX - Requirements Met', tooltip: 'Medicare therapy threshold requirements met; services are medically necessary.' },
-  { value: '76', label: '76 - Repeat Procedure Same Physician', tooltip: 'Procedure repeated by the same physician on the same day.' },
-  { value: 'CO', label: 'CO - Concurrent Outpatient Rehab', tooltip: 'Concurrent outpatient rehabilitation services.' },
-];
 
 const SOAP_SECTION_TINT: Record<SOAPSection, string> = {
   S: 'bg-sky-50/50',
@@ -911,6 +904,13 @@ export default function EvalFormPage() {
       if (practiceData) setPracticeInfo(practiceData);
 
       const discipline = clientData.discipline as Discipline;
+
+      // Pre-fill billing defaults from client setup (a saved eval's own values override below)
+      if (clientData.default_place_of_service) {
+        setSessionNote(prev => ({ ...prev, place_of_service: clientData.default_place_of_service }));
+      }
+      const defaultMods = parseModifiers(clientData.default_modifiers);
+      if (defaultMods.length) setSnModifiers(defaultMods);
 
       // Load pattern overrides
       try {
@@ -3305,44 +3305,7 @@ export default function EvalFormPage() {
             </div>
             <div>
               <label className="label">Modifiers</label>
-              <select
-                className="select"
-                value=""
-                onChange={(e) => {
-                  if (e.target.value && !snModifiers.includes(e.target.value)) {
-                    setSnModifiers(prev => [...prev, e.target.value]);
-                  }
-                  e.target.value = '';
-                }}
-              >
-                <option value="">Add modifier...</option>
-                {MODIFIER_OPTIONS.filter(m => !snModifiers.includes(m.value)).map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                ))}
-              </select>
-              {snModifiers.length > 0 && (
-                <div className="flex flex-wrap gap-1 mt-2">
-                  {snModifiers.map((mod) => {
-                    const modInfo = MODIFIER_OPTIONS.find(m => m.value === mod);
-                    return (
-                      <span
-                        key={mod}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-100 text-blue-700 rounded text-xs cursor-help"
-                        title={modInfo?.tooltip}
-                      >
-                        {mod}
-                        <button
-                          type="button"
-                          className="hover:text-blue-900"
-                          onClick={() => setSnModifiers(prev => prev.filter(m => m !== mod))}
-                        >
-                          <X size={12} />
-                        </button>
-                      </span>
-                    );
-                  })}
-                </div>
-              )}
+              <ModifierChips value={snModifiers} onChange={setSnModifiers} />
             </div>
           </div>
 

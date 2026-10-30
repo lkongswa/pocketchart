@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Settings, Building2, User, Stethoscope, Info, Save, CheckCircle, Database, Download, FileSpreadsheet, HardDrive, FolderOpen, RotateCcw, Upload, Trash2, Image, Clock, AlertTriangle, AlertCircle, Shield, Lock, PenLine, BookOpen, ChevronDown, ShieldCheck, Key, Monitor, Loader2, DollarSign, Plus, Eye, EyeOff, KeyRound, Printer, Mail, MessageSquare, Bell, Receipt, RefreshCw, Sun, Moon, Palette, Type, Contrast } from 'lucide-react';
 import type { Practice, Discipline, NoteFormat, CloudDetectionResult, AppTier, FeeScheduleEntry, DiscountTemplate, DiscountType } from '../../shared/types';
-import FeeScheduleModal from '../components/FeeScheduleModal';
+import FeeScheduleTable from '../components/FeeScheduleTable';
 import { NOTE_FORMAT_LABELS, DISCIPLINE_DEFAULT_FORMAT } from '../../shared/types';
 import SignaturePad from '../components/SignaturePad';
 import GoalPatternSettingsPage from './GoalPatternSettingsPage';
@@ -242,8 +242,6 @@ export default function SettingsPage() {
 
   // Billing & Fees state
   const [feeSchedule, setFeeSchedule] = useState<FeeScheduleEntry[]>([]);
-  const [showFeeModal, setShowFeeModal] = useState(false);
-  const [editingFee, setEditingFee] = useState<FeeScheduleEntry | null>(null);
   const [lateCancelFee, setLateCancelFee] = useState('');
   const [noShowFee, setNoShowFee] = useState('');
   const [promptPayDiscount, setPromptPayDiscount] = useState('');
@@ -1780,54 +1778,11 @@ export default function SettingsPage() {
               <div>
                 <h3 className="text-sm font-semibold text-[var(--color-text)]">Fee Schedule</h3>
                 <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">
-                  Standard fees for CPT codes — used when generating invoices.
+                  Standard fees for CPT codes — used when generating invoices. Click any cell to edit; add new codes in the last row.
                 </p>
               </div>
-              <button className="btn-primary btn-sm gap-1.5" onClick={() => { setEditingFee(null); setShowFeeModal(true); }}>
-                <Plus className="w-3.5 h-3.5" /> Add Fee
-              </button>
             </div>
-            <div className="border border-[var(--color-border)] rounded-lg overflow-hidden">
-              <table className="w-full">
-                <thead>
-                  <tr className="border-b border-[var(--color-border)] bg-gray-50">
-                    <th className="text-left text-xs font-semibold text-[var(--color-text-secondary)] uppercase tracking-wider px-4 py-2.5">CPT Code</th>
-                    <th className="text-left text-xs font-semibold text-[var(--color-text-secondary)] uppercase tracking-wider px-4 py-2.5">Description</th>
-                    <th className="text-center text-xs font-semibold text-[var(--color-text-secondary)] uppercase tracking-wider px-4 py-2.5">Units</th>
-                    <th className="text-right text-xs font-semibold text-[var(--color-text-secondary)] uppercase tracking-wider px-4 py-2.5">Amount</th>
-                    <th className="text-right text-xs font-semibold text-[var(--color-text-secondary)] uppercase tracking-wider px-4 py-2.5 w-16"></th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--color-border)]">
-                  {feeSchedule.map((fee) => (
-                    <tr key={fee.id} className="hover:bg-gray-50 cursor-pointer" onClick={() => { setEditingFee(fee); setShowFeeModal(true); }}>
-                      <td className="px-4 py-2.5"><span className="font-mono font-medium text-sm text-[var(--color-text)]">{fee.cpt_code}</span></td>
-                      <td className="px-4 py-2.5 text-sm text-[var(--color-text)]">{fee.description}</td>
-                      <td className="px-4 py-2.5 text-center text-sm text-[var(--color-text-secondary)]">{fee.default_units}</td>
-                      <td className="px-4 py-2.5 text-right text-sm font-medium text-[var(--color-text)]">${fee.amount.toFixed(2)}</td>
-                      <td className="px-4 py-2.5 text-right" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          className="p-1 rounded hover:bg-red-50 text-red-500"
-                          onClick={async () => {
-                            await window.api.feeSchedule.delete(fee.id);
-                            setFeeSchedule(feeSchedule.filter(f => f.id !== fee.id));
-                          }}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                  {feeSchedule.length === 0 && (
-                    <tr>
-                      <td colSpan={5} className="px-4 py-8 text-center text-sm text-[var(--color-text-secondary)]">
-                        No fee schedule entries. Add your first CPT code fee.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+            <FeeScheduleTable fees={feeSchedule} onChange={setFeeSchedule} />
           </div>
 
           {/* Late Cancel, No-Show, Discount */}
@@ -3995,16 +3950,6 @@ export default function SettingsPage() {
         />
       )}
 
-      {/* Fee Schedule Modal */}
-      <FeeScheduleModal
-        isOpen={showFeeModal}
-        onClose={() => { setShowFeeModal(false); setEditingFee(null); }}
-        onSave={async () => {
-          const updated = await window.api.feeSchedule.list();
-          setFeeSchedule(updated);
-        }}
-        fee={editingFee || undefined}
-      />
 
       {/* Physician Directory Modal */}
       <PhysicianDirectoryModal

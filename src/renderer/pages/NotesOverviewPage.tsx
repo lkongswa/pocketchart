@@ -1,55 +1,141 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useSectionColor } from '../hooks/useSectionColor';
+import FaxSendModal from '../components/FaxSendModal';
+import SignatureLogModal from '../components/SignatureLogModal';
+import EvalFaxBadge, { type EvalFaxInfo } from '../components/EvalFaxBadge';
 import {
   FileText,
   ArrowLeft,
+  ArrowUp,
+  ArrowDown,
   CheckCircle,
   PenLine,
-  Clock,
-  Filter,
-  AlertTriangle,
+  Search,
   CalendarCheck,
   Receipt,
   DollarSign,
-  List,
-  LayoutGrid,
+  Send,
+  History,
+  AlertTriangle,
 } from 'lucide-react';
-import type { Client, Note, Appointment, UnifiedNote } from '../../shared/types';
+import type { Client, Appointment, UnifiedNote, RecertDueRow } from '../../shared/types';
+import { addDays, RECERT_UPCOMING_WINDOW_DAYS } from '../../shared/recert';
+
+/** Evaluation row as returned by `evaluations:listAll` (eval + joined client, MD and fax status). */
+interface EvalRow extends EvalFaxInfo {
+  id: number;
+  client_id: number;
+  eval_date: string;
+  eval_type: string;
+  signed_at: string | null;
+  created_at: string;
+  first_name: string;
+  last_name: string;
+  referring_physician_id?: number | null;
+  referring_physician?: string;
+  referring_fax?: string;
+}
+
+type ToastKind = 'success' | 'error';
+
+/** Which statuses the queue shows — the "Show" dropdown. */
+type StatusFilter = 'needs' | 'missing' | 'draft' | 'signed' | 'all';
+/** Which kinds of documentation the queue shows — the "Type" dropdown. */
+type TypeFilter = 'all' | 'eval' | 'note' | 'dc';
+type QueueGroupBy = 'status' | 'client' | 'date';
+type QueueSort = 'oldest' | 'newest';
 
 /**
- * A note row prepared for display. Holds the unified note plus the pre-computed
- * subject name, optional secondary line (entity for contractor notes), and the
- * click-through nav target so the JSX stays simple. Both client and contractor
- * notes flow through the same shape.
+ * One row in the queue — a note, an eval, or a past appointment with no
+ * documentation yet. Every kind flows through this shape so search, filters,
+ * sort and grouping apply to all of them the same way.
  */
-interface NoteRow {
-  note: UnifiedNote;
-  /** "John Smith" for clients, "Margaret A." for contractor patients. */
+interface QueueItem {
+  key: string;
+  status: 'missing' | 'draft' | 'signed';
+  category: 'eval' | 'note' | 'dc';
   subjectName: string;
-  /** For contractor notes: entity_name. For client notes: undefined. */
   subtitle?: string;
   sourceType: 'client' | 'contractor';
-  /** Pre-computed route to navigate to when the row is clicked. */
-  navTarget: string;
-  /** Only set for client notes — used for legacy navigation state. */
+  /** Date of service / eval date / appointment date, YYYY-MM-DD. */
+  date: string;
+  time?: string;
+  /** Label for the doc type ("Daily Note", "Progress Report", "Evaluation", ...). */
+  docType: string;
+  cptCode?: string;
+  /** Free text searched in addition to name/subtitle/date (note content). */
+  searchText: string;
+  noteId?: number;
+  /** PocketChart client id (unset for contractor patients). */
   clientId?: number;
-}
-
-/** A missing-note row: a past appointment that doesn't yet have a note. */
-interface MissingNoteRow {
-  appointment: Appointment;
-  subjectName: string;
-  subtitle?: string;
-  sourceType: 'client' | 'contractor';
-  /** Pre-computed route to navigate to (creates a new note). */
+  /** Set for eval rows — drives the fax badge + Fax / Log actions on signed evals. */
+  evalRow?: EvalRow;
+  /** Recert coming due per compliance tracking (no eval started yet); `date` is the due date. */
+  recertDue?: boolean;
   navTarget: string;
-  /** Navigation state to pass when creating (appointmentDate/Time/Duration). */
   navState?: Record<string, unknown>;
-  clientId?: number;
 }
 
-type TabFilter = 'due' | 'all' | 'progress_reports';
+const NOTE_TYPES: Record<string, { label: string; category: QueueItem['category'] }> = {
+  soap: { label: 'Daily Note', category: 'note' },
+  progress_report: { label: 'Progress Report', category: 'note' },
+  non_billing: { label: 'Non-billing Note', category: 'note' },
+  recertification: { label: 'Recert', category: 'eval' },
+  evaluation: { label: 'Evaluation', category: 'eval' },
+  discharge: { label: 'Discharge', category: 'dc' },
+};
+
+const STATUS_FILTERS: { key: StatusFilter; label: string }[] = [
+  { key: 'needs', label: 'Needs attention' },
+  { key: 'missing', label: 'Not started' },
+  { key: 'draft', label: 'Incomplete / unsigned' },
+  { key: 'signed', label: 'Completed' },
+  { key: 'all', label: 'All' },
+];
+
+const TYPE_FILTERS: { key: TypeFilter; label: string }[] = [
+  { key: 'all', label: 'All types' },
+  { key: 'eval', label: 'Evals & Recerts' },
+  { key: 'note', label: 'Notes & PRs' },
+  { key: 'dc', label: 'Discharges' },
+];
+
+const STATUS_GROUPS: Record<QueueItem['status'], { label: string; order: string }> = {
+  draft: { label: 'Started / Incomplete', order: '0' },
+  missing: { label: 'Not Started', order: '1' },
+  signed: { label: 'Completed', order: '2' },
+};
+
+function matchesStatus(filter: StatusFilter, status: QueueItem['status']): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'needs') return status !== 'signed';
+  return filter === status;
+}
+
+/** Drafts go "late" after 2 days for notes, 7 for evals (matches the Evals queue); recerts once past due. */
+function isLate(item: QueueItem): boolean {
+  if (item.recertDue) return daysSince(item.date) > 0;
+  return item.status === 'draft' && daysSince(item.date) > (item.category === 'eval' ? 7 : 2);
+}
+
+const QUEUE_PREFS_KEY = 'pocketchart.docQueue.prefs';
+function loadQueuePrefs(): { status: StatusFilter; type: TypeFilter; groupBy: QueueGroupBy; sort: QueueSort } {
+  const defaults = { status: 'needs' as StatusFilter, type: 'all' as TypeFilter, groupBy: 'status' as QueueGroupBy, sort: 'oldest' as QueueSort };
+  try {
+    const raw = localStorage.getItem(QUEUE_PREFS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      return {
+        status: STATUS_FILTERS.some((f) => f.key === p.status) ? p.status : defaults.status,
+        type: TYPE_FILTERS.some((f) => f.key === p.type) ? p.type : defaults.type,
+        groupBy: ['status', 'client', 'date'].includes(p.groupBy) ? p.groupBy : defaults.groupBy,
+        sort: p.sort === 'newest' ? 'newest' : 'oldest',
+      };
+    }
+  } catch { /* storage unavailable — fall back to defaults */ }
+  return defaults;
+}
 
 function formatDate(dateStr: string): string {
   if (!dateStr) return '';
@@ -73,51 +159,97 @@ function daysSince(dateStr: string): number {
   return Math.floor((now.getTime() - d.getTime()) / (1000 * 60 * 60 * 24));
 }
 
+function noteToItem(n: UnifiedNote): QueueItem {
+  const type = NOTE_TYPES[n.note_type] || NOTE_TYPES.soap;
+  const isContractor = n.source_type === 'contractor';
+  return {
+    key: `note-${n.id}`,
+    status: n.signed_at ? 'signed' : 'draft',
+    category: type.category,
+    subjectName: isContractor
+      ? (n.contractor_patient_name || n.patient_name || 'Unknown patient').trim()
+      : `${n.client_first_name || ''} ${n.client_last_name || ''}`.trim() || 'Unknown client',
+    subtitle: isContractor ? n.entity_name || undefined : undefined,
+    sourceType: isContractor ? 'contractor' : 'client',
+    date: n.date_of_service,
+    time: n.time_in || undefined,
+    docType: type.label,
+    cptCode: n.cpt_code || undefined,
+    searchText: `${n.subjective || ''} ${n.assessment || ''}`,
+    noteId: n.id,
+    clientId: isContractor ? undefined : n.client_id,
+    navTarget: isContractor ? `/contractor-note/${n.id}` : `/clients/${n.client_id}/note/${n.id}`,
+  };
+}
+
+function evalToItem(e: EvalRow): QueueItem {
+  const isDischarge = e.eval_type === 'discharge';
+  const isReassessment = e.eval_type === 'reassessment';
+  return {
+    key: `eval-${e.id}`,
+    status: e.signed_at ? 'signed' : 'draft',
+    category: isDischarge ? 'dc' : 'eval',
+    subjectName: `${e.first_name || ''} ${e.last_name || ''}`.trim() || 'Unknown client',
+    sourceType: 'client',
+    date: e.eval_date,
+    docType: isDischarge ? 'Discharge Eval' : isReassessment ? 'Re-eval / Recert' : 'Evaluation',
+    searchText: '',
+    evalRow: e,
+    clientId: e.client_id,
+    navTarget: `/clients/${e.client_id}/eval/${e.id}`,
+  };
+}
+
 export default function NotesOverviewPage() {
   const navigate = useNavigate();
   const sectionColor = useSectionColor();
-  const [allNotes, setAllNotes] = useState<NoteRow[]>([]);
-  const [missingNotes, setMissingNotes] = useState<MissingNoteRow[]>([]);
+  const [allItems, setAllItems] = useState<QueueItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<TabFilter>('due');
   const [searchQuery, setSearchQuery] = useState('');
   const [noteInvoiceMap, setNoteInvoiceMap] = useState<Record<number, { invoice_id: number; invoice_number: string; status: string }>>({});
-  const [missingNotesCompact, setMissingNotesCompact] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>(() => loadQueuePrefs().status);
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>(() => loadQueuePrefs().type);
+  const [groupBy, setGroupBy] = useState<QueueGroupBy>(() => loadQueuePrefs().groupBy);
+  const [sort, setSort] = useState<QueueSort>(() => loadQueuePrefs().sort);
+  /** Signed eval being faxed from the list (opens FaxSendModal prefilled). */
+  const [faxTarget, setFaxTarget] = useState<EvalRow | null>(null);
+  /** Signed eval whose physician-signature log is open. */
+  const [logTarget, setLogTarget] = useState<EvalRow | null>(null);
+  const [toast, setToast] = useState<{ msg: string; kind: ToastKind } | null>(null);
+
+  const showToast = (msg: string, kind: ToastKind = 'success') => {
+    setToast({ msg, kind });
+    window.setTimeout(() => setToast(null), kind === 'error' ? 7000 : 4000);
+  };
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(QUEUE_PREFS_KEY, JSON.stringify({ status: statusFilter, type: typeFilter, groupBy, sort }));
+    } catch { /* ignore */ }
+  }, [statusFilter, typeFilter, groupBy, sort]);
 
   useEffect(() => {
     loadData();
   }, []);
 
-  const loadData = async () => {
+  /** `silent` refreshes in place without the full-page loading state (which would unmount an open modal). */
+  const loadData = async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
 
       // Single-shot unified load: ALL notes (client + contractor) come back enriched
       // with subject names + source_type, so the page no longer iterates per-client.
       const unified: UnifiedNote[] = await window.api.notes.listAll();
-      const rows: NoteRow[] = unified.map((n) => {
-        if (n.source_type === 'contractor') {
-          const subjectName = (n.contractor_patient_name || n.patient_name || 'Unknown patient').trim();
-          return {
-            note: n,
-            subjectName,
-            subtitle: n.entity_name || undefined,
-            sourceType: 'contractor' as const,
-            navTarget: `/contractor-note/${n.id}`,
-          };
-        }
-        const first = n.client_first_name || '';
-        const last = n.client_last_name || '';
-        return {
-          note: n,
-          subjectName: `${first} ${last}`.trim() || 'Unknown client',
-          sourceType: 'client' as const,
-          navTarget: `/clients/${n.client_id}/note/${n.id}`,
-          clientId: n.client_id,
-        };
-      });
+      const items: QueueItem[] = unified.map(noteToItem);
 
-      // Load appointments to find missing notes (completed/past appts without a note)
+      try {
+        const evals: EvalRow[] = await window.api.evaluations.listAll();
+        items.push(...evals.map(evalToItem));
+      } catch {
+        // Evals are optional here — the notes queue still works without them.
+      }
+
+      // Past appointments in the last 30 days that have no documentation yet.
       try {
         const thirtyDaysAgo = new Date();
         thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
@@ -133,36 +265,65 @@ export default function NotesOverviewPage() {
         const clientMap = new Map<number, Client>();
         clients.forEach((c) => clientMap.set(c.id, c));
 
-        const noteIds = new Set(rows.map((r) => r.note.id));
-        const missing: MissingNoteRow[] = [];
+        const noteIds = new Set(unified.map((n) => n.id));
 
         for (const appt of appts) {
           if (appt.status === 'cancelled') continue;
-          if (appt.note_id && noteIds.has(appt.note_id)) continue;
           const apptDate = new Date(appt.scheduled_date + 'T00:00:00');
           if (apptDate > today) continue;
 
           const isContractorAppt = Boolean(appt.entity_id);
+          const isEvalAppt = !isContractorAppt && (appt.session_type === 'eval' || appt.session_type === 'recert');
+          if (isEvalAppt ? appt.evaluation_id : appt.note_id && noteIds.has(appt.note_id)) continue;
+
+          const base = {
+            key: `appt-${appt.id}`,
+            status: 'missing' as const,
+            date: appt.scheduled_date,
+            time: appt.scheduled_time || undefined,
+            searchText: '',
+          };
+
           if (isContractorAppt) {
             // Skip contractor appts whose entity doesn't require notes (PocketChart
             // already hides the "Write Note" button for those — don't badge them as missing).
-            if ((appt as any).entity_requires_notes === 0) continue;
-            const patientName = ((appt as any).patient_name || (appt as any).contractor_patient_name || 'Unknown patient').trim();
-            const entityName = (appt as any).entity_name || '';
-            missing.push({
-              appointment: appt,
-              subjectName: patientName,
-              subtitle: entityName || undefined,
+            if (appt.entity_requires_notes === 0) continue;
+            items.push({
+              ...base,
+              category: 'note',
+              docType: 'Daily Note',
+              subjectName: (appt.patient_name || appt.contractor_patient_name || 'Unknown patient').trim(),
+              subtitle: appt.entity_name || undefined,
               sourceType: 'contractor',
               navTarget: `/contractor-note/new?appointmentId=${appt.id}`,
             });
-          } else {
-            const client = clientMap.get(appt.client_id);
-            if (!client) continue;
-            missing.push({
-              appointment: appt,
-              subjectName: `${client.first_name} ${client.last_name}`,
+            continue;
+          }
+
+          const client = clientMap.get(appt.client_id);
+          if (!client) continue;
+          const subjectName = `${client.first_name} ${client.last_name}`;
+          if (isEvalAppt) {
+            // Same entry point the calendar uses for eval/recert appointments.
+            const isRecert = appt.session_type === 'recert';
+            items.push({
+              ...base,
+              category: 'eval',
+              docType: isRecert ? 'Re-eval / Recert' : 'Evaluation',
+              subjectName,
               sourceType: 'client',
+              clientId: client.id,
+              navTarget: `/clients/${client.id}/eval/new?type=${isRecert ? 'reassessment' : 'initial'}`,
+              navState: { appointmentId: appt.id, appointmentDate: appt.scheduled_date },
+            });
+          } else {
+            items.push({
+              ...base,
+              category: 'note',
+              docType: 'Daily Note',
+              subjectName,
+              sourceType: 'client',
+              clientId: client.id,
               navTarget: `/clients/${client.id}/note/new`,
               navState: {
                 appointmentId: appt.id,
@@ -170,13 +331,44 @@ export default function NotesOverviewPage() {
                 appointmentTime: appt.scheduled_time,
                 appointmentDuration: appt.duration_minutes,
               },
-              clientId: client.id,
             });
           }
         }
-        setMissingNotes(missing);
       } catch {
-        setMissingNotes([]);
+        // Missing-documentation detection is best-effort.
+      }
+
+      // Recerts coming due (or overdue) per compliance tracking, unless one is already
+      // underway: an unsigned re-eval/recert or a recert appointment awaiting its eval.
+      try {
+        const todayIso = new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD, local
+        const due: RecertDueRow[] = await window.api.compliance.listRecertsDue(
+          addDays(todayIso, RECERT_UPCOMING_WINDOW_DAYS),
+        );
+        const underway = new Set(
+          items
+            .filter((i) => i.category === 'eval' && i.status !== 'signed')
+            .map((i) => i.clientId),
+        );
+        for (const r of due) {
+          const subjectName = `${r.first_name || ''} ${r.last_name || ''}`.trim() || 'Unknown client';
+          if (underway.has(r.client_id)) continue;
+          items.push({
+            key: `recert-${r.client_id}`,
+            status: 'missing',
+            category: 'eval',
+            docType: 'Recert due',
+            subjectName,
+            sourceType: 'client',
+            date: r.next_recert_due.slice(0, 10),
+            searchText: 'recert recertification',
+            recertDue: true,
+            clientId: r.client_id,
+            navTarget: `/clients/${r.client_id}/eval/new?type=reassessment`,
+          });
+        }
+      } catch {
+        // Compliance tracking may be unavailable on this tier — skip upcoming recerts.
       }
 
       // Load invoice statuses for notes (regular client notes only — contractor notes
@@ -188,12 +380,7 @@ export default function NotesOverviewPage() {
         setNoteInvoiceMap({});
       }
 
-      // Already DESC-sorted by the SQL query, but stable-sort as a belt-and-suspenders.
-      rows.sort((a, b) =>
-        b.note.date_of_service.localeCompare(a.note.date_of_service) ||
-        b.note.created_at.localeCompare(a.note.created_at)
-      );
-      setAllNotes(rows);
+      setAllItems(items);
     } catch (err) {
       console.error('Failed to load notes:', err);
     } finally {
@@ -201,38 +388,58 @@ export default function NotesOverviewPage() {
     }
   };
 
-  // Derived counts
-  const drafts = allNotes.filter(n => !n.note.signed_at);
-  const overdue = drafts.filter(n => daysSince(n.note.date_of_service) > 2);
-  const progressReports = allNotes.filter(n => n.note.note_type === 'progress_report');
-  const notesDue = missingNotes.length; // Appointments without notes
+  // Search + type narrow first, so the Show dropdown counts reflect them.
+  const query = searchQuery.trim().toLowerCase();
+  const typedItems = allItems
+    .filter((i) => typeFilter === 'all' || i.category === typeFilter)
+    .filter((i) => !query || [
+      i.subjectName, i.subtitle || '', i.date, formatDate(i.date), i.docType, i.searchText,
+    ].some((f) => f.toLowerCase().includes(query)));
 
-  // Build display list based on tab
-  const getDisplayItems = () => {
-    switch (tab) {
-      case 'due':
-        // Show drafts (unsigned notes) — displayed in right column
-        return drafts.filter(matchesSearch);
-      case 'progress_reports':
-        return progressReports.filter(matchesSearch);
-      case 'all':
-        return allNotes.filter(matchesSearch);
+  const statusCounts = Object.fromEntries(
+    STATUS_FILTERS.map((f) => [f.key, typedItems.filter((i) => matchesStatus(f.key, i.status)).length]),
+  ) as Record<StatusFilter, number>;
+
+  const items = typedItems
+    .filter((i) => matchesStatus(statusFilter, i.status))
+    .sort((a, b) => {
+      const cmp = a.date.localeCompare(b.date) || (a.time || '').localeCompare(b.time || '');
+      return sort === 'oldest' ? cmp : -cmp;
+    });
+
+  const groups = (() => {
+    const map = new Map<string, { key: string; label: string; icon?: React.ReactNode; order: string; items: QueueItem[] }>();
+    for (const item of items) {
+      let key: string, label: string, order: string, icon: React.ReactNode | undefined;
+      switch (groupBy) {
+        case 'status':
+          key = item.status;
+          ({ label, order } = STATUS_GROUPS[item.status]);
+          icon = item.status === 'draft'
+            ? <PenLine size={14} className="text-blue-600" />
+            : item.status === 'missing'
+            ? <CalendarCheck size={14} className="text-amber-600" />
+            : <CheckCircle size={14} className="text-emerald-600" />;
+          break;
+        case 'client':
+          key = `${item.sourceType}-${item.subjectName.toLowerCase()}`;
+          label = item.subjectName;
+          order = item.subjectName.toLowerCase();
+          break;
+        case 'date':
+          key = item.date;
+          label = formatDate(item.date);
+          order = item.date;
+          break;
+      }
+      if (!map.has(key)) map.set(key, { key, label, icon, order, items: [] });
+      map.get(key)!.items.push(item);
     }
-  };
-
-  const matchesSearch = (item: NoteRow) => {
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return (
-      item.subjectName.toLowerCase().includes(q) ||
-      (item.subtitle || '').toLowerCase().includes(q) ||
-      (item.note.subjective || '').toLowerCase().includes(q) ||
-      (item.note.assessment || '').toLowerCase().includes(q) ||
-      item.note.date_of_service.includes(q)
-    );
-  };
-
-  const displayItems = getDisplayItems();
+    const sorted = [...map.values()].sort((a, b) => a.order.localeCompare(b.order));
+    // Date groups follow the sort direction.
+    if (groupBy === 'date' && sort === 'newest') sorted.reverse();
+    return sorted.map((g) => ({ ...g, lateCount: g.items.filter(isLate).length }));
+  })();
 
   if (loading) {
     return (
@@ -266,303 +473,238 @@ export default function NotesOverviewPage() {
         </div>
       </div>
 
-      {/* Summary Stat Pills */}
-      <div className="flex flex-wrap gap-2 mb-6">
-        <button
-          className={`flex items-center gap-2 px-4 py-2 rounded-full border transition-all text-sm cursor-pointer ${tab === 'due' ? 'border-teal-400 bg-teal-50 shadow-sm' : 'border-[var(--color-border)] bg-white hover:shadow-md hover:border-teal-300'}`}
-          onClick={() => setTab('due')}
-        >
-          <CalendarCheck size={14} className="text-teal-500" />
-          <span className="font-bold text-[var(--color-text)]">{notesDue + drafts.length}</span>
-          <span className="text-[var(--color-text-secondary)]">Notes Due</span>
-          {overdue.length > 0 && (
-            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-red-100 text-red-700">{overdue.length} late</span>
-          )}
-        </button>
-        <button
-          className={`flex items-center gap-2 px-4 py-2 rounded-full border transition-all text-sm cursor-pointer ${tab === 'progress_reports' ? 'border-teal-400 bg-teal-50 shadow-sm' : 'border-[var(--color-border)] bg-white hover:shadow-md hover:border-teal-300'}`}
-          onClick={() => setTab('progress_reports')}
-        >
-          <FileText size={14} className="text-teal-500" />
-          <span className="font-bold text-[var(--color-text)]">{progressReports.length}</span>
-          <span className="text-[var(--color-text-secondary)]">Progress Reports</span>
-        </button>
-        <button
-          className={`flex items-center gap-2 px-4 py-2 rounded-full border transition-all text-sm cursor-pointer ${tab === 'all' ? 'border-teal-400 bg-teal-50 shadow-sm' : 'border-[var(--color-border)] bg-white hover:shadow-md hover:border-teal-300'}`}
-          onClick={() => setTab('all')}
-        >
-          <span className="font-bold text-[var(--color-text)]">{allNotes.length}</span>
-          <span className="text-[var(--color-text-secondary)]">All Notes</span>
-        </button>
+      {/* Search, then filters */}
+      <div className="relative mb-3 max-w-md">
+        <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--color-text-secondary)]" />
+        <input
+          type="text"
+          className="input pl-8 w-full"
+          placeholder="Search by client, content, date..."
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+        />
       </div>
-
-      {/* Tabs & Search */}
-      <div className="flex items-center justify-between mb-4">
-        <div className="flex items-center gap-1 bg-gray-100 rounded-lg p-1">
-          {([
-            { key: 'due' as TabFilter, label: 'Notes Due', count: notesDue + drafts.length },
-            { key: 'progress_reports' as TabFilter, label: 'Progress Reports', count: progressReports.length },
-            { key: 'all' as TabFilter, label: 'All Notes', count: allNotes.length },
-          ]).map((t) => (
-            <button
-              key={t.key}
-              className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-                tab === t.key
-                  ? 'bg-white text-[var(--color-text)] shadow-sm'
-                  : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text)]'
-              }`}
-              onClick={() => setTab(t.key)}
-            >
-              {t.label}
-              <span className="ml-1.5 text-xs opacity-60">({t.count})</span>
-            </button>
-          ))}
+      <div className="flex flex-wrap items-center gap-4 mb-4 text-xs">
+        <div className="flex items-center gap-1.5">
+          <span className="text-[var(--color-text-secondary)] font-medium">Type</span>
+          <select
+            className="input py-1 text-xs w-auto"
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value as TypeFilter)}
+          >
+            {TYPE_FILTERS.map((f) => (
+              <option key={f.key} value={f.key}>{f.label}</option>
+            ))}
+          </select>
         </div>
-        <div className="relative">
-          <Filter size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--color-text-secondary)]" />
-          <input
-            type="text"
-            className="input pl-8 w-64"
-            placeholder="Search by client, content, date..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
+        <div className="flex items-center gap-1.5">
+          <span className="text-[var(--color-text-secondary)] font-medium">Show</span>
+          <select
+            className="input py-1 text-xs w-auto"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+          >
+            {STATUS_FILTERS.map((f) => (
+              <option key={f.key} value={f.key}>{f.label} ({statusCounts[f.key]})</option>
+            ))}
+          </select>
         </div>
-      </div>
-
-      {/* ══════════ NOTES DUE: Two-Column Layout ══════════ */}
-      {tab === 'due' && (
-        <div className="grid grid-cols-2 gap-4 mb-4">
-          {/* LEFT: Appointments Missing Notes */}
-          <div>
-            <div className="flex items-center gap-2 mb-2">
-              <CalendarCheck size={14} className="text-amber-600" />
-              <h3 className="text-xs font-semibold text-[var(--color-text-secondary)] uppercase tracking-wide">Missing Notes</h3>
-              {missingNotes.length > 0 && (
-                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-amber-100 text-amber-700">{missingNotes.length}</span>
-              )}
-            </div>
-            {missingNotes.length === 0 ? (
-              <div className="card p-6 text-center text-xs text-[var(--color-text-secondary)]">
-                All appointments have notes. Nice!
-              </div>
-            ) : (
-              <div className="card overflow-hidden divide-y divide-[var(--color-border)]">
-                {missingNotes.map((item) => (
-                  <div
-                    key={item.appointment.id}
-                    className="flex items-center gap-2 px-3 py-2 cursor-pointer hover:bg-gray-50 transition-colors"
-                    onClick={() => navigate(item.navTarget, item.navState ? { state: item.navState } : undefined)}
-                  >
-                    <div className={`w-1 h-5 rounded-full shrink-0 ${item.sourceType === 'contractor' ? 'bg-purple-400' : 'bg-amber-400'}`} />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-medium text-[var(--color-text)] truncate flex items-center gap-1.5">
-                        {item.subjectName}
-                        {item.sourceType === 'contractor' && (
-                          <span className="px-1 py-0.5 rounded text-[9px] font-semibold bg-purple-100 text-purple-700 flex-shrink-0">Contract</span>
-                        )}
-                      </p>
-                      <p className="text-[10px] text-[var(--color-text-secondary)] truncate">
-                        {item.subtitle ? `${item.subtitle} · ` : ''}
-                        {formatDate(item.appointment.scheduled_date)}{item.appointment.scheduled_time ? ` at ${formatTime12(item.appointment.scheduled_time)}` : ''}
-                      </p>
-                    </div>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 font-medium shrink-0">
-                      {daysSince(item.appointment.scheduled_date)}d ago
-                    </span>
-                    <span className="text-[10px] text-[var(--color-primary)] font-medium shrink-0">+ Create</span>
-                  </div>
-                ))}
-              </div>
-            )}
+        <div className="flex items-center gap-1.5">
+          <span className="text-[var(--color-text-secondary)] font-medium">Group by</span>
+          <div className="flex items-center gap-1 bg-gray-100 rounded-lg p-0.5">
+            {([
+              { key: 'status' as QueueGroupBy, label: 'Status' },
+              { key: 'client' as QueueGroupBy, label: 'Client' },
+              { key: 'date' as QueueGroupBy, label: 'Date' },
+            ]).map((g) => (
+              <button
+                key={g.key}
+                className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                  groupBy === g.key
+                    ? 'bg-white text-[var(--color-text)] shadow-sm'
+                    : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text)]'
+                }`}
+                onClick={() => setGroupBy(g.key)}
+              >
+                {g.label}
+              </button>
+            ))}
           </div>
+        </div>
+        <button
+          className="flex items-center gap-1 px-2 py-1 rounded-md font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text)] hover:bg-gray-100 transition-colors"
+          onClick={() => setSort(sort === 'oldest' ? 'newest' : 'oldest')}
+          title="Toggle sort direction"
+        >
+          {sort === 'oldest' ? <ArrowUp size={12} /> : <ArrowDown size={12} />}
+          {sort === 'oldest' ? 'Oldest first' : 'Newest first'}
+        </button>
+      </div>
 
-          {/* RIGHT: Incomplete / Draft Notes */}
-          <div>
-            <div className="flex items-center gap-2 mb-2">
-              <PenLine size={14} className="text-blue-600" />
-              <h3 className="text-xs font-semibold text-[var(--color-text-secondary)] uppercase tracking-wide">Drafts / Incomplete</h3>
-              {drafts.length > 0 && (
-                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-blue-100 text-blue-700">{drafts.length}</span>
-              )}
-              {overdue.length > 0 && (
-                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-red-100 text-red-700">{overdue.length} late</span>
-              )}
-            </div>
-            {drafts.length === 0 ? (
-              <div className="card p-6 text-center text-xs text-[var(--color-text-secondary)]">
-                No unsigned notes. All caught up!
+      <div className="max-w-3xl">
+      {items.length === 0 ? (
+        <div className="card p-6 text-center text-xs text-[var(--color-text-secondary)]">
+          {query
+            ? 'Nothing matches your search.'
+            : statusFilter === 'needs' ? 'Nothing needs your attention. All caught up!'
+            : 'Nothing to show for these filters.'}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {groups.map((group) => (
+            <div key={group.key}>
+              <div className="flex items-center gap-2 mb-2">
+                {group.icon}
+                <h3 className="text-xs font-semibold text-[var(--color-text-secondary)] uppercase tracking-wide">{group.label}</h3>
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-gray-100 text-gray-600">{group.items.length}</span>
+                {group.lateCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-red-100 text-red-700">{group.lateCount} late</span>
+                )}
               </div>
-            ) : (
               <div className="card overflow-hidden divide-y divide-[var(--color-border)]">
-                {drafts.filter(matchesSearch).map((item) => {
-                  const daysOld = daysSince(item.note.date_of_service);
-                  const isLate = daysOld > 2;
+                {group.items.map((item) => {
+                  const daysOld = daysSince(item.date);
+                  const late = isLate(item);
+                  const invoiceInfo = item.noteId ? noteInvoiceMap[item.noteId] : undefined;
+                  const accent = item.status === 'missing'
+                    ? 'border-l-amber-400'
+                    : item.status === 'signed' ? 'border-l-emerald-300'
+                    : late ? 'border-l-red-400 bg-red-50/30' : item.sourceType === 'contractor' ? 'border-l-purple-300' : 'border-l-blue-300';
                   return (
                     <div
-                      key={item.note.id}
-                      className={`flex items-center gap-2 px-3 py-2 cursor-pointer hover:bg-gray-50 transition-colors ${isLate ? 'border-l-4 border-l-red-400 bg-red-50/30' : `border-l-4 ${item.sourceType === 'contractor' ? 'border-l-purple-300' : 'border-l-blue-300'}`}`}
-                      onClick={() => navigate(item.navTarget)}
+                      key={item.key}
+                      className={`flex items-center gap-2 px-3 py-2 cursor-pointer hover:bg-gray-50 transition-colors border-l-4 ${accent}`}
+                      onClick={() => navigate(item.navTarget, item.navState ? { state: item.navState } : undefined)}
                     >
                       <div className="min-w-0 flex-1">
                         <p className="text-xs font-medium text-[var(--color-text)] truncate flex items-center gap-1">
                           {item.subjectName}
                           {item.sourceType === 'contractor' && (
-                            <span className="px-1 py-0.5 rounded text-[9px] font-semibold bg-purple-100 text-purple-700">Contract</span>
+                            <span className="px-1 py-0.5 rounded text-[9px] font-semibold bg-purple-100 text-purple-700 flex-shrink-0">Contract</span>
                           )}
-                          {item.note.note_type === 'progress_report' && (
-                            <span className="px-1 py-0.5 rounded text-[9px] font-semibold bg-teal-100 text-teal-700">PR</span>
+                          {item.docType !== 'Daily Note' && (
+                            <span className={`px-1 py-0.5 rounded text-[9px] font-semibold flex-shrink-0 ${
+                              item.category === 'eval' ? 'bg-violet-100 text-violet-700'
+                              : item.category === 'dc' ? 'bg-rose-100 text-rose-700'
+                              : 'bg-teal-100 text-teal-700'
+                            }`}>{item.docType}</span>
                           )}
                         </p>
                         <p className="text-[10px] text-[var(--color-text-secondary)] truncate">
                           {item.subtitle ? `${item.subtitle} · ` : ''}
-                          {formatDate(item.note.date_of_service)}
-                          {item.note.cpt_code && ` · ${item.note.cpt_code}`}
+                          {formatDate(item.date)}
+                          {item.time ? ` at ${formatTime12(item.time)}` : ''}
+                          {item.cptCode ? ` · ${item.cptCode}` : ''}
                         </p>
                       </div>
-                      <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0 ${
-                        isLate ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'
-                      }`}>
-                        <PenLine size={9} />
-                        {isLate ? `Late (${daysOld}d)` : 'Draft'}
-                      </span>
+                      {invoiceInfo && (
+                        invoiceInfo.status === 'paid' ? (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0 bg-emerald-100 text-emerald-700">
+                            <DollarSign size={9} /> Paid
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0 bg-blue-100 text-blue-700">
+                            <Receipt size={9} /> Invoiced
+                          </span>
+                        )
+                      )}
+                      {item.status === 'signed' && item.evalRow && (
+                        <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                          <EvalFaxBadge item={item.evalRow} />
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-[var(--color-border)] bg-white text-[10px] font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-primary)] hover:border-[var(--color-primary)] transition-colors"
+                            title={item.evalRow.fax_status ? 'Fax this eval again' : 'Fax this eval to the referring MD'}
+                            onClick={() => setFaxTarget(item.evalRow!)}
+                          >
+                            <Send size={10} />
+                            {item.evalRow.fax_status ? 'Re-fax' : 'Fax'}
+                          </button>
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-[var(--color-border)] bg-white text-[10px] font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-primary)] hover:border-[var(--color-primary)] transition-colors"
+                            title="Signature log: fax attempts + follow-up calls (exportable for audits)"
+                            onClick={() => setLogTarget(item.evalRow!)}
+                          >
+                            <History size={10} />
+                            Log
+                          </button>
+                        </div>
+                      )}
+                      {item.recertDue ? (
+                        <>
+                          <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0 ${
+                            late ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'
+                          }`}>
+                            {daysOld > 0 ? `Overdue ${daysOld}d` : daysOld === 0 ? 'Due today' : `Due in ${-daysOld}d`}
+                          </span>
+                          <span className="text-[10px] text-[var(--color-primary)] font-medium shrink-0">+ Start re-eval</span>
+                        </>
+                      ) : item.status === 'missing' ? (
+                        <>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 font-medium shrink-0">
+                            Not started · {daysOld}d ago
+                          </span>
+                          <span className="text-[10px] text-[var(--color-primary)] font-medium shrink-0">+ Create</span>
+                        </>
+                      ) : item.status === 'signed' ? (
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0 bg-emerald-100 text-emerald-700">
+                          <CheckCircle size={9} /> Signed
+                        </span>
+                      ) : (
+                        <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0 ${
+                          late ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'
+                        }`}>
+                          <PenLine size={9} />
+                          {late ? `Late (${daysOld}d)` : 'Draft'}
+                        </span>
+                      )}
                     </div>
                   );
                 })}
               </div>
-            )}
-          </div>
+            </div>
+          ))}
         </div>
       )}
-
-      {/* Notes Table (shown for all tabs, drafts for 'due' tab are in the two-column above) */}
-      {tab !== 'due' && (
-      <div className="card overflow-hidden">
-        {/* Table Header */}
-        <div className="grid grid-cols-[1fr_140px_100px_100px_80px_80px_80px] gap-4 px-5 py-3 bg-gray-50 border-b border-[var(--color-border)] text-xs font-semibold text-[var(--color-text-secondary)] uppercase tracking-wider">
-          <span>Client</span>
-          <span>Date of Service</span>
-          <span>Time</span>
-          <span>CPT</span>
-          <span>Status</span>
-          <span>Invoiced</span>
-          <span>Paid</span>
-        </div>
-
-        {/* Notes Rows */}
-        <div className="divide-y divide-[var(--color-border)]">
-          {displayItems.length === 0 ? (
-            <div className="px-5 py-12 text-center text-[var(--color-text-secondary)] text-sm">
-              {tab === 'progress_reports'
-                ? 'No progress reports found.'
-                : 'No notes found matching your criteria.'}
-            </div>
-          ) : (
-            displayItems.map((item) => {
-              const daysOld = daysSince(item.note.date_of_service);
-              const isOverdue = !item.note.signed_at && daysOld > 2;
-              const invoiceInfo = noteInvoiceMap[item.note.id];
-              const isInvoiced = Boolean(invoiceInfo);
-              const isPaid = invoiceInfo?.status === 'paid';
-              const isContractor = item.sourceType === 'contractor';
-              return (
-                <div
-                  key={item.note.id}
-                  className={`grid grid-cols-[1fr_140px_100px_100px_80px_80px_80px] gap-4 px-5 py-3 hover:bg-gray-50 cursor-pointer transition-colors items-center ${isOverdue ? 'bg-red-50/30' : ''}`}
-                  onClick={() => navigate(item.navTarget)}
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-[var(--color-text)] truncate flex items-center gap-1.5">
-                      {item.subjectName}
-                      {isContractor && (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-purple-100 text-purple-700 flex-shrink-0">Contract</span>
-                      )}
-                      {item.note.note_type === 'progress_report' && (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-teal-100 text-teal-700 flex-shrink-0">PR</span>
-                      )}
-                      {item.note.note_type === 'discharge' && (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-700 flex-shrink-0">DC</span>
-                      )}
-                      {item.note.note_type === 'evaluation' && (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-violet-100 text-violet-700 flex-shrink-0">Eval</span>
-                      )}
-                    </p>
-                    {item.subtitle && (
-                      <p className="text-[10px] text-[var(--color-text-secondary)] truncate mt-0.5">{item.subtitle}</p>
-                    )}
-                    {(() => {
-                      // Skip empty, default template text, or very short previews
-                      const subj = (item.note.subjective || '').trim();
-                      const skipTexts = ['pt was ready for therapy', 'patient was ready for therapy', 'client was ready for therapy'];
-                      if (!subj || subj.length < 10 || skipTexts.includes(subj.toLowerCase().replace(/\.$/, ''))) return null;
-                      return (
-                        <p className="text-xs text-[var(--color-text-secondary)] truncate mt-0.5">
-                          {subj.length > 60 ? subj.substring(0, 60) + '...' : subj}
-                        </p>
-                      );
-                    })()}
-                  </div>
-                  <div className="text-sm text-[var(--color-text)]">
-                    {formatDate(item.note.date_of_service)}
-                    {isOverdue && (
-                      <p className="text-[10px] text-red-500 font-medium">{daysOld}d overdue</p>
-                    )}
-                  </div>
-                  <div className="text-xs text-[var(--color-text-secondary)]">
-                    {item.note.time_in && item.note.time_out
-                      ? `${formatTime12(item.note.time_in)} - ${formatTime12(item.note.time_out)}`
-                      : item.note.time_in
-                      ? formatTime12(item.note.time_in)
-                      : '--'}
-                  </div>
-                  <div className="text-xs text-[var(--color-text-secondary)]">
-                    {item.note.cpt_code || '--'}
-                  </div>
-                  <div>
-                    {item.note.signed_at ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-xs font-medium">
-                        <CheckCircle size={12} />
-                        Signed
-                      </span>
-                    ) : (
-                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${
-                        isOverdue ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'
-                      }`}>
-                        <PenLine size={12} />
-                        {isOverdue ? 'Late' : 'Draft'}
-                      </span>
-                    )}
-                  </div>
-                  <div>
-                    {isInvoiced ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 text-xs font-medium">
-                        <Receipt size={12} />
-                        Yes
-                      </span>
-                    ) : (
-                      <span className="text-xs text-[var(--color-text-secondary)]">--</span>
-                    )}
-                  </div>
-                  <div>
-                    {isPaid ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-xs font-medium">
-                        <DollarSign size={12} />
-                        Paid
-                      </span>
-                    ) : isInvoiced ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 text-xs font-medium">
-                        Unpaid
-                      </span>
-                    ) : (
-                      <span className="text-xs text-[var(--color-text-secondary)]">--</span>
-                    )}
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
       </div>
+
+      {faxTarget && (
+        <FaxSendModal
+          isOpen
+          onClose={() => setFaxTarget(null)}
+          clientId={faxTarget.client_id}
+          documentId={faxTarget.id}
+          docType="eval"
+          referringPhysicianId={faxTarget.referring_physician_id ?? null}
+          referringPhysicianName={faxTarget.referring_physician || ''}
+          referringFax={faxTarget.referring_fax || ''}
+          onSent={(info) => {
+            loadData(true);
+            const who = info.recipientName || info.faxNumber || 'physician';
+            showToast(`Fax queued to ${who}. Status will update once the fax service confirms delivery.`);
+          }}
+        />
+      )}
+
+      {logTarget && (
+        <SignatureLogModal
+          evalId={logTarget.id}
+          onClose={() => setLogTarget(null)}
+          onChanged={() => loadData(true)}
+        />
+      )}
+
+      {toast && (
+        <div
+          role="status"
+          className={`fixed bottom-6 right-6 z-[60] max-w-md flex items-start gap-2 px-4 py-3 rounded-lg shadow-lg text-sm text-white ${
+            toast.kind === 'error' ? 'bg-red-600' : 'bg-emerald-600'
+          }`}
+        >
+          {toast.kind === 'error' ? <AlertTriangle size={16} className="mt-0.5 shrink-0" /> : <CheckCircle size={16} className="mt-0.5 shrink-0" />}
+          <span>{toast.msg}</span>
+        </div>
       )}
     </div>
   );

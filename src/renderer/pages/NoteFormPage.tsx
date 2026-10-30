@@ -46,27 +46,9 @@ import { validateEightMinuteRule, appliesTo as eightMinRuleApplies, formatIndica
 import { checkDisciplineCptMismatch, formatMismatchWarning } from '../../shared/cptDisciplineMap';
 import { getContextCategories } from '../../shared/clinicalContext';
 
-// Place of service options
-const PLACE_OF_SERVICE_OPTIONS = [
-  { value: '11', label: 'Office' },
-  { value: '12', label: 'Home' },
-  { value: '02', label: 'Telehealth' },
-  { value: '10', label: 'Telehealth (Patient Home)' },
-  { value: '22', label: 'Outpatient Hospital' },
-  { value: '31', label: 'Skilled Nursing Facility' },
-];
-
-// Common modifiers for therapy
-const MODIFIER_OPTIONS = [
-  { value: 'GN', label: 'GN - Speech-Language Pathology', tooltip: 'Identifies services delivered under a speech-language pathology plan of care.' },
-  { value: 'GO', label: 'GO - Occupational Therapy', tooltip: 'Identifies services delivered under an occupational therapy plan of care.' },
-  { value: 'GP', label: 'GP - Physical Therapy', tooltip: 'Identifies services delivered under a physical therapy plan of care.' },
-  { value: '59', label: '59 - Distinct Procedural Service', tooltip: 'Indicates a procedure/service that is distinct from other services on the same day.' },
-  { value: 'KX', label: 'KX - Requirements Met', tooltip: 'Certifies that Medicare therapy threshold requirements are met and services are medically necessary. Required when billed charges exceed the annual therapy cap.' },
-  { value: '76', label: '76 - Repeat Procedure Same Physician', tooltip: 'Indicates a procedure was repeated by the same physician on the same day.' },
-  { value: '77', label: '77 - Repeat Procedure Different Physician', tooltip: 'Indicates a procedure was repeated by a different physician on the same day.' },
-  { value: 'CO', label: 'CO - Concurrent Outpatient Rehab', tooltip: 'Identifies concurrent outpatient rehabilitation services.' },
-];
+import { PLACE_OF_SERVICE_OPTIONS, parseModifiers } from '../../shared/billingOptions';
+import ModifierChips from '../components/ModifierChips';
+import PriceInput from '../components/PriceInput';
 import NoteBankPopover from '../components/NoteBankPopover';
 import SmartTextarea from '../components/SmartTextarea';
 
@@ -443,6 +425,14 @@ export default function NoteFormPage() {
       // Pre-fill CPT code from client defaults
       if (!isEditing) {
         setCptLines([{ code: clientData.default_cpt_code || '', units: 1 }]);
+        // Place of service + modifiers: client setup first, else carry over from the last note
+        const lastNote = notesData
+          .slice()
+          .sort((a: Note, b: Note) => new Date(b.date_of_service).getTime() - new Date(a.date_of_service).getTime())[0];
+        const pos = clientData.default_place_of_service || lastNote?.place_of_service || '11';
+        setPlaceOfService(pos as PlaceOfService);
+        const clientMods = parseModifiers(clientData.default_modifiers);
+        setCptModifiers(clientMods.length ? clientMods : parseModifiers(lastNote?.cpt_modifiers));
         // Pre-fill signature from settings
         const [sigName, sigCreds, sigImage] = await Promise.all([
           window.api.settings.get('signature_name'),
@@ -516,8 +506,7 @@ export default function NoteFormPage() {
         setPlaceOfService((note.place_of_service as PlaceOfService) || '11');
         setChargeAmount(note.charge_amount || 0);
         try {
-          const parsedModifiers = JSON.parse(note.cpt_modifiers || '[]');
-          setCptModifiers(Array.isArray(parsedModifiers) ? parsedModifiers : []);
+          setCptModifiers(parseModifiers(note.cpt_modifiers));
         } catch {
           setCptModifiers([]);
         }
@@ -645,7 +634,9 @@ export default function NoteFormPage() {
         for (const line of cptLines) {
           const code = line.code?.trim();
           if (!code || code.length < 4) continue;
-          const match = fees.find((f: any) => f.cpt_code === code);
+          const match = fees
+            .filter((f: any) => f.cpt_code === code)
+            .sort((a: any, b: any) => String(b.effective_date || '').localeCompare(String(a.effective_date || '')))[0];
           if (match && match.amount) {
             total += match.amount * (line.units || 1);
             anyMatch = true;
@@ -2143,59 +2134,15 @@ export default function NoteFormPage() {
             </div>
             <div>
               <label className="label">Modifiers</label>
-              <select
-                className="select"
-                value=""
-                onChange={(e) => {
-                  if (e.target.value && !cptModifiers.includes(e.target.value)) {
-                    setCptModifiers(prev => [...prev, e.target.value]);
-                  }
-                  e.target.value = '';
-                }}
-              >
-                <option value="">Add modifier...</option>
-                {MODIFIER_OPTIONS.filter(m => !cptModifiers.includes(m.value)).map((opt) => (
-                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                ))}
-              </select>
-              {cptModifiers.length > 0 && (
-                <div className="flex flex-wrap gap-1 mt-2">
-                  {cptModifiers.map((mod) => {
-                    const modInfo = MODIFIER_OPTIONS.find(m => m.value === mod);
-                    return (
-                    <span
-                      key={mod}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-100 text-blue-700 rounded text-xs cursor-help"
-                      title={modInfo?.tooltip}
-                    >
-                      {mod}
-                      <button
-                        type="button"
-                        className="hover:text-blue-900"
-                        onClick={() => setCptModifiers(prev => prev.filter(m => m !== mod))}
-                      >
-                        <X size={12} />
-                      </button>
-                    </span>
-                    );
-                  })}
-                </div>
-              )}
+              <ModifierChips value={cptModifiers} onChange={setCptModifiers} />
             </div>
             <div>
               <label className="label">Charge Amount</label>
-              <div className="relative">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--color-text-secondary)]">$</span>
-                <input
-                  type="number"
-                  className="input pl-7"
-                  placeholder="0.00"
-                  min={0}
-                  step={0.01}
-                  value={chargeAmount || ''}
-                  onChange={(e) => setChargeAmount(parseFloat(e.target.value) || 0)}
-                />
-              </div>
+              <PriceInput
+                variant="field"
+                value={chargeAmount ? String(chargeAmount) : ''}
+                onChange={(v) => setChargeAmount(parseFloat(v) || 0)}
+              />
               <p className="text-xs text-[var(--color-text-tertiary)] mt-1">For billing purposes</p>
             </div>
           </div>
