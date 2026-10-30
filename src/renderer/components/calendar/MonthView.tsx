@@ -23,6 +23,8 @@ interface MonthViewProps {
   onBlockContextMenu?: (block: CalendarBlock, x: number, y: number) => void;
   onBlockToggleDone?: (block: CalendarBlock) => void;
   onBlockRemove?: (block: CalendarBlock) => void;
+  /** Right-click on an empty part of a day cell */
+  onDayContextMenu?: (date: string, x: number, y: number) => void;
   paymentStatusMap?: Record<number, PaymentIndicator>;
 }
 
@@ -66,6 +68,7 @@ export default function MonthView({
   onBlockContextMenu,
   onBlockToggleDone,
   onBlockRemove,
+  onDayContextMenu,
   paymentStatusMap = {},
 }: MonthViewProps) {
   const today = new Date();
@@ -196,6 +199,11 @@ export default function MonthView({
                 isDragTarget ? 'bg-blue-50/60' : ''
               }`}
               onClick={() => onDayClick(day)}
+              onContextMenu={(e) => {
+                if (!onDayContextMenu || e.defaultPrevented) return;
+                e.preventDefault();
+                onDayContextMenu(dateStr, e.clientX, e.clientY);
+              }}
               onDragOver={handleDragOver}
               onDragEnter={handleDragEnter(dateStr)}
               onDragLeave={handleDragLeave(dateStr)}

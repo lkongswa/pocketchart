@@ -129,6 +129,8 @@ export default function CalendarPage() {
   // Inline edit state for placed calendar blocks
   const [editingBlock, setEditingBlock] = useState<CalendarBlock | null>(null);
   const [editBlockText, setEditBlockText] = useState('');
+  // Quick "non-client event" created straight from the calendar (right-click → New event)
+  const [newEvent, setNewEvent] = useState<{ date: string; time: string; title: string; duration: number } | null>(null);
 
   // Empty-slot context menu state (right-click on a time slot)
   const [slotContextMenu, setSlotContextMenu] = useState<{ x: number; y: number; date: string; time: string } | null>(null);
@@ -565,7 +567,7 @@ export default function CalendarPage() {
       const tag = target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
       // Bail if any modal / context menu is open — those have their own key handlers.
-      if (modalOpen || contextMenu || blockContextMenu || slotContextMenu) return;
+      if (modalOpen || contextMenu || blockContextMenu || slotContextMenu || newEvent || editingBlock) return;
 
       switch (e.key) {
         case 't':
@@ -619,7 +621,7 @@ export default function CalendarPage() {
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
-  }, [modalOpen, contextMenu, blockContextMenu, slotContextMenu, showShortcutsHelp]);
+  }, [modalOpen, contextMenu, blockContextMenu, slotContextMenu, showShortcutsHelp, newEvent, editingBlock]);
 
   // Handle todo dropped onto calendar — create admin block (NOT an appointment)
   const handleTodoDrop = async (todoId: number, date: string, time?: string) => {
@@ -721,6 +723,21 @@ export default function CalendarPage() {
   const handleDeleteBlock = async (block: CalendarBlock) => {
     setBlockContextMenu(null);
     await window.api.calendarBlocks.delete(block.id);
+    await loadCalendarBlocks();
+  };
+
+  // Create a non-client event (calendar block with no linked task)
+  const handleCreateEvent = async () => {
+    if (!newEvent) return;
+    const title = newEvent.title.trim();
+    if (!title) return;
+    await window.api.calendarBlocks.create({
+      title,
+      scheduled_date: newEvent.date,
+      scheduled_time: newEvent.time,
+      duration_minutes: newEvent.duration,
+    });
+    setNewEvent(null);
     await loadCalendarBlocks();
   };
 
@@ -979,6 +996,7 @@ export default function CalendarPage() {
               appointments={filteredAppointments}
               calendarBlocks={calendarBlocks}
               onDayClick={handleDayClick}
+              onDayContextMenu={(date, x, y) => handleSlotContextMenu(date, '09:00', x, y)}
               onAppointmentClick={handleAppointmentClick}
               onAppointmentDrop={(apptId, newDate) => handleAppointmentDrop(apptId, newDate)}
               onTodoDrop={(todoId, date) => handleTodoDrop(todoId, date)}
@@ -1423,6 +1441,11 @@ export default function CalendarPage() {
             icon: <Plus size={14} />,
             onClick: () => { setSlotContextMenu(null); handleSlotClick(date, time); },
           },
+          {
+            label: 'New event (not a client)',
+            icon: <Clock size={14} />,
+            onClick: () => { setSlotContextMenu(null); setNewEvent({ date, time, title: '', duration: 30 }); },
+          },
         ];
         if (clipboardAppt) {
           items.push({
@@ -1480,6 +1503,72 @@ export default function CalendarPage() {
                 disabled={!editBlockText.trim()}
               >
                 Save
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* New non-client event */}
+      {newEvent && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/30"
+          onMouseDown={(e) => { if (e.target === e.currentTarget) setNewEvent(null); }}
+        >
+          <div className="bg-white rounded-lg shadow-xl w-80 p-4">
+            <h3 className="text-sm font-semibold text-[var(--color-text)] mb-0.5">New event</h3>
+            <p className="text-[11px] text-[var(--color-text-secondary)] mb-2">
+              Not a client visit — lunch, admin time, meetings, etc.
+            </p>
+            <input
+              type="text"
+              autoFocus
+              placeholder="What is it?"
+              className="w-full text-sm border border-[var(--color-border)] rounded-md px-2.5 py-2 focus:outline-none focus:border-teal-400 focus:ring-1 focus:ring-teal-400/30"
+              value={newEvent.title}
+              onChange={(e) => setNewEvent((ev) => ev && { ...ev, title: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') { e.preventDefault(); void handleCreateEvent(); }
+                else if (e.key === 'Escape') { e.preventDefault(); setNewEvent(null); }
+              }}
+            />
+            <div className="grid grid-cols-3 gap-2 mt-2">
+              <input
+                type="date"
+                className="col-span-3 text-xs border border-[var(--color-border)] rounded-md px-2 py-1.5"
+                value={newEvent.date}
+                onChange={(e) => setNewEvent((ev) => ev && { ...ev, date: e.target.value })}
+              />
+              <input
+                type="time"
+                step={900}
+                className="col-span-2 text-xs border border-[var(--color-border)] rounded-md px-2 py-1.5"
+                value={newEvent.time}
+                onChange={(e) => setNewEvent((ev) => ev && { ...ev, time: e.target.value })}
+              />
+              <select
+                className="text-xs border border-[var(--color-border)] rounded-md px-1.5 py-1.5"
+                value={newEvent.duration}
+                onChange={(e) => setNewEvent((ev) => ev && { ...ev, duration: parseInt(e.target.value, 10) })}
+              >
+                {[15, 30, 45, 60, 90, 120, 180, 240].map((m) => (
+                  <option key={m} value={m}>{m < 60 ? `${m} min` : `${m / 60} hr`}</option>
+                ))}
+              </select>
+            </div>
+            <div className="flex justify-end gap-2 mt-3">
+              <button
+                className="px-3 py-1.5 text-xs rounded-md border border-[var(--color-border)] hover:bg-gray-50 text-[var(--color-text-secondary)]"
+                onClick={() => setNewEvent(null)}
+              >
+                Cancel
+              </button>
+              <button
+                className="px-3 py-1.5 text-xs rounded-md bg-teal-500 text-white hover:bg-teal-600 disabled:opacity-50"
+                onClick={() => void handleCreateEvent()}
+                disabled={!newEvent.title.trim()}
+              >
+                Add to calendar
               </button>
             </div>
           </div>
