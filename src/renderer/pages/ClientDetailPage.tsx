@@ -1835,7 +1835,7 @@ const ClientDetailPage: React.FC = () => {
                       <span className="w-2 h-2 rounded-full bg-amber-400" /> Due <span className="ml-auto text-amber-700">{dueCount}</span>
                     </div>
                     {missingNoteAppts.map((appt) => (
-                      <div key={appt.id} className="bg-white border border-[var(--color-border)] rounded-lg px-2 py-1.5 mb-1.5 cursor-pointer hover:shadow-sm transition-shadow flex items-center gap-2" onClick={() => navigate(`/clients/${clientId}/note/new`, { state: { appointmentDate: appt.scheduled_date, appointmentTime: appt.scheduled_time, appointmentDuration: appt.duration_minutes } })} title="Create note">
+                      <div key={appt.id} className="bg-white border border-[var(--color-border)] rounded-lg px-2 py-1.5 mb-1.5 cursor-pointer hover:shadow-sm transition-shadow flex items-center gap-2" onClick={() => navigate(`/clients/${clientId}/note/new`, { state: { appointmentId: appt.id, appointmentDate: appt.scheduled_date, appointmentTime: appt.scheduled_time, appointmentDuration: appt.duration_minutes } })} title="Create note">
                         <div className="min-w-0 flex-1">
                           <div className="font-medium text-xs text-[var(--color-text)]">{formatDate(appt.scheduled_date)}</div>
                           {appt.scheduled_time && <div className="text-[11px] text-[var(--color-text-secondary)]">{fmtTime12(appt.scheduled_time)}</div>}

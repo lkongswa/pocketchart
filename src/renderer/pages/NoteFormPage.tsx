@@ -116,6 +116,8 @@ export default function NoteFormPage() {
 
   // Appointment ID from state (calendar click) or query param (pipeline "Write Note")
   const appointmentId = apptState.appointmentId || (searchParams.get('appointmentId') ? parseInt(searchParams.get('appointmentId')!, 10) : undefined);
+  const appointmentIdRef = useRef<number | undefined>(appointmentId);
+  appointmentIdRef.current = appointmentId;
 
   // Data
   const [client, setClient] = useState<Client | null>(null);
@@ -186,6 +188,32 @@ export default function NoteFormPage() {
   // Post-sign state
   const [justSigned, setJustSigned] = useState(false);
   const [savedNoteId, setSavedNoteId] = useState<number | null>(null);
+  // Source of truth for "which note row is this form writing to". A ref (not state) so
+  // autosave, Save Draft and Sign never miss an id that was just created, and a promise
+  // chain so two saves can't both see "no id yet" and each create a note.
+  const noteIdRef = useRef<number | null>(null);
+  const saveChainRef = useRef<Promise<unknown>>(Promise.resolve());
+  const persistNote = useCallback((noteData: Partial<Note>): Promise<number | null> => {
+    const run = async (): Promise<number | null> => {
+      if (noteIdRef.current) {
+        await window.api.notes.update(noteIdRef.current, noteData);
+        return noteIdRef.current;
+      }
+      const created = await window.api.notes.create(noteData as any);
+      if (!created?.id) return null;
+      noteIdRef.current = created.id;
+      setSavedNoteId(created.id);
+      if (appointmentIdRef.current) {
+        try { await window.api.appointments.linkNote(appointmentIdRef.current, created.id); } catch (err) {
+          console.error('Failed to link note to appointment:', err);
+        }
+      }
+      return created.id;
+    };
+    const next = saveChainRef.current.then(run, run);
+    saveChainRef.current = next.catch(() => {});
+    return next;
+  }, []);
   const [showProNudge, setShowProNudge] = useState(false);
   const [showFaxPrompt, setShowFaxPrompt] = useState(false);
 
@@ -361,6 +389,22 @@ export default function NoteFormPage() {
       setLoading(true);
       const cid = parseInt(clientId, 10);
 
+      // One appointment = one note: if this appointment already has a note, open it
+      // instead of starting a second one.
+      if (!noteId && appointmentId) {
+        try {
+          const appts = await window.api.appointments.list({ clientId: cid });
+          const appt = appts.find((a: any) => a.id === appointmentId);
+          if (appt?.note_id) {
+            const existing = await window.api.notes.get(appt.note_id).catch(() => null);
+            if (existing && !existing.deleted_at) {
+              navigate(`/clients/${clientId}/note/${appt.note_id}`, { replace: true });
+              return;
+            }
+          }
+        } catch { /* fall through to a new note */ }
+      }
+
       const [clientData, goalsData, notesData, entitiesData, noteFormatVal, stagedGoalsData, complianceResult, practiceData] = await Promise.all([
         window.api.clients.get(cid),
         window.api.goals.listByClient(cid),
@@ -447,6 +491,7 @@ export default function NoteFormPage() {
       // If editing, load the note
       if (noteId) {
         setSavedNoteId(parseInt(noteId, 10));
+        noteIdRef.current = parseInt(noteId, 10);
         // Check if this note already has an invoice
         try {
           const invoiceStatuses = await window.api.invoices.noteStatuses();
@@ -745,18 +790,7 @@ export default function NoteFormPage() {
         noteData.units = 0;
       }
 
-      if (savedNoteId) {
-        await window.api.notes.update(savedNoteId, noteData);
-      } else {
-        const created = await window.api.notes.create(noteData);
-        if (created?.id) {
-          setSavedNoteId(created.id);
-          // Link note back to appointment on first auto-save too
-          if (appointmentId) {
-            try { await window.api.appointments.linkNote(appointmentId, created.id); } catch {}
-          }
-        }
-      }
+      await persistNote(noteData);
       setLastAutoSaved(new Date().toLocaleTimeString());
     } catch (err) {
       console.error('Auto-save failed:', err);
@@ -1371,17 +1405,7 @@ export default function NoteFormPage() {
         });
       }
 
-      if (savedNoteId) {
-        await window.api.notes.update(savedNoteId, noteData);
-      } else {
-        const created = await window.api.notes.create(noteData as any);
-        if (created?.id) {
-          setSavedNoteId(created.id);
-          if (appointmentId) {
-            try { await window.api.appointments.linkNote(appointmentId, created.id); } catch {}
-          }
-        }
-      }
+      await persistNote(noteData);
 
       // Save goal fixes if present
       if (Object.keys(fixes.goalFixes).length > 0 && savedNoteId) {
@@ -1491,22 +1515,9 @@ export default function NoteFormPage() {
         noteData.units = 0;
       }
 
-      let resultNoteId: number | null = null;
-      if (isEditing && noteId) {
-        await window.api.notes.update(parseInt(noteId, 10), noteData);
-        resultNoteId = parseInt(noteId, 10);
-      } else {
-        const created = await window.api.notes.create(noteData);
-        resultNoteId = created?.id ?? null;
-        // Link note back to appointment (marks appointment completed + sets note_id)
-        if (resultNoteId && appointmentId) {
-          try {
-            await window.api.appointments.linkNote(appointmentId, resultNoteId);
-          } catch (err) {
-            console.error('Failed to link note to appointment:', err);
-          }
-        }
-      }
+      // Updates the draft autosave already created (if any) instead of making a second note;
+      // also links the appointment on first create.
+      const resultNoteId: number | null = await persistNote(noteData);
 
       // Save progress report goals and update goal statuses
       if (sign && isProgressReport) {
