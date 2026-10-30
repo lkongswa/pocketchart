@@ -2438,17 +2438,17 @@ export default function NoteFormPage() {
                     key={goal.id}
                     className={`rounded-lg border transition-colors ${isAddressed ? 'border-[var(--color-primary)]/30 bg-[var(--color-primary)]/5' : 'border-transparent hover:bg-gray-50'}`}
                   >
-                    <div className="flex items-center gap-2 px-2 py-1.5">
+                    <div className="flex items-start gap-2 px-2 py-1.5">
                       <input
                         type="checkbox"
                         checked={isAddressed}
                         onChange={() => toggleGoalAddressed(goal.id)}
-                        className="w-4 h-4 rounded border-gray-300 text-[var(--color-primary)] accent-[var(--color-primary)] flex-shrink-0"
+                        className="w-4 h-4 mt-0.5 rounded border-gray-300 text-[var(--color-primary)] accent-[var(--color-primary)] flex-shrink-0"
                       />
-                      <span className={`badge text-[10px] flex-shrink-0 ${goal.goal_type === 'STG' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'}`}>
+                      <span className={`badge text-[10px] mt-0.5 flex-shrink-0 ${goal.goal_type === 'STG' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'}`}>
                         {goal.goal_type}
                       </span>
-                      <span className="text-sm text-[var(--color-text)] flex-1 min-w-0 truncate" title={goal.goal_text}>
+                      <span className="text-sm text-[var(--color-text)] flex-1 min-w-0 break-words leading-snug pt-px">
                         {goal.goal_text}
                       </span>
                       {mt !== 'custom_text' && (

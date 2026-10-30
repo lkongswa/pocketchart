@@ -20,6 +20,12 @@ interface Suggestion {
   score: number;
 }
 
+// Words too common in clinical notes to signal what the user means
+const STOPWORDS = new Set([
+  'pt', 'patient', 'client', 'the', 'and', 'with', 'of', 'to', 'a', 'an', 'in', 'on', 'for', 'at', 'by',
+  'was', 'is', 'were', 'be', 'his', 'her', 'their', 'st', 'slp', 'ot', 'pt', 'accuracy', 'trials', 'cues',
+]);
+
 const SmartTextarea = forwardRef<HTMLTextAreaElement, SmartTextareaProps>(
   ({ value, onChange, placeholder, rows = 4, className = 'textarea', discipline, section, disabled }, ref) => {
     const internalRef = useRef<HTMLTextAreaElement>(null);
@@ -27,6 +33,7 @@ const SmartTextarea = forwardRef<HTMLTextAreaElement, SmartTextareaProps>(
 
     const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
     const [showSuggestions, setShowSuggestions] = useState(false);
+    const userTypedRef = useRef(false);
     const [selectedIndex, setSelectedIndex] = useState(0);
     const [allPhrases, setAllPhrases] = useState<NoteBankEntry[]>([]);
     const [phrasesLoaded, setPhrasesLoaded] = useState(false);
@@ -145,14 +152,17 @@ const SmartTextarea = forwardRef<HTMLTextAreaElement, SmartTextareaProps>(
       );
       const currentFragment = textUpToCursor.slice(lastBreak + 1).trim().toLowerCase();
 
-      if (currentFragment.length < 2) {
+      // Only suggest while starting a sentence: not mid-blank ("___"), not deep into a sentence
+      // the user is clearly writing themselves.
+      const fragmentWords = currentFragment.split(/\s+/).filter(Boolean);
+      if (currentFragment.length < 2 || currentFragment.includes('__') || fragmentWords.length > 5) {
         setSuggestions([]);
         setShowSuggestions(false);
         return;
       }
 
-      // Split fragment into individual words for matching
-      const words = currentFragment.split(/\s+/).filter(w => w.length > 1);
+      // Split fragment into meaningful words for matching (filler words match every phrase)
+      const words = fragmentWords.filter(w => w.length > 1 && !STOPWORDS.has(w.replace(/[^a-z]/g, '')));
 
       const scored: Suggestion[] = allPhrases
         .map(entry => {
@@ -198,7 +208,7 @@ const SmartTextarea = forwardRef<HTMLTextAreaElement, SmartTextareaProps>(
 
           return { id: entry.id, phrase: entry.phrase, category: entry.category, score };
         })
-        .filter(s => s.score > 5)
+        .filter(s => s.score >= 20)
         .sort((a, b) => b.score - a.score)
         .slice(0, 5);
 
@@ -215,6 +225,12 @@ const SmartTextarea = forwardRef<HTMLTextAreaElement, SmartTextareaProps>(
       if (debounceRef.current) {
         clearTimeout(debounceRef.current);
       }
+      // Only react to the user's own typing — not text inserted by chips or other buttons
+      if (!userTypedRef.current) {
+        setShowSuggestions(false);
+        return;
+      }
+      userTypedRef.current = false;
       debounceRef.current = setTimeout(() => {
         computeSuggestionsRef.current(value);
       }, 200);
@@ -306,7 +322,7 @@ const SmartTextarea = forwardRef<HTMLTextAreaElement, SmartTextareaProps>(
           rows={rows}
           placeholder={placeholder}
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => { userTypedRef.current = true; onChange(e.target.value); }}
           onKeyDown={handleKeyDown}
           onMouseUp={handleMouseUp}
           disabled={disabled}
