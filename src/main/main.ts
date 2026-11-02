@@ -5622,8 +5622,11 @@ function registerIpcHandlers() {
       contactName = (client.first_name || '').trim() || 'there';
       billToName = `${client.first_name || ''} ${client.last_name || ''}`.trim();
     }
-    // CC any client emails flagged as receipt recipients (entities have no additional_emails).
-    const ccReceipts = client ? clientCcList(client.additional_emails, 'receipts') : '';
+    // CC extra addresses flagged for receipts — the agency's billing CCs for entity invoices,
+    // or the client's (spouse/parent) for client invoices.
+    const ccReceipts = entity
+      ? clientCcList(entity.additional_emails, 'receipts')
+      : client ? clientCcList(client.additional_emails, 'receipts') : '';
 
     const total = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(invoice.total_amount || 0);
     const fields: Record<string, string> = {
@@ -7514,13 +7517,14 @@ function registerIpcHandlers() {
   safeHandle('contractedEntities:create', (_event, data: any) => {
     requireTier('pro');
     const result = db.prepare(`
-      INSERT INTO contracted_entities (name, contact_name, contact_last_name, contact_email, contact_phone,
+      INSERT INTO contracted_entities (name, contact_name, contact_last_name, contact_email, contact_phone, additional_emails,
         billing_address_street, billing_address_city, billing_address_state, billing_address_zip,
         default_note_type, notes, requires_notes, billing_cycle, billing_day, invoice_columns,
         baa_on_file, baa_signed_date, cancellation_fee, no_show_fee)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       data.name, data.contact_name || '', data.contact_last_name || '', data.contact_email || '', data.contact_phone || '',
+      data.additional_emails || '',
       data.billing_address_street || '', data.billing_address_city || '',
       data.billing_address_state || '', data.billing_address_zip || '',
       data.default_note_type || 'soap', data.notes || '',
@@ -7536,7 +7540,7 @@ function registerIpcHandlers() {
     requireTier('pro');
     const fields: string[] = [];
     const values: any[] = [];
-    const allowed = ['name', 'contact_name', 'contact_last_name', 'contact_email', 'contact_phone',
+    const allowed = ['name', 'contact_name', 'contact_last_name', 'contact_email', 'contact_phone', 'additional_emails',
       'billing_address_street', 'billing_address_city', 'billing_address_state', 'billing_address_zip',
       'default_note_type', 'notes', 'requires_notes', 'billing_cycle', 'billing_day', 'invoice_columns',
       'baa_on_file', 'baa_signed_date', 'cancellation_fee', 'no_show_fee'];

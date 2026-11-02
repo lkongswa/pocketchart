@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { X } from 'lucide-react';
+import { X, Plus } from 'lucide-react';
 import type { ContractedEntity, BillingCycle, InvoiceColumnKey } from '@shared/types';
 import {
   INVOICE_COLUMNS,
   ENTITY_INVOICE_DEFAULT_COLUMNS,
   parseInvoiceColumns,
+  parseClientEmails,
 } from '@shared/types';
 
 interface EntityFormModalProps {
@@ -27,6 +28,8 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
   const [contactLastName, setContactLastName] = useState('');
   const [contactEmail, setContactEmail] = useState('');
   const [contactPhone, setContactPhone] = useState('');
+  // Extra addresses CC'd on every invoice email to this agency (AP inbox, a second coordinator, …).
+  const [ccEmails, setCcEmails] = useState<string[]>([]);
   const [street, setStreet] = useState('');
   const [city, setCity] = useState('');
   const [state, setState] = useState('');
@@ -52,6 +55,7 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
       setContactLastName(entity.contact_last_name || '');
       setContactEmail(entity.contact_email || '');
       setContactPhone(entity.contact_phone || '');
+      setCcEmails(parseClientEmails(entity.additional_emails).map((e) => e.email));
       setStreet(entity.billing_address_street || '');
       setCity(entity.billing_address_city || '');
       setState(entity.billing_address_state || '');
@@ -72,6 +76,7 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
       setContactLastName('');
       setContactEmail('');
       setContactPhone('');
+      setCcEmails([]);
       setStreet('');
       setCity('');
       setState('');
@@ -112,6 +117,9 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
         contact_last_name: contactLastName.trim(),
         contact_email: contactEmail.trim(),
         contact_phone: contactPhone.trim(),
+        additional_emails: JSON.stringify(
+          ccEmails.map((e) => e.trim()).filter(Boolean).map((email) => ({ email, reminders: false, receipts: true }))
+        ),
         billing_address_street: street.trim(),
         billing_address_city: city.trim(),
         billing_address_state: state,
@@ -189,6 +197,34 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
               <input className="input w-full" type="email" value={contactEmail}
                 onChange={(e) => setContactEmail(e.target.value)} placeholder="billing@example.com" />
             </div>
+          </div>
+
+          <div>
+            <label className="label">Additional emails (CC on invoices)</label>
+            <p className="text-xs text-[var(--color-text-secondary)] -mt-1 mb-2">
+              Extra addresses copied on every invoice email to this agency (e.g. accounts payable or a second coordinator).
+            </p>
+            <div className="space-y-2">
+              {ccEmails.map((email, idx) => (
+                <div key={idx} className="flex items-center gap-2">
+                  <input
+                    type="email"
+                    className="input flex-1"
+                    placeholder="ap@agency.com"
+                    value={email}
+                    onChange={(e) => setCcEmails((prev) => prev.map((v, i) => (i === idx ? e.target.value : v)))}
+                  />
+                  <button type="button" className="p-1.5 text-gray-400 hover:text-red-600" title="Remove"
+                    onClick={() => setCcEmails((prev) => prev.filter((_, i) => i !== idx))}>
+                    <X size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+            <button type="button" className="mt-2 inline-flex items-center gap-1.5 text-sm font-medium text-[var(--color-primary)] hover:opacity-80"
+              onClick={() => setCcEmails((prev) => [...prev, ''])}>
+              <Plus size={14} /> Add email
+            </button>
           </div>
 
           <div className="border-t border-[var(--color-border)] pt-4">

@@ -118,6 +118,7 @@ const EntityDetailPage: React.FC = () => {
     alreadyEmailedAt: string | null; alreadyEmailedTo: string | null;
   } | null>(null);
   const [emailTo, setEmailTo] = useState('');
+  const [emailCc, setEmailCc] = useState('');
   const [emailSubject, setEmailSubject] = useState('');
   const [emailBody, setEmailBody] = useState('');
   const [emailLoading, setEmailLoading] = useState(false);
@@ -625,6 +626,7 @@ const EntityDetailPage: React.FC = () => {
     setEmailingInvoice(inv);
     setEmailPrep(null);
     setEmailTo('');
+    setEmailCc('');
     setEmailSubject('');
     setEmailBody('');
     setEmailLoading(true);
@@ -638,6 +640,7 @@ const EntityDetailPage: React.FC = () => {
         alreadyEmailedTo: prep.alreadyEmailedTo,
       });
       setEmailTo(prep.to || '');
+      setEmailCc(prep.cc || '');
       setEmailSubject(prep.subject || '');
       setEmailBody(prep.bodyText || '');
     } catch (err: any) {
@@ -657,6 +660,7 @@ const EntityDetailPage: React.FC = () => {
       const res = await window.api.invoices.email({
         invoiceId: emailingInvoice.id,
         to,
+        cc: emailCc.trim() || undefined,
         subject: emailSubject,
         bodyText: emailBody,
       });
@@ -1807,6 +1811,17 @@ const EntityDetailPage: React.FC = () => {
                     {emailPrep.fromAddress && (
                       <p className="text-xs text-[var(--color-text-secondary)] mt-1">Sending from {emailPrep.fromAddress}</p>
                     )}
+                  </div>
+
+                  <div>
+                    <label className="label">Cc <span className="text-xs text-[var(--color-text-secondary)] font-normal">(optional)</span></label>
+                    <input
+                      type="text"
+                      className="input w-full"
+                      value={emailCc}
+                      onChange={(e) => setEmailCc(e.target.value)}
+                      placeholder="ap@agency.com, coordinator@agency.com"
+                    />
                   </div>
 
                   <div>

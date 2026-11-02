@@ -2689,6 +2689,17 @@ function runMigrations(): void {
         }
       },
     },
+    {
+      version: 79,
+      description: 'Contracted entity additional CC emails (invoices)',
+      up: () => {
+        // Same JSON shape as clients.additional_emails ({ email, reminders, receipts }) so the
+        // shared parse/CC helpers apply. Entities only ever get receipts (invoices) — no reminders.
+        if (!columnExists('contracted_entities', 'additional_emails')) {
+          db.prepare("ALTER TABLE contracted_entities ADD COLUMN additional_emails TEXT DEFAULT ''").run();
+        }
+      },
+    },
   ];
 
   const pendingMigrations = migrations.filter((m) => m.version > currentVersion);

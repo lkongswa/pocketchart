@@ -725,6 +725,7 @@ export interface ContractedEntity {
   contact_last_name: string;  // last name (stored for records; not sent in emails)
   contact_email: string;
   contact_phone: string;
+  additional_emails: string;  // JSON array of ClientEmail — extra CC addresses on invoice emails
   billing_address_street: string;
   billing_address_city: string;
   billing_address_state: string;

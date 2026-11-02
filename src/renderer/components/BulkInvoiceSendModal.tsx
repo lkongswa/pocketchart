@@ -227,13 +227,13 @@ const BulkInvoiceSendModal: React.FC<Props> = ({ invoices, onClose, onSent }) =>
               </div>
 
               <div>
-                <label className="label">Cc <span className="text-xs text-[var(--color-text-secondary)] font-normal">(receipt recipients)</span></label>
+                <label className="label">Cc <span className="text-xs text-[var(--color-text-secondary)] font-normal">(optional)</span></label>
                 <input
                   type="text"
                   className="input w-full"
                   value={cc}
                   onChange={(e) => setCc(e.target.value)}
-                  placeholder="family@example.com, spouse@example.com"
+                  placeholder="ap@agency.com, coordinator@agency.com"
                 />
               </div>
 
