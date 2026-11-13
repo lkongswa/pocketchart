@@ -5417,15 +5417,20 @@ function registerIpcHandlers() {
     );
     const invoiceId = result.lastInsertRowid;
 
-    // Insert line items
+    // Insert line items. appointment_id links a line to the visit it bills (visits billed
+    // without a note) — that link is what marks the appointment as invoiced.
     const insertItem = db.prepare(`
-      INSERT INTO invoice_items (invoice_id, note_id, description, cpt_code, dx_code, service_date, units, unit_price, amount)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO invoice_items (invoice_id, note_id, appointment_id, description, cpt_code, dx_code, service_date, units, unit_price, amount)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
+    const markApptDone = db.prepare(
+      "UPDATE appointments SET status = 'completed' WHERE id = ? AND status = 'scheduled' AND scheduled_date <= date('now', 'localtime')"
+    );
     for (const item of items || []) {
       insertItem.run(
         invoiceId,
         item.note_id || null,
+        item.appointment_id || null,
         item.description || '',
         item.cpt_code || '',
         (item as any).dx_code || '',
@@ -5434,6 +5439,8 @@ function registerIpcHandlers() {
         item.unit_price || 0,
         item.amount || 0
       );
+      // Billing a past visit implies it happened — mark it done if it was left "scheduled".
+      if (item.appointment_id) markApptDone.run(item.appointment_id);
     }
 
     const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId) as any;
@@ -6337,6 +6344,43 @@ function registerIpcHandlers() {
     }
 
     return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
+  });
+
+  // Past private-pay visits for one client that have no note and aren't on a live invoice —
+  // feeds "Bill from Appointments" in the invoice modal so visits can be invoiced in bulk
+  // with a CPT per visit, without writing a note for each. Also returns a suggested CPT:
+  // the client's default, else the code most recently billed for them.
+  safeHandle('billing:unbilledAppointments', (_event, clientId: number) => {
+    const appointments = db.prepare(`
+      SELECT a.id, a.scheduled_date, a.scheduled_time, a.duration_minutes, a.status
+      FROM appointments a
+      WHERE a.client_id = ?
+        AND a.deleted_at IS NULL
+        AND a.entity_id IS NULL
+        AND a.note_id IS NULL
+        AND a.evaluation_id IS NULL
+        AND a.status IN ('completed', 'scheduled')
+        AND a.scheduled_date <= date('now', 'localtime')
+        AND NOT EXISTS (
+          SELECT 1 FROM invoice_items ii
+          JOIN invoices i ON i.id = ii.invoice_id AND i.status != 'void' AND i.deleted_at IS NULL
+          WHERE ii.appointment_id = a.id
+        )
+      ORDER BY a.scheduled_date, a.scheduled_time
+    `).all(clientId);
+
+    const client = db.prepare('SELECT default_cpt_code FROM clients WHERE id = ?').get(clientId) as any;
+    let suggestedCpt: string = client?.default_cpt_code || '';
+    if (!suggestedCpt) {
+      const last = db.prepare(`
+        SELECT ii.cpt_code FROM invoice_items ii
+        JOIN invoices i ON i.id = ii.invoice_id AND i.deleted_at IS NULL AND i.status != 'void'
+        WHERE i.client_id = ? AND ii.cpt_code IS NOT NULL AND ii.cpt_code != ''
+        ORDER BY ii.service_date DESC, ii.id DESC LIMIT 1
+      `).get(clientId) as any;
+      suggestedCpt = last?.cpt_code || '';
+    }
+    return { appointments, suggestedCpt };
   });
 
   // Bill from appointment without a note — uses client's default_cpt_code + fee schedule

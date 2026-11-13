@@ -1467,6 +1467,15 @@ export interface YearEndSummary {
 
 // V2 Billing Interfaces
 
+/** A past visit with no note and no live invoice — billable straight from the appointment. */
+export interface UnbilledAppointment {
+  id: number;
+  scheduled_date: string;
+  scheduled_time: string | null;
+  duration_minutes: number | null;
+  status: 'completed' | 'scheduled';
+}
+
 export interface FeeScheduleEntry {
   id: number;
   cpt_code: string;
@@ -2203,6 +2212,7 @@ export interface PocketChartAPI {
     getPipelineData: (options?: { paidDays?: number }) => Promise<PipelineData>;
     quickInvoice: (data: { clientId: number; noteIds: number[]; entityId?: number }) => Promise<Invoice>;
     quickInvoiceFromAppointment: (data: { appointmentId: number; clientId: number; entityId?: number; cptCode?: string }) => Promise<Invoice>;
+    unbilledAppointments: (clientId: number) => Promise<{ appointments: UnbilledAppointment[]; suggestedCpt: string }>;
   };
   payments: {
     list: (filters?: { clientId?: number; startDate?: string; endDate?: string }) => Promise<Payment[]>;

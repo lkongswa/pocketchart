@@ -350,6 +350,8 @@ const api = {
       ipcRenderer.invoke('billing:quickInvoice', data),
     quickInvoiceFromAppointment: (data: { appointmentId: number; clientId: number; entityId?: number; cptCode?: string }) =>
       ipcRenderer.invoke('billing:quickInvoiceFromAppointment', data),
+    unbilledAppointments: (clientId: number) =>
+      ipcRenderer.invoke('billing:unbilledAppointments', clientId),
   },
 
   // V2 Billing - Payments
