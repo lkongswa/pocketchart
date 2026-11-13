@@ -6585,8 +6585,8 @@ function registerIpcHandlers() {
     return parseCSVFile(filePath);
   });
 
-  safeHandle('csvImport:autoDetectColumns', (_event, headers: string[]) => {
-    return autoDetectCSVColumns(headers);
+  safeHandle('csvImport:autoDetectColumns', (_event, headers: string[], sampleRows?: Record<string, string>[]) => {
+    return autoDetectCSVColumns(headers, Array.isArray(sampleRows) ? sampleRows : []);
   });
 
   safeHandle('csvImport:matchClients', (_event, data: { filePath: string; mapping: CSVColumnMapping }) => {

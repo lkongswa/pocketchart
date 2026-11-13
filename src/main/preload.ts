@@ -365,7 +365,7 @@ const api = {
   csvImport: {
     pickFile: () => ipcRenderer.invoke('csvImport:pickFile') as Promise<string | null>,
     parseFile: (filePath: string) => ipcRenderer.invoke('csvImport:parseFile', filePath),
-    autoDetectColumns: (headers: string[]) => ipcRenderer.invoke('csvImport:autoDetectColumns', headers),
+    autoDetectColumns: (headers: string[], sampleRows?: Record<string, string>[]) => ipcRenderer.invoke('csvImport:autoDetectColumns', headers, sampleRows),
     matchClients: (data: any) => ipcRenderer.invoke('csvImport:matchClients', data),
     prepareRows: (data: any) => ipcRenderer.invoke('csvImport:prepareRows', data),
     execute: (data: any) => ipcRenderer.invoke('csvImport:execute', data),

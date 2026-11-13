@@ -28,7 +28,7 @@ There is a **dev hand-deploy** and a **real signed release**. They are not the s
 
 ### Path A — Dev hand-deploy (rapid in-session testing)
 
-`npm run deploy` does: `dist:dir` (build + electron-builder --dir) → xcopy to `C:\PocketChart\` → copy icon. The `dist:dir` step fails at the Trusted Signing phase locally (Azure env vars unset) — expected and harmless. The unpacked `release\win-unpacked\` is built before signing, so the xcopy still gets fresh bits.
+`npm run deploy` does: `dist:dir` (build + electron-builder --dir) → xcopy to `C:\PocketChart\` → copy icon. The `dist:dir` step fails at the Trusted Signing phase locally (Azure env vars unset) — expected. The unpacked `release\win-unpacked\` is built before signing, BUT the non-zero exit stops the `&&` chain, so **the xcopy never runs** (confirmed 2026-11-13). Finish by hand: `xcopy /E /Y /I release\win-unpacked\* C:\PocketChart\` (app must be closed), then verify with the `grep -ao` check below.
 
 **Use this when:** verifying a bug fix in this session, watching the user click around. Fast (~30s) and doesn't require pushing/tagging.
 

@@ -2221,7 +2221,7 @@ export interface PocketChartAPI {
       fileSizeBytes: number;
       delimiter: string;
     }>;
-    autoDetectColumns: (headers: string[]) => Promise<Record<string, string | undefined>>;
+    autoDetectColumns: (headers: string[], sampleRows?: Record<string, string>[]) => Promise<Record<string, string | undefined>>;
     matchClients: (data: {
       filePath: string;
       mapping: {

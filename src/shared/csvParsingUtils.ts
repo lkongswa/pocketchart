@@ -83,12 +83,7 @@ function toISO(year: number, month: number, day: number): string | null {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
-/** Try multiple date formats, return YYYY-MM-DD or null */
-export function parseDate(raw: string): string | null {
-  if (!raw || typeof raw !== 'string') return null;
-  const s = raw.trim();
-  if (!s) return null;
-
+function matchDateFormats(s: string): string | null {
   for (const fmt of DATE_FORMATS) {
     const m = s.match(fmt.regex);
     if (m) {
@@ -96,6 +91,22 @@ export function parseDate(raw: string): string | null {
       if (result) return result;
     }
   }
+  return null;
+}
+
+/** Try multiple date formats, return YYYY-MM-DD or null.
+ *  Payment exports often carry a time too ("11/12/2026 10:30 AM", "2026-11-12T15:30:00Z",
+ *  "2026-11-12 15:30:00") — if the whole value doesn't parse, retry with the time stripped. */
+export function parseDate(raw: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s) return null;
+
+  const direct = matchDateFormats(s);
+  if (direct) return direct;
+
+  const withoutTime = s.match(/^(.+?)[\sT,]+\d{1,2}:\d{2}/);
+  if (withoutTime) return matchDateFormats(withoutTime[1].trim().replace(/,$/, ''));
   return null;
 }
 
@@ -181,16 +192,115 @@ const COLUMN_PATTERNS: Record<string, string[]> = {
   notes: ['notes', 'note', 'memo', 'description', 'comment', 'comments', 'details'],
 };
 
-/** Auto-detect column mappings from CSV headers */
-export function autoDetectColumns(headers: string[]): Record<string, string | undefined> {
+/** Looser "header contains this phrase" matches, tried only when no exact match exists.
+ *  Covers processor exports like Square ("Gross Sales", "Customer Name", "Card Brand"),
+ *  Stripe ("Created date (UTC)", "Amount", "Description"), and bank/IvyPay reports. */
+const COLUMN_CONTAINS: Record<string, string[]> = {
+  date: ['payment date', 'transaction date', 'date', 'created', 'posted', 'paid on'],
+  amount: ['amount', 'total collected', 'gross', 'total', 'paid', 'net', 'payment'],
+  clientName: ['customer name', 'client name', 'patient name', 'payer', 'customer', 'client', 'patient', 'cardholder', 'name'],
+  method: ['payment method', 'method', 'card brand', 'tender', 'payment type', 'source'],
+  reference: ['transaction id', 'reference', 'confirmation', 'check', 'receipt', 'invoice'],
+  notes: ['description', 'memo', 'note', 'comment', 'details'],
+};
+
+/** Is this cell text a recognizable payment-export column name? Used to find the header row. */
+export function isKnownHeader(cell: string): boolean {
+  const h = cell.trim().toLowerCase();
+  if (!h) return false;
+  if (Object.values(COLUMN_PATTERNS).some(list => list.includes(h))) return true;
+  if (['first name', 'last name', 'first_name', 'last_name', 'time', 'status', 'email', 'fee', 'fees'].includes(h)) return true;
+  // Short phrase containing a strong keyword ("Created date (UTC)", "Gross Sales")
+  return h.length <= 30 && /\b(date|amount|gross|customer|client|patient|transaction|method|memo|description|reference)\b/.test(h);
+}
+
+/** Spreadsheet-style column letter: 0 → A, 25 → Z, 26 → AA. */
+export function columnLetter(index: number): string {
+  let n = index + 1;
+  let s = '';
+  while (n > 0) {
+    const r = (n - 1) % 26;
+    s = String.fromCharCode(65 + r) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+const looksLikeValue = (c: string) => parseAmount(c) !== null || parseDate(c) !== null;
+
+/**
+ * Find which row holds the column headers. Many exports put a title ("Transaction Report"),
+ * a date range, or blank lines above the real header row.
+ *   1. First row (within the first 25) with ≥2 recognizable column names.
+ *   2. Else first row that is about as wide as the data and mostly text, not numbers/dates.
+ *   3. Else -1: the file has no header row (every row is data) → columns get letter names.
+ */
+export function detectHeaderRow(rows: string[][]): number {
+  const scan = rows.slice(0, 25);
+  const filled = (r: string[]) => r.filter(c => c && c.trim()).length;
+
+  for (let i = 0; i < scan.length; i++) {
+    if (scan[i].filter(isKnownHeader).length >= 2) return i;
+  }
+
+  const maxCols = Math.max(0, ...scan.map(filled));
+  for (let i = 0; i < scan.length; i++) {
+    const cells = scan[i].filter(c => c && c.trim());
+    if (cells.length < 2 || cells.length < Math.ceil(maxCols * 0.6)) continue;
+    const textCells = cells.filter(c => !looksLikeValue(c)).length;
+    if (textCells / cells.length >= 0.7) return i;
+  }
+  return -1;
+}
+
+/**
+ * Turn raw CSV rows (arrays of cells) into named headers + records, starting at the
+ * detected header row. Blank headers become "Column C"; duplicate names get the letter
+ * appended so every column stays selectable. Fully blank data rows are dropped.
+ */
+export function buildCSVTable(rawRows: string[][]): { headers: string[]; records: Record<string, string>[]; headerRowIndex: number } {
+  if (rawRows.length === 0) return { headers: [], records: [], headerRowIndex: 0 };
+  const headerRowIndex = detectHeaderRow(rawRows); // -1 = no header row
+  const width = Math.max(...rawRows.slice(Math.max(headerRowIndex, 0)).map(r => r.length));
+  const raw = headerRowIndex >= 0 ? rawRows[headerRowIndex] : [];
+
+  const seen = new Set<string>();
+  const headers: string[] = [];
+  for (let i = 0; i < width; i++) {
+    let h = (raw[i] || '').trim();
+    if (!h) h = `Column ${columnLetter(i)}`;
+    if (seen.has(h)) h = `${h} (${columnLetter(i)})`;
+    seen.add(h);
+    headers.push(h);
+  }
+
+  const records: Record<string, string>[] = [];
+  for (const row of rawRows.slice(headerRowIndex + 1)) {
+    if (!row.some(c => c && c.trim())) continue;
+    const rec: Record<string, string> = {};
+    headers.forEach((h, i) => { rec[h] = (row[i] ?? '').trim(); });
+    records.push(rec);
+  }
+  return { headers, records, headerRowIndex };
+}
+
+/** Auto-detect column mappings from CSV headers, falling back to the values themselves
+ *  (a column full of dates is the payment date; one full of $ amounts is the amount). */
+export function autoDetectColumns(
+  headers: string[],
+  sampleRows: Record<string, string>[] = []
+): Record<string, string | undefined> {
   const result: Record<string, string | undefined> = {};
   const normalized = headers.map(h => h.trim().toLowerCase());
+  const used = new Set<string>();
+  const assign = (field: string, header: string) => { result[field] = header; used.add(header); };
 
+  // Pass 1: exact header names
   for (const [field, patterns] of Object.entries(COLUMN_PATTERNS)) {
     for (const pattern of patterns) {
       const idx = normalized.indexOf(pattern);
-      if (idx !== -1 && !result[field]) {
-        result[field] = headers[idx]; // return original header casing
+      if (idx !== -1 && !result[field] && !used.has(headers[idx])) {
+        assign(field, headers[idx]); // return original header casing
         break;
       }
     }
@@ -200,8 +310,36 @@ export function autoDetectColumns(headers: string[]): Record<string, string | un
   if (!result.clientName) {
     const firstIdx = normalized.findIndex(h => ['first name', 'first_name', 'fname', 'first'].includes(h));
     const lastIdx = normalized.findIndex(h => ['last name', 'last_name', 'lname', 'last'].includes(h));
-    if (firstIdx !== -1) result.clientFirstName = headers[firstIdx];
-    if (lastIdx !== -1) result.clientLastName = headers[lastIdx];
+    if (firstIdx !== -1) assign('clientFirstName', headers[firstIdx]);
+    if (lastIdx !== -1) assign('clientLastName', headers[lastIdx]);
+  }
+
+  // Pass 2: header contains a known phrase (phrase order = priority)
+  for (const [field, phrases] of Object.entries(COLUMN_CONTAINS)) {
+    if (result[field]) continue;
+    if (field === 'clientName' && result.clientFirstName && result.clientLastName) continue;
+    for (const phrase of phrases) {
+      const re = new RegExp(`\\b${phrase}\\b`);
+      const idx = normalized.findIndex((h, i) => re.test(h) && !used.has(headers[i]));
+      if (idx !== -1) { assign(field, headers[idx]); break; }
+    }
+  }
+
+  // Pass 3: look at the values for the two required fields
+  const samples = sampleRows.slice(0, 10);
+  const share = (h: string, test: (v: string) => boolean) => {
+    const vals = samples.map(r => (r[h] || '').trim()).filter(Boolean);
+    return vals.length ? vals.filter(test).length / vals.length : 0;
+  };
+  if (!result.date && samples.length) {
+    const h = headers.find(h => !used.has(h) && share(h, v => parseDate(v) !== null) >= 0.6);
+    if (h) assign('date', h);
+  }
+  if (!result.amount && samples.length) {
+    // Money-shaped only ($ sign or exactly 2 decimals) so ID/count columns aren't picked.
+    const money = (v: string) => parseAmount(v) !== null && /\$|\.\d{2}\)?$/.test(v);
+    const h = headers.find(h => !used.has(h) && share(h, money) >= 0.6);
+    if (h) assign('amount', h);
   }
 
   return result;

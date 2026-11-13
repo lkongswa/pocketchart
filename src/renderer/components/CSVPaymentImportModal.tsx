@@ -16,6 +16,7 @@ import {
   Search,
 } from 'lucide-react';
 import type { Client, Invoice } from '../../shared/types';
+import { columnLetter } from '../../shared/csvParsingUtils';
 
 // ── Types ──
 
@@ -178,7 +179,7 @@ export default function CSVPaymentImportModal({
       setParseResult(result);
 
       // Auto-detect columns
-      const detected = await window.api.csvImport.autoDetectColumns(result.headers);
+      const detected = await window.api.csvImport.autoDetectColumns(result.headers, result.previewRows);
       setAutoDetected(detected);
       setMapping(prev => ({
         ...prev,
@@ -546,15 +547,16 @@ function FileSelectionStep({
               <table className="w-full text-xs">
                 <thead>
                   <tr className="bg-gray-50">
-                    {parseResult.headers.map(h => (
+                    {parseResult.headers.map((h, i) => (
                       <th key={h} className="px-3 py-2 text-left font-medium text-[var(--color-text-secondary)] whitespace-nowrap">
+                        <span className="block text-[10px] font-semibold text-[var(--color-text-secondary)]/60">{columnLetter(i)}</span>
                         {h}
                       </th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
-                  {parseResult.previewRows.map((row, i) => (
+                  {parseResult.previewRows.slice(0, 5).map((row, i) => (
                     <tr key={i} className="border-t border-[var(--color-border)]">
                       {parseResult!.headers.map(h => (
                         <td key={h} className="px-3 py-2 text-[var(--color-text)] whitespace-nowrap max-w-[200px] truncate">
@@ -624,9 +626,17 @@ function ColumnMappingStep({
               onChange={(e) => onMappingChange(field, e.target.value)}
             >
               <option value="">— Select column —</option>
-              {headers.map(h => (
-                <option key={h} value={h}>{h}</option>
-              ))}
+              {headers.map((h, i) => {
+                // "C · Amount  (e.g. $120.00)" — letter matches Excel/Sheets, sample shows what's inside
+                const sample = previewRows.map(r => r[h]).find(v => v && v.trim());
+                const name = h === `Column ${columnLetter(i)}` ? '(no header)' : h;
+                const shortSample = sample && sample.length > 28 ? `${sample.slice(0, 27)}…` : sample;
+                return (
+                  <option key={h} value={h}>
+                    {`${columnLetter(i)} · ${name}${shortSample ? `  (e.g. ${shortSample})` : ''}`}
+                  </option>
+                );
+              })}
             </select>
             {wasAutoDetected && (
               <span className="text-emerald-500 flex-shrink-0" title="Auto-detected">

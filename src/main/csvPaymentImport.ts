@@ -12,6 +12,7 @@ import {
   normalizeName,
   inferPaymentMethod,
   autoDetectColumns as autoDetectColumnsFn,
+  buildCSVTable,
 } from '../shared/csvParsingUtils';
 import type { PaymentMethod } from '../shared/types';
 
@@ -77,35 +78,43 @@ export function parseCSVFile(filePath: string): CSVParseResult {
     throw new Error('File too large. Maximum size is 10MB.');
   }
 
-  const content = fs.readFileSync(filePath, 'utf-8');
-  const result = Papa.parse<Record<string, string>>(content, {
-    header: true,
-    skipEmptyLines: true,
-    dynamicTyping: false,
-    transformHeader: (h: string) => h.trim(),
-  });
-
-  if (result.errors.length > 0 && result.data.length === 0) {
-    throw new Error(`Could not parse CSV: ${result.errors[0]?.message || 'Unknown error'}`);
-  }
-
-  const headers = result.meta.fields || [];
-  const previewRows = result.data.slice(0, 5);
-  const delimiter = result.meta.delimiter || ',';
+  const { headers, records, delimiter } = readCSVTable(filePath);
+  if (headers.length === 0) throw new Error('Could not parse CSV: the file looks empty.');
 
   return {
     headers,
-    previewRows,
-    totalRows: result.data.length,
+    previewRows: records.slice(0, 10),
+    totalRows: records.length,
     fileSizeBytes: stats.size,
     delimiter,
   };
 }
 
+/**
+ * Read a CSV into headers + records. Parsed WITHOUT Papa's header mode so we can find the
+ * real header row ourselves — processor exports often lead with a title like
+ * "Transaction Report" or a date range, which Papa would otherwise treat as the header
+ * (yielding columns named "_1", "_2", ...). All import steps use this so mappings agree.
+ */
+function readCSVTable(filePath: string): { headers: string[]; records: Record<string, string>[]; delimiter: string } {
+  const content = fs.readFileSync(filePath, 'utf-8').replace(/^﻿/, '');
+  const result = Papa.parse<string[]>(content, {
+    header: false,
+    skipEmptyLines: 'greedy',
+    dynamicTyping: false,
+  });
+  if (result.errors.length > 0 && result.data.length === 0) {
+    throw new Error(`Could not parse CSV: ${result.errors[0]?.message || 'Unknown error'}`);
+  }
+  const rows = result.data.map(r => r.map(c => (c ?? '').toString()));
+  const { headers, records } = buildCSVTable(rows);
+  return { headers, records, delimiter: result.meta.delimiter || ',' };
+}
+
 // ── Auto-Detect Columns ──
 
-export function autoDetectColumns(headers: string[]) {
-  return autoDetectColumnsFn(headers);
+export function autoDetectColumns(headers: string[], sampleRows: Record<string, string>[] = []) {
+  return autoDetectColumnsFn(headers, sampleRows);
 }
 
 // ── Client Matching ──
@@ -116,13 +125,7 @@ export function matchClients(
   clients: Array<{ id: number; first_name: string; last_name: string }>
 ): CSVClientMatch[] {
   // Parse entire file to get unique names with counts
-  const content = fs.readFileSync(filePath, 'utf-8');
-  const parsed = Papa.parse<Record<string, string>>(content, {
-    header: true,
-    skipEmptyLines: true,
-    dynamicTyping: false,
-    transformHeader: (h: string) => h.trim(),
-  });
+  const parsed = { data: readCSVTable(filePath).records };
 
   // Build unique name map with counts + totals
   const nameMap = new Map<string, { count: number; total: number }>();
@@ -241,13 +244,7 @@ export function prepareImportRows(
   db: any,
   fixedClientId?: number
 ): CSVPaymentRow[] {
-  const content = fs.readFileSync(filePath, 'utf-8');
-  const parsed = Papa.parse<Record<string, string>>(content, {
-    header: true,
-    skipEmptyLines: true,
-    dynamicTyping: false,
-    transformHeader: (h: string) => h.trim(),
-  });
+  const parsed = { data: readCSVTable(filePath).records };
 
   // Prepare duplicate check statement
   const dupStmt = db.prepare(
