@@ -5360,7 +5360,11 @@ function registerIpcHandlers() {
 
   // ── Invoices ──
   safeHandle('invoices:list', (_event, filters?: { clientId?: number; entityId?: number; status?: string; startDate?: string; endDate?: string }) => {
-    let query = `SELECT i.*, GROUP_CONCAT(DISTINCT ii.cpt_code) as cpt_summary
+    // first/last service date + line count let invoice cards show "Oct 2 – Nov 6 · 38 sessions"
+    let query = `SELECT i.*, GROUP_CONCAT(DISTINCT ii.cpt_code) as cpt_summary,
+        (SELECT MIN(NULLIF(x.service_date, '')) FROM invoice_items x WHERE x.invoice_id = i.id) as first_service_date,
+        (SELECT MAX(NULLIF(x.service_date, '')) FROM invoice_items x WHERE x.invoice_id = i.id) as last_service_date,
+        (SELECT COUNT(*) FROM invoice_items x WHERE x.invoice_id = i.id) as item_count
       FROM invoices i
       LEFT JOIN invoice_items ii ON ii.invoice_id = i.id AND ii.cpt_code != ''
       WHERE i.deleted_at IS NULL`;

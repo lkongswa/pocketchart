@@ -792,8 +792,10 @@ export const ENTITY_INVOICE_DEFAULT_COLUMNS: InvoiceColumnKey[] = [
   'rate',
 ];
 
-// Replicates the historical client-invoice layout: Description | CPT | Units | Rate | Amount.
+// Client-invoice layout: Date | Description | CPT | Units | Rate | Amount.
+// Date of service leads so a multi-visit invoice reads as a list of sessions.
 export const CLIENT_INVOICE_DEFAULT_COLUMNS: InvoiceColumnKey[] = [
+  'service_date',
   'description',
   'cpt_code',
   'units',
@@ -1513,6 +1515,10 @@ export interface Invoice {
   // Joined fields
   entity_name?: string;
   cpt_summary?: string;
+  // From invoices:list — span of service dates on the invoice + number of line items
+  first_service_date?: string | null;
+  last_service_date?: string | null;
+  item_count?: number;
 }
 
 export interface InvoiceItem {

@@ -55,6 +55,7 @@ import type {
   GoalStatus,
   GoalProgressEntry,
   Invoice,
+  InvoiceItem,
   InvoiceStatus,
   Payment,
   PaymentMethod,
@@ -174,6 +175,18 @@ const formatDate = (dateStr: string): string => {
   }
 };
 
+/** "Oct 2 – Nov 6, 2026" (year shown once when shared); single date when start === end. */
+const formatServiceSpan = (start?: string | null, end?: string | null): string => {
+  if (!start) return '';
+  if (!end || end === start) return formatDate(start);
+  const s = new Date(start + 'T00:00:00');
+  const e = new Date(end + 'T00:00:00');
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return `${start} – ${end}`;
+  const sameYear = s.getFullYear() === e.getFullYear();
+  const left = s.toLocaleDateString('en-US', sameYear ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
+  return `${left} – ${formatDate(end)}`;
+};
+
 /** Whole-years age from a DOB string (null if missing/unparseable). */
 const ageFromDob = (dateStr?: string | null): number | null => {
   if (!dateStr) return null;
@@ -254,6 +267,19 @@ const ClientDetailPage: React.FC = () => {
   const [billingToast, setBillingToast] = useState<string | null>(null);
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
   const [editingInvoice, setEditingInvoice] = useState<(Invoice & { items: any[] }) | null>(null);
+  // Billing pipeline cards: which invoice is expanded to show its sessions + lazily loaded line items
+  const [expandedInvoiceId, setExpandedInvoiceId] = useState<number | null>(null);
+  const [invoiceItemsCache, setInvoiceItemsCache] = useState<Record<number, InvoiceItem[]>>({});
+  // Invoices reloaded (edit, payment, new invoice) → drop cached line items; refetch the open card.
+  useEffect(() => {
+    setInvoiceItemsCache({});
+    if (expandedInvoiceId) {
+      window.api.invoices.get(expandedInvoiceId)
+        .then((full) => setInvoiceItemsCache({ [expandedInvoiceId]: full.items || [] }))
+        .catch(() => setExpandedInvoiceId(null));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [invoices]);
   const [newlyCreatedInvoice, setNewlyCreatedInvoice] = useState<Invoice | null>(null);
   const [feeSchedule, setFeeSchedule] = useState<FeeScheduleEntry[]>([]);
   const [entities, setEntities] = useState<ContractedEntity[]>([]);
@@ -1231,12 +1257,58 @@ const ClientDetailPage: React.FC = () => {
     );
   };
 
-  const renderInvoiceCardP = (invoice: Invoice, paid: boolean) => (
+  const toggleInvoiceSessions = async (invoiceId: number) => {
+    if (expandedInvoiceId === invoiceId) { setExpandedInvoiceId(null); return; }
+    setExpandedInvoiceId(invoiceId);
+    if (!invoiceItemsCache[invoiceId]) {
+      try {
+        const full = await window.api.invoices.get(invoiceId);
+        setInvoiceItemsCache((prev) => ({ ...prev, [invoiceId]: full.items || [] }));
+      } catch (err) { console.error('Failed to load invoice items:', err); }
+    }
+  };
+
+  const renderInvoiceCardP = (invoice: Invoice, paid: boolean) => {
+    const span = formatServiceSpan(invoice.first_service_date, invoice.last_service_date);
+    const count = invoice.item_count || 0;
+    const expanded = expandedInvoiceId === invoice.id;
+    const sessionItems = (invoiceItemsCache[invoice.id] || [])
+      .slice()
+      .sort((a, b) => (a.service_date || '').localeCompare(b.service_date || ''));
+    return (
     <div key={invoice.id} className="bg-white border border-[var(--color-border)] rounded-lg px-2 py-1.5 mb-1.5" title={`Invoice ${invoice.invoice_number}`}>
-      <div className="flex items-center justify-between gap-2">
-        <div className="font-medium text-xs text-[var(--color-text)]">{formatDate(invoice.invoice_date)}</div>
-        <div className={`text-xs font-semibold shrink-0 ${paid ? 'text-emerald-600' : 'text-[var(--color-text)]'}`}>{formatCurrency(invoice.total_amount)}</div>
-      </div>
+      {/* Click the top of the card to show/hide the sessions on this invoice */}
+      <button type="button" className="w-full text-left" onClick={() => toggleInvoiceSessions(invoice.id)}>
+        <div className="flex items-center justify-between gap-2">
+          <div className="font-medium text-xs text-[var(--color-text)]">{formatDate(invoice.invoice_date)}</div>
+          <div className={`text-xs font-semibold shrink-0 ${paid ? 'text-emerald-600' : 'text-[var(--color-text)]'}`}>{formatCurrency(invoice.total_amount)}</div>
+        </div>
+        {(span || count > 0) && (
+          <div className="flex items-center gap-1 mt-0.5 text-[10.5px] text-[var(--color-text-secondary)]">
+            {expanded ? <ChevronDown size={11} className="shrink-0" /> : <ChevronRight size={11} className="shrink-0" />}
+            <span className="truncate">
+              {span ? `Service ${span}` : 'Sessions'}
+              {count > 0 && ` · ${count} session${count !== 1 ? 's' : ''}`}
+            </span>
+          </div>
+        )}
+      </button>
+      {expanded && (
+        <div className="mt-1 mb-0.5 max-h-48 overflow-y-auto border-t border-[var(--color-border)] pt-1">
+          {!invoiceItemsCache[invoice.id] ? (
+            <div className="text-[10.5px] text-[var(--color-text-tertiary)] py-1">Loading…</div>
+          ) : sessionItems.length === 0 ? (
+            <div className="text-[10.5px] text-[var(--color-text-tertiary)] py-1">No line items</div>
+          ) : sessionItems.map((it) => (
+            <div key={it.id} className="flex items-center gap-2 text-[10.5px] py-0.5">
+              <span className="text-[var(--color-text)] tabular-nums w-[78px] shrink-0">{it.service_date ? formatDate(it.service_date) : '—'}</span>
+              <span className="text-[var(--color-text-secondary)] font-mono">{it.cpt_code || ''}</span>
+              {(it.units || 1) > 1 && <span className="text-[var(--color-text-tertiary)]">×{it.units}</span>}
+              <span className="ml-auto tabular-nums text-[var(--color-text)]">{formatCurrency(it.amount || 0)}</span>
+            </div>
+          ))}
+        </div>
+      )}
       {!paid && (
         <div className="flex items-center gap-1 mt-1.5">
           <button className="p-0.5 text-gray-400 hover:text-[var(--color-primary)]" title="View / edit invoice" onClick={async () => { try { const full = await window.api.invoices.get(invoice.id); setEditingInvoice(full); setShowInvoiceModal(true); } catch (err) { console.error(err); } }}><Eye size={12} /></button>
@@ -1247,7 +1319,8 @@ const ClientDetailPage: React.FC = () => {
         </div>
       )}
     </div>
-  );
+    );
+  };
 
   // --- Render ---
 
