@@ -6,6 +6,7 @@ import { DISCHARGE_REASON_LABELS, DISCHARGE_GOAL_STATUS_LABELS, DISCHARGE_RECOMM
 import { METRIC_OPTIONS } from '@shared/goal-metrics';
 import { stripGoalConditionTail } from '@shared/compose-goal-text';
 import EmailComposeModal from '../components/EmailComposeModal';
+import { parseTimeSegments, serializeTimeSegments, allTimeSegments, totalSegmentMinutes, type TimeSegment } from '@shared/timeSegments';
 
 const PERCENT_OPTIONS = METRIC_OPTIONS.percentage || [];
 
@@ -22,13 +23,15 @@ interface NoteState {
   plan: string;
   time_in: string;
   time_out: string;
+  /** Time blocks 2..n for split visits (double session with a break). */
+  extra_time_segments: TimeSegment[];
   medical_history: string;
   interventions_provided: string;
   long_term_goals: GoalEntry[];
   short_term_goals: GoalEntry[];
 }
 
-const EMPTY_NOTE: NoteState = { subjective: '', objective: '', assessment: '', plan: '', time_in: '', time_out: '', medical_history: '', interventions_provided: '', long_term_goals: [], short_term_goals: [] };
+const EMPTY_NOTE: NoteState = { subjective: '', objective: '', assessment: '', plan: '', time_in: '', time_out: '', extra_time_segments: [], medical_history: '', interventions_provided: '', long_term_goals: [], short_term_goals: [] };
 
 type ContractNoteType = 'soap' | 'evaluation' | 'discharge';
 
@@ -143,7 +146,7 @@ const ContractorNotePage: React.FC = () => {
         const n = await window.api.contractorNotes.get(parseInt(noteId));
         if (n) {
           setExistingNote(n);
-          setNote({ subjective: n.subjective || '', objective: n.objective || '', assessment: n.assessment || '', plan: n.plan || '', time_in: n.time_in || '', time_out: n.time_out || '', medical_history: n.medical_history || '', interventions_provided: n.interventions_provided || '', long_term_goals: parseGoalList(n.long_term_goals), short_term_goals: parseGoalList(n.short_term_goals) });
+          setNote({ subjective: n.subjective || '', objective: n.objective || '', assessment: n.assessment || '', plan: n.plan || '', time_in: n.time_in || '', time_out: n.time_out || '', extra_time_segments: parseTimeSegments(n.extra_time_segments), medical_history: n.medical_history || '', interventions_provided: n.interventions_provided || '', long_term_goals: parseGoalList(n.long_term_goals), short_term_goals: parseGoalList(n.short_term_goals) });
           setSigned(Boolean(n.signed_at));
           if (n.signed_at) setSignatureName(n.signature_typed || '');
           hydrateType(n);
@@ -165,7 +168,7 @@ const ContractorNotePage: React.FC = () => {
             const n = await window.api.contractorNotes.get(a.note_id).catch(() => null);
             if (n) {
               setExistingNote(n);
-              setNote({ subjective: n.subjective || '', objective: n.objective || '', assessment: n.assessment || '', plan: n.plan || '', time_in: n.time_in || '', time_out: n.time_out || '', medical_history: n.medical_history || '', interventions_provided: n.interventions_provided || '', long_term_goals: parseGoalList(n.long_term_goals), short_term_goals: parseGoalList(n.short_term_goals) });
+              setNote({ subjective: n.subjective || '', objective: n.objective || '', assessment: n.assessment || '', plan: n.plan || '', time_in: n.time_in || '', time_out: n.time_out || '', extra_time_segments: parseTimeSegments(n.extra_time_segments), medical_history: n.medical_history || '', interventions_provided: n.interventions_provided || '', long_term_goals: parseGoalList(n.long_term_goals), short_term_goals: parseGoalList(n.short_term_goals) });
               setSigned(Boolean(n.signed_at));
               if (n.signed_at) setSignatureName(n.signature_typed || '');
               hydrateType(n);
@@ -191,6 +194,7 @@ const ContractorNotePage: React.FC = () => {
     ...noteData,
     long_term_goals: JSON.stringify(noteData.long_term_goals),
     short_term_goals: JSON.stringify(noteData.short_term_goals),
+    extra_time_segments: serializeTimeSegments(noteData.extra_time_segments),
   });
 
   const doSave = useCallback(async (noteData: NoteState, sig?: { signed_at: string; signature_typed: string }) => {
@@ -241,8 +245,22 @@ const ContractorNotePage: React.FC = () => {
   };
 
   // Debounced auto-save for simple string fields
-  const handleChange = (field: Exclude<keyof NoteState, 'long_term_goals' | 'short_term_goals'>, value: string) => {
+  const handleChange = (field: Exclude<keyof NoteState, 'long_term_goals' | 'short_term_goals' | 'extra_time_segments'>, value: string) => {
     queueSave({ ...note, [field]: value });
+  };
+
+  // ── Extra time blocks (split visits, e.g. a double session with a break) ──
+  const addTimeSegment = () => {
+    queueSave({ ...note, extra_time_segments: [...note.extra_time_segments, { time_in: '', time_out: '' }] });
+  };
+
+  const updateTimeSegment = (idx: number, field: keyof TimeSegment, value: string) => {
+    const list = note.extra_time_segments.map((s, i) => (i === idx ? { ...s, [field]: value } : s));
+    queueSave({ ...note, extra_time_segments: list });
+  };
+
+  const removeTimeSegment = (idx: number) => {
+    queueSave({ ...note, extra_time_segments: note.extra_time_segments.filter((_, i) => i !== idx) });
   };
 
   // ── Goal list mutations (LTG/STG share the same shape) ──
@@ -721,18 +739,74 @@ const ContractorNotePage: React.FC = () => {
           </div>
         </div>
 
-        {/* Time in/out */}
-        <div className="flex items-center gap-4 mt-4 pt-4 border-t border-[var(--color-border)]">
-          <Clock size={14} className="text-[var(--color-text-secondary)]" />
-          <div className="flex items-center gap-3">
-            <label className="text-xs text-[var(--color-text-secondary)]">Time in</label>
-            <input type="time" className="text-xs px-2 py-1 border border-[var(--color-border)] rounded"
-              value={note.time_in} disabled={signed}
-              onChange={e => handleChange('time_in', e.target.value)} />
-            <label className="text-xs text-[var(--color-text-secondary)]">Time out</label>
-            <input type="time" className="text-xs px-2 py-1 border border-[var(--color-border)] rounded"
-              value={note.time_out} disabled={signed}
-              onChange={e => handleChange('time_out', e.target.value)} />
+        {/* Time in/out — block 1 lives in time_in/time_out; extra blocks cover split visits
+            (e.g. a double session with a break). Total minutes excludes the gaps. */}
+        <div className="flex items-start gap-4 mt-4 pt-4 border-t border-[var(--color-border)]">
+          <Clock size={14} className="text-[var(--color-text-secondary)] mt-1.5" />
+          <div className="space-y-2">
+            {(() => {
+              const blockMinutes = (s: TimeSegment) => totalSegmentMinutes([s]);
+              const timeInput = (value: string, onChange: (v: string) => void) => (
+                <input type="time" className="text-xs px-2 py-1 border border-[var(--color-border)] rounded"
+                  value={value} disabled={signed} onChange={e => onChange(e.target.value)} />
+              );
+              const minutesTag = (s: TimeSegment) => {
+                const m = blockMinutes(s);
+                return m > 0 ? <span className="text-xs text-[var(--color-text-secondary)] tabular-nums w-14">{m} min</span> : <span className="w-14" />;
+              };
+              const hasExtras = note.extra_time_segments.length > 0;
+              const total = totalSegmentMinutes(allTimeSegments({
+                time_in: note.time_in, time_out: note.time_out,
+                extra_time_segments: serializeTimeSegments(note.extra_time_segments),
+              }));
+              return (
+                <>
+                  <div className="flex items-center gap-3">
+                    <label className="text-xs text-[var(--color-text-secondary)]">Time in</label>
+                    {timeInput(note.time_in, v => handleChange('time_in', v))}
+                    <label className="text-xs text-[var(--color-text-secondary)]">Time out</label>
+                    {timeInput(note.time_out, v => handleChange('time_out', v))}
+                    {minutesTag({ time_in: note.time_in, time_out: note.time_out })}
+                  </div>
+                  {note.extra_time_segments.map((seg, idx) => (
+                    <div key={idx} className="flex items-center gap-3">
+                      <label className="text-xs text-[var(--color-text-secondary)]">Time in</label>
+                      {timeInput(seg.time_in, v => updateTimeSegment(idx, 'time_in', v))}
+                      <label className="text-xs text-[var(--color-text-secondary)]">Time out</label>
+                      {timeInput(seg.time_out, v => updateTimeSegment(idx, 'time_out', v))}
+                      {minutesTag(seg)}
+                      {!signed && (
+                        <button
+                          type="button"
+                          className="p-1 rounded text-[var(--color-text-secondary)] hover:text-red-500"
+                          onClick={() => removeTimeSegment(idx)}
+                          title="Remove this time block"
+                        >
+                          <X size={12} />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  <div className="flex items-center gap-4">
+                    {!signed && (
+                      <button
+                        type="button"
+                        className="flex items-center gap-1 text-xs text-[var(--color-primary)] hover:underline"
+                        onClick={addTimeSegment}
+                        title="Add another time in/out — for a double session or a visit split by a break"
+                      >
+                        <Plus size={12} /> Add time block
+                      </button>
+                    )}
+                    {hasExtras && total > 0 && (
+                      <span className="text-xs font-medium text-[var(--color-text)]">
+                        Total: {total} min <span className="font-normal text-[var(--color-text-secondary)]">(breaks excluded)</span>
+                      </span>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       </div>

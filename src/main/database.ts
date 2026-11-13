@@ -2700,6 +2700,17 @@ function runMigrations(): void {
         }
       },
     },
+    {
+      version: 80,
+      description: 'Notes: extra time blocks for split visits (double sessions with a break)',
+      up: () => {
+        // JSON array of { time_in, time_out }. The first block stays in time_in/time_out;
+        // this holds blocks 2..n. See src/shared/timeSegments.ts.
+        if (!columnExists('notes', 'extra_time_segments')) {
+          db.prepare("ALTER TABLE notes ADD COLUMN extra_time_segments TEXT DEFAULT ''").run();
+        }
+      },
+    },
   ];
 
   const pendingMigrations = migrations.filter((m) => m.version > currentVersion);

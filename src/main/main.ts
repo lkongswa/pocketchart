@@ -24,6 +24,7 @@ import type { CSVColumnMapping, CSVPaymentRow } from './csvPaymentImport';
 import type { AppTier, NoteFormat, DischargeData, DischargeGoalStatus, SignatureLog } from '../shared/types';
 import { generateIntakePdf } from './intakeFormGenerator';
 import { buildNotePdf, buildEvalPdf, buildBulkNotesPdf, buildSignatureLogPdf } from './notePdfGenerator';
+import { allTimeSegments, totalSegmentMinutes } from '../shared/timeSegments';
 import type { NoteRow, EvalRow, PatientInfo, EntityInfo, GoalInfo } from './notePdfGenerator';
 import { DEFAULT_INTAKE_TEMPLATES } from '../shared/intakeTemplates';
 import { computeRecertDue, evalStartsCertPeriod } from '../shared/recert';
@@ -7835,10 +7836,11 @@ function registerIpcHandlers() {
     const noteType = ['evaluation', 'discharge'].includes(data.note_type) ? data.note_type : 'soap';
     const result = db.prepare(`
       INSERT INTO notes (contractor_patient_id, entity_id, patient_name, date_of_service, time_in, time_out,
+        extra_time_segments,
         subjective, objective, assessment, plan, medical_history, interventions_provided,
         long_term_goals, short_term_goals,
         note_type, discharge_data, signed_at, signature_typed)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       data.contractor_patient_id || null,
       data.entity_id || null,
@@ -7846,6 +7848,7 @@ function registerIpcHandlers() {
       data.date_of_service,
       data.time_in || null,
       data.time_out || null,
+      data.extra_time_segments || '',
       data.subjective || '',
       data.objective || '',
       data.assessment || '',
@@ -7868,7 +7871,7 @@ function registerIpcHandlers() {
 
   safeHandle('contractorNotes:update', (_event, id: number, data: any) => {
     requireTier('pro');
-    const allowed = ['subjective', 'objective', 'assessment', 'plan', 'time_in', 'time_out', 'signed_at', 'signature_typed', 'patient_name', 'medical_history', 'interventions_provided', 'long_term_goals', 'short_term_goals', 'note_type', 'discharge_data'];
+    const allowed = ['subjective', 'objective', 'assessment', 'plan', 'time_in', 'time_out', 'extra_time_segments', 'signed_at', 'signature_typed', 'patient_name', 'medical_history', 'interventions_provided', 'long_term_goals', 'short_term_goals', 'note_type', 'discharge_data'];
     const fields = Object.keys(data).filter(k => allowed.includes(k));
     if (!fields.length) throw new Error('No valid fields to update');
     const set = fields.map(f => `${f} = ?`).join(', ') + ', updated_at = CURRENT_TIMESTAMP';
@@ -11911,8 +11914,16 @@ function createPdfHelpers(doc: any, options?: { client?: any; practice?: any }) 
       doc.setFontSize(PDF_FONTS.fieldLabel);
       doc.setFont('helvetica', 'normal');
       setColor(PDF_COLORS.label);
-      const timeStr = (note.time_in && note.time_out) ? `${note.time_in} \u2014 ${note.time_out}` :
-        note.time_in ? `Time in: ${note.time_in}` : `Time out: ${note.time_out}`;
+      // Split visits (extra time blocks) list every block plus the summed total.
+      const segs = allTimeSegments(note);
+      const fmtSeg = (sg: { time_in: string; time_out: string }) =>
+        (sg.time_in && sg.time_out) ? `${sg.time_in} \u2014 ${sg.time_out}` :
+          sg.time_in ? `Time in: ${sg.time_in}` : `Time out: ${sg.time_out}`;
+      let timeStr = segs.map(fmtSeg).join(',  ');
+      if (segs.length > 1) {
+        const totalMin = totalSegmentMinutes(segs);
+        if (totalMin > 0) timeStr += `  (${totalMin} min total)`;
+      }
       doc.text(timeStr, marginLeft + 8, y);
       y += 12;
     }

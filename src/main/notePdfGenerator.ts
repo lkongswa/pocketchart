@@ -14,6 +14,7 @@
 import { jsPDF } from 'jspdf';
 import { DISCHARGE_REASON_LABELS, DISCHARGE_GOAL_STATUS_LABELS, DISCHARGE_RECOMMENDATION_LABELS } from '../shared/types';
 import type { ContractDischargeData, DischargeReason, DischargeGoalStatus, DischargeRecommendation, SignatureLog } from '../shared/types';
+import { allTimeSegments, totalSegmentMinutes } from '../shared/timeSegments';
 
 // ── Colors (kept local; mirrors PDF_COLORS in main.ts) ──
 const COLORS = {
@@ -40,6 +41,7 @@ export interface NoteRow {
   date_of_service: string;
   time_in?: string;
   time_out?: string;
+  extra_time_segments?: string; // JSON [{time_in,time_out}] — blocks 2..n of a split visit
   units?: number;
   cpt_code?: string;
   cpt_codes?: string; // JSON array on client notes
@@ -710,11 +712,16 @@ function renderNoteBody(L: Layout, note: NoteRow, goals: GoalInfo[] | undefined)
 /** Extract visit-extras (time, units, CPT) into label/value pairs for the patient block. */
 function visitExtras(note: NoteRow): Array<{ label: string; value: string }> {
   const out: Array<{ label: string; value: string }> = [];
-  const tIn = formatTime12(note.time_in);
-  const tOut = formatTime12(note.time_out);
-  if (tIn || tOut) {
-    out.push({ label: 'Time:', value: [tIn, tOut].filter(Boolean).join(' – ') });
-  }
+  // One line per time block; split visits (double session w/ a break) list each block,
+  // and total minutes sums the blocks so the break isn't counted.
+  const segments = allTimeSegments(note);
+  const total = totalSegmentMinutes(segments);
+  segments.forEach((seg, i) => {
+    const range = [formatTime12(seg.time_in), formatTime12(seg.time_out)].filter(Boolean).join(' – ');
+    const mins = totalSegmentMinutes([seg]);
+    out.push({ label: i === 0 ? 'Time:' : '', value: mins > 0 && segments.length > 1 ? `${range} (${mins} min)` : range });
+  });
+  if (total > 0) out.push({ label: 'Total Time:', value: `${total} min` });
   if (note.units) out.push({ label: 'Units:', value: String(note.units) });
 
   // CPT codes — may be JSON array (client notes) or single code (contractor)
