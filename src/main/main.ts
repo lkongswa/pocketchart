@@ -1192,8 +1192,10 @@ function registerIpcHandlers() {
       params.push(filters.discipline);
     }
     if (filters?.search) {
-      query += ' AND (first_name LIKE ? OR last_name LIKE ?)';
-      params.push(`%${filters.search}%`, `%${filters.search}%`);
+      // Third clause matches a typed FULL name ("Jane Doe") — without it a full-name
+      // search finds nobody and the calendar quick-add offers to create a duplicate chart.
+      query += " AND (first_name LIKE ? OR last_name LIKE ? OR (first_name || ' ' || last_name) LIKE ?)";
+      params.push(`%${filters.search}%`, `%${filters.search}%`, `%${filters.search}%`);
     }
 
     query += ' ORDER BY last_name, first_name';

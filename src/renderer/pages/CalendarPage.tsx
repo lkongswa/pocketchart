@@ -82,6 +82,8 @@ export default function CalendarPage() {
   const [editingAppointment, setEditingAppointment] = useState<Appointment | null>(null);
   const [selectedDate, setSelectedDate] = useState<string | undefined>(undefined);
   const [selectedTime, setSelectedTime] = useState<string | undefined>(undefined);
+  // Name typed in the quick-create popover before hitting "More" (no client picked yet).
+  const [prefillSearch, setPrefillSearch] = useState('');
   const [prefillEntityPatient, setPrefillEntityPatient] = useState<
     { entity_id: number; contractor_patient_id: number; contractor_patient_name: string } | null
   >(null);
@@ -428,8 +430,10 @@ export default function CalendarPage() {
   };
 
   // "More options" in the popover → escalate to the full modal with the popover's state.
-  const handleQuickCreateMoreOptions = ({ clientId, duration }: { clientId: number | null; duration: number; clientName: string }) => {
+  const handleQuickCreateMoreOptions = ({ clientId, duration, clientName }: { clientId: number | null; duration: number; clientName: string }) => {
     if (!quickCreate) return;
+    // Nothing picked yet but a name was typed → carry it into the full form's search.
+    setPrefillSearch(clientId ? '' : clientName);
     setEditingAppointment(
       clientId
         ? ({ client_id: clientId, scheduled_date: quickCreate.date, scheduled_time: quickCreate.time, duration_minutes: duration, status: 'scheduled', session_type: 'visit' } as any)
@@ -1581,12 +1585,14 @@ export default function CalendarPage() {
           setModalOpen(false);
           setEditingAppointment(null);
           setPrefillEntityPatient(null);
+          setPrefillSearch('');
         }}
         onSave={handleSaveAppointment}
         onSaveBatch={handleSaveBatch}
         appointment={editingAppointment}
         defaultDate={selectedDate}
         defaultTime={selectedTime}
+        defaultSearch={prefillSearch}
         prefillEntityPatient={prefillEntityPatient}
       />
 

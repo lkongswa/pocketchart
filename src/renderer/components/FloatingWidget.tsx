@@ -213,6 +213,11 @@ export default function FloatingWidget() {
     setOpen((prev) => !prev);
   };
 
+  // Must run before the early return below — a hook after a conditional return
+  // crashes the whole app ("Rendered fewer hooks than expected") when a
+  // hashchange lands on the calendar (back/forward, deep links).
+  const { hasFeature } = useTier();
+
   // Hide entirely on calendar page (sidebar replaces the widget there)
   if (isCalendarPage) return null;
 
@@ -221,7 +226,6 @@ export default function FloatingWidget() {
     ? { right: 24, bottom: 24, left: 'auto' as const, top: 'auto' as const }
     : { left: position.x, top: position.y, right: 'auto' as const, bottom: 'auto' as const };
 
-  const { hasFeature } = useTier();
   const canAccessWaitlist = hasFeature('waitlist');
 
   const tabs: { key: WidgetTab; label: string; icon: React.ReactNode }[] = [

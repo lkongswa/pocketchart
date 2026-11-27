@@ -59,6 +59,9 @@ export default function QuickCreatePopover({
 }: QuickCreatePopoverProps) {
   const [search, setSearch] = useState('');
   const [results, setResults] = useState<Client[]>([]);
+  // Which query `results` belongs to. The search is debounced, so for a moment after
+  // typing the list still shows the PREVIOUS query's clients — Enter must not pick from it.
+  const [resultsFor, setResultsFor] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
   const [selected, setSelected] = useState<Client | null>(null);
   const [duration, setDuration] = useState(initialDuration);
@@ -85,6 +88,7 @@ export default function QuickCreatePopover({
         });
         if (!cancelled) {
           setResults(clients.slice(0, 8));
+          setResultsFor(search);
           setHighlightedIdx(0);
         }
       } catch (err) {
@@ -120,10 +124,12 @@ export default function QuickCreatePopover({
     if (!first || creatingClient) return;
     setCreatingClient(true);
     try {
+      const practice: any = await window.api.practice.get().catch(() => null);
       const newClient = await window.api.clients.create({
         first_name: first,
         last_name: last,
         status: 'active',
+        discipline: practice?.discipline || 'PT',
       });
       setSelected(newClient);
     } catch (err) {
@@ -147,7 +153,11 @@ export default function QuickCreatePopover({
   };
 
   // The "＋ New client" row sits after the search results and is arrow-key reachable.
-  const canCreateClient = splitName(search).first.length > 0;
+  // Hidden when the typed name is already an exact match in the results (no duplicate charts).
+  const typedLower = search.trim().toLowerCase();
+  const canCreateClient =
+    splitName(search).first.length > 0 &&
+    !results.some((c) => `${c.first_name || ''} ${c.last_name || ''}`.trim().toLowerCase() === typedLower);
   const createRowIdx = results.length; // valid only when canCreateClient
   const maxIdx = canCreateClient ? createRowIdx : results.length - 1;
 
@@ -171,6 +181,9 @@ export default function QuickCreatePopover({
       e.preventDefault();
       if (selected) {
         handleSave();
+      } else if (resultsFor !== search) {
+        // Results are stale (search still catching up) — ignore rather than select
+        // the wrong client or create a duplicate.
       } else if (results[highlightedIdx]) {
         setSelected(results[highlightedIdx]);
       } else if (canCreateClient && highlightedIdx === createRowIdx) {
@@ -320,7 +333,8 @@ export default function QuickCreatePopover({
         <button
           className="px-2 py-1.5 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text)] flex items-center gap-1"
           onClick={() => {
-            const clientName = selected ? `${selected.first_name || ''} ${selected.last_name || ''}`.trim() : '';
+            // No pick yet → hand over whatever was typed so the full form starts with it.
+            const clientName = selected ? `${selected.first_name || ''} ${selected.last_name || ''}`.trim() : search.trim();
             onMoreOptions({ clientId: selected?.id ?? null, duration, clientName });
           }}
           title="Open full appointment form"

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { X, Calendar, Clock, User, Building2, Repeat } from 'lucide-react';
+import { X, Calendar, Clock, User, Building2, Repeat, UserPlus } from 'lucide-react';
 import { addDays, addWeeks, addMonths, format } from 'date-fns';
 import type { Appointment, AppointmentStatus, Client, ContractedEntity, ContractorPatient, EntityFeeSchedule, VisitType, SessionType } from '../../shared/types';
 import { VISIT_TYPE_LABELS, SESSION_TYPE_LABELS, APPOINTMENT_SERVICE_MODALITIES } from '../../shared/types';
@@ -20,6 +20,8 @@ interface AppointmentModalProps {
   appointment?: Appointment | null;
   defaultDate?: string;
   defaultTime?: string;
+  /** Name to start the client search with on a NEW appointment (typed in the quick-create popover). */
+  defaultSearch?: string;
   prefillEntityPatient?: { entity_id: number; contractor_patient_id: number; contractor_patient_name: string } | null;
 }
 
@@ -34,6 +36,12 @@ const DURATION_OPTIONS = [
   { value: 105, label: '1h 45m' },
   { value: 120, label: '2 hours' },
 ];
+
+/** "Jane Doe" → { first: "Jane", last: "Doe" }; "Jane" → { first: "Jane", last: "" }. */
+function splitName(raw: string): { first: string; last: string } {
+  const parts = raw.trim().split(/\s+/);
+  return { first: parts[0] || '', last: parts.slice(1).join(' ') };
+}
 
 const STATUS_OPTIONS: Array<{ value: AppointmentStatus; label: string }> = [
   { value: 'scheduled', label: 'Scheduled' },
@@ -50,6 +58,7 @@ export default function AppointmentModal({
   appointment,
   defaultDate,
   defaultTime,
+  defaultSearch,
   prefillEntityPatient,
 }: AppointmentModalProps) {
   const [clients, setClients] = useState<Client[]>([]);
@@ -61,6 +70,13 @@ export default function AppointmentModal({
 
   // Selected item
   const [selectedItem, setSelectedItem] = useState<SearchItem | null>(null);
+
+  // Inline "new client" quick-add (typed a name that isn't in the system yet)
+  const [creatingClient, setCreatingClient] = useState(false);
+  const [createClientError, setCreateClientError] = useState('');
+  // Only offer "new client" for a name the user typed in THIS modal session — not for
+  // the name pre-filled when editing (e.g. a discharged client who isn't in the active list).
+  const [queryTouched, setQueryTouched] = useState(false);
 
   // Entity rate (for contract appointments)
   const [entityRate, setEntityRate] = useState<number | null>(null);
@@ -118,6 +134,8 @@ export default function AppointmentModal({
       setShowRepeat(false);
       setRepeatMode('count');
       setRepeatOccurrences(4);
+      setCreateClientError('');
+      setQueryTouched(false);
 
       if (appointment) {
         setFormData({
@@ -181,7 +199,8 @@ export default function AppointmentModal({
         // Don't clobber selection if we're being opened with a prefill payload —
         // the prefill effect below sets these and races with this async init.
         if (!prefillEntityPatient) {
-          setSearchQuery('');
+          setSearchQuery(defaultSearch || '');
+          setQueryTouched(!!defaultSearch);
           setSelectedItem(null);
           setEntityRate(null);
           setSelectedPatient(null);
@@ -303,6 +322,55 @@ export default function AppointmentModal({
     }
   };
 
+  // Offer "New client" whenever the typed name isn't already an exact client match
+  // (partial matches still get the option — "Jane" shouldn't be blocked by "Janet").
+  const typedName = searchQuery.trim();
+  const canCreateClient =
+    queryTouched &&
+    !loading &&
+    !selectedItem &&
+    typedName.length > 0 &&
+    !clients.some(c => `${c.first_name} ${c.last_name}`.trim().toLowerCase() === typedName.toLowerCase());
+
+  // Create a bare-bones chart from the typed name and select it, so an appointment
+  // can be booked for someone who isn't in the system yet. The rest of the chart
+  // (DOB, dx, insurance…) gets filled in later from the client page.
+  // Returns the new client as a selected item (also used by the submit button's
+  // "Add Client & Create Appointment" path), or null if it couldn't be created.
+  const handleCreateClient = async (): Promise<SearchItem | null> => {
+    const { first, last } = splitName(searchQuery);
+    if (!first || creatingClient) return null;
+    setCreatingClient(true);
+    setCreateClientError('');
+    try {
+      const practice: any = await window.api.practice.get().catch(() => null);
+      const newClient = await window.api.clients.create({
+        first_name: first,
+        last_name: last,
+        status: 'active',
+        discipline: practice?.discipline || 'PT',
+      });
+      setClients(prev => [...prev, newClient]);
+      const item: SearchItem = {
+        type: 'client',
+        id: newClient.id,
+        name: `${newClient.first_name} ${newClient.last_name}`.trim(),
+        discipline: newClient.discipline,
+        data: newClient,
+      };
+      // Select it in the form too — if the appointment save then fails, the button
+      // falls back to plain "Create Appointment" and a retry can't make a second chart.
+      await handleSelectItem(item);
+      return item;
+    } catch (err) {
+      console.error('Failed to create client from appointment modal:', err);
+      setCreateClientError('Could not add the new client. Please try again.');
+      return null;
+    } finally {
+      setCreatingClient(false);
+    }
+  };
+
   // When session type changes for a contract appt, auto-update the rate from the fee schedule
   const handleContractSessionTypeChange = (st: SessionType) => {
     setFormData(prev => ({ ...prev, session_type: st }));
@@ -357,12 +425,25 @@ export default function AppointmentModal({
   // identity lives in patient_name. Editable without forcing a client selection.
   const isChartlessAppt = !!appointment && !appointment.client_id && !appointment.entity_id && !!(appointment.patient_name || '').trim();
 
+  // A typed name that isn't in the system: the main button adds the client AND
+  // books the appointment in one go ("Add Client & Create Appointment").
+  // Chartless consults keep their own identity unless converted from the dropdown.
+  const willCreateClient = canCreateClient && !isChartlessAppt;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedItem && !isChartlessAppt) return;
+    if (!selectedItem && !isChartlessAppt && !willCreateClient) return;
 
     try {
       setSaving(true);
+
+      // `item` = who the appointment is for. Shadows the state value so a client
+      // created just now is used immediately (state won't update until re-render).
+      let item: SearchItem | null = selectedItem;
+      if (!item && willCreateClient) {
+        item = await handleCreateClient();
+        if (!item) return; // error is shown under the name field
+      }
 
       // For contract appts: ensure the typed patient name is linked to a
       // contractor_patient row, even if the user didn't explicitly pick from
@@ -372,7 +453,7 @@ export default function AppointmentModal({
       // Unscheduled Patients list.
       let resolvedPatient: ContractorPatient | null = selectedPatient;
       const typedMrn = patientMrn.trim();
-      if (selectedItem?.type === 'contract' && !resolvedPatient && patientQuery.trim()) {
+      if (item?.type === 'contract' && !resolvedPatient && patientQuery.trim()) {
         const typed = patientQuery.trim();
         const existing = contractorPatients.find(
           (p) => p.name.toLowerCase() === typed.toLowerCase()
@@ -382,7 +463,7 @@ export default function AppointmentModal({
         } else {
           try {
             resolvedPatient = await window.api.contractorPatients.create({
-              entity_id: selectedItem.id,
+              entity_id: item.id,
               name: typed,
               mrn: typedMrn,
             });
@@ -392,7 +473,7 @@ export default function AppointmentModal({
         }
       }
       // If the user edited the MRN on an existing contractor patient, sync it back.
-      if (selectedItem?.type === 'contract' && resolvedPatient && typedMrn !== (resolvedPatient.mrn || '').trim()) {
+      if (item?.type === 'contract' && resolvedPatient && typedMrn !== (resolvedPatient.mrn || '').trim()) {
         try {
           const updated = await window.api.contractorPatients.update(resolvedPatient.id, { mrn: typedMrn });
           resolvedPatient = updated;
@@ -401,20 +482,20 @@ export default function AppointmentModal({
         }
       }
 
-      const resolvedModality = selectedItem?.type === 'contract'
+      const resolvedModality = item?.type === 'contract'
         ? (modalityChoice === '__custom__' ? modalityCustom.trim() : modalityChoice)
         : '';
 
       const baseData: Partial<Appointment> = {
         ...formData,
-        client_id: selectedItem?.type === 'client' ? selectedItem.id : 0,
-        entity_id: selectedItem?.type === 'contract' ? selectedItem.id : undefined,
-        entity_rate: selectedItem?.type === 'contract' ? entityRate ?? undefined : undefined,
-        patient_name: selectedItem?.type === 'contract'
+        client_id: item?.type === 'client' ? item.id : 0,
+        entity_id: item?.type === 'contract' ? item.id : undefined,
+        entity_rate: item?.type === 'contract' ? entityRate ?? undefined : undefined,
+        patient_name: item?.type === 'contract'
           ? (resolvedPatient?.name || patientQuery)
           // Chartless consult being edited with no new selection: keep the identity.
-          : (!selectedItem && isChartlessAppt ? (appointment!.patient_name || '') : ''),
-        contractor_patient_id: selectedItem?.type === 'contract' ? (resolvedPatient?.id ?? null) : null,
+          : (!item && isChartlessAppt ? (appointment!.patient_name || '') : ''),
+        contractor_patient_id: item?.type === 'contract' ? (resolvedPatient?.id ?? null) : null,
         service_modality: resolvedModality,
       };
 
@@ -488,6 +569,8 @@ export default function AppointmentModal({
               onChange={(e) => {
                 setSearchQuery(e.target.value);
                 setShowDropdown(true);
+                setQueryTouched(true);
+                setCreateClientError('');
                 if (selectedItem && e.target.value !== selectedItem.name) {
                   setSelectedItem(null);
                   setFormData(prev => ({ ...prev, client_id: 0 }));
@@ -495,7 +578,22 @@ export default function AppointmentModal({
               }}
               onFocus={() => setShowDropdown(true)}
               onBlur={() => setTimeout(() => setShowDropdown(false), 150)}
+              onKeyDown={(e) => {
+                // Enter in the search box picks the top match — it must never submit
+                // the form, or a half-typed name would become a new chart.
+                if (e.key !== 'Enter') return;
+                e.preventDefault();
+                if (!selectedItem && searchResults.length > 0) handleSelectItem(searchResults[0]);
+              }}
             />
+            {/* New-client badge — the main button will add the chart and book in one go */}
+            {willCreateClient && (
+              <div className="mt-1.5">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-700">
+                  <UserPlus className="w-3 h-3" /> New client — added when you save
+                </span>
+              </div>
+            )}
             {/* Chartless consult badge — no client/entity linked */}
             {!selectedItem && isChartlessAppt && (
               <div className="mt-1.5">
@@ -527,11 +625,12 @@ export default function AppointmentModal({
             {/* Dropdown results */}
             {showDropdown && searchQuery.length > 0 && !selectedItem && (
               <div className="absolute z-10 w-full mt-1 bg-white border border-[var(--color-border)] rounded-lg shadow-lg max-h-56 overflow-y-auto">
-                {searchResults.length === 0 ? (
-                  <div className="px-4 py-3 text-sm text-[var(--color-text-secondary)]">
-                    No clients or contracts found
+                {searchResults.length === 0 && !willCreateClient && (
+                  <div className="px-4 py-2.5 text-xs text-[var(--color-text-secondary)]">
+                    No clients or contracts match &ldquo;{typedName}&rdquo;
                   </div>
-                ) : (
+                )}
+                {searchResults.length > 0 && (
                   <>
                     {/* Client results */}
                     {searchResults.filter(r => r.type === 'client').length > 0 && (
@@ -579,7 +678,21 @@ export default function AppointmentModal({
                     )}
                   </>
                 )}
+                {/* Not in the system yet — nothing to click here; the main button
+                    ("Add Client & Create Appointment") does both steps. */}
+                {willCreateClient && (
+                  <div className={`px-4 py-2.5 text-xs text-emerald-700 flex items-center gap-1.5 ${searchResults.length > 0 ? 'border-t border-[var(--color-border)]' : ''}`}>
+                    <UserPlus className="w-3.5 h-3.5 flex-shrink-0" />
+                    <span>
+                      {searchResults.length > 0 ? 'None of these? ' : 'No match — '}
+                      &ldquo;{typedName}&rdquo; will be added as a new client when you save.
+                    </span>
+                  </div>
+                )}
               </div>
+            )}
+            {createClientError && (
+              <p className="mt-1 text-xs text-red-600">{createClientError}</p>
             )}
           </div>
 
@@ -822,7 +935,7 @@ export default function AppointmentModal({
           </div>
 
           {/* Session Type (client appointments + chartless consults) */}
-          {(selectedItem?.type === 'client' || (!selectedItem && isChartlessAppt)) && (
+          {(selectedItem?.type === 'client' || willCreateClient || (!selectedItem && isChartlessAppt)) && (
             <div>
               <label className="label">Session Type</label>
               <div className="flex gap-1">
@@ -1023,17 +1136,17 @@ export default function AppointmentModal({
             <button
               type="submit"
               className="btn-primary"
-              disabled={saving || (!selectedItem && !isChartlessAppt)}
+              disabled={saving || creatingClient || (!selectedItem && !isChartlessAppt && !willCreateClient)}
             >
               {saving
                 ? 'Saving...'
-                : appointment
+                : (willCreateClient ? 'Add Client & ' : '') + (appointment
                 ? (repeatCount > 0
                     ? `Save + Add ${repeatCount} More`
                     : 'Update Appointment')
                 : repeatCount > 0
                 ? `Create ${repeatCount + 1} Appointments`
-                : 'Create Appointment'}
+                : 'Create Appointment')}
             </button>
           </div>
         </form>
