@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import type { Client, Note, Appointment, SentMessage, OutstandingBreakdown } from '../../shared/types';
 import { WorkItem, loadUnsignedNoteItems, loadIncompleteEvalItems, loadMissingNoteItems } from '../utils/todoWork';
+import { openAppointmentDoc } from '../utils/appointmentDoc';
 
 const TODO_LOADERS: Record<string, () => Promise<WorkItem[]>> = {
   evals: loadIncompleteEvalItems,
@@ -893,29 +894,23 @@ const DashboardPage: React.FC = () => {
                         {showNoteButton && (
                           <button
                             className="flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium text-teal-700 bg-teal-50 border border-teal-200 hover:bg-teal-100 transition-colors flex-shrink-0"
-                            title={isContractor && appt.note_id ? 'Open note' : 'Start a note for this visit'}
+                            title={isContractor && appt.note_id ? 'Open note'
+                              : !isContractor && appt.evaluation_id ? 'Open evaluation'
+                              : !isContractor && (appt.session_type === 'eval' || appt.session_type === 'recert') ? 'Start the evaluation for this visit'
+                              : 'Start a note for this visit (a first visit opens the evaluation)'}
                             onClick={(e) => {
                               e.stopPropagation();
-                              if (isContractor) {
-                                if (appt.note_id) {
-                                  navigate(`/contractor-note/${appt.note_id}?appointmentId=${appt.id}`);
-                                } else {
-                                  navigate(`/contractor-note/new?appointmentId=${appt.id}`);
-                                }
-                                return;
-                              }
-                              navigate(`/clients/${appt.client_id}/note/new`, {
-                                state: {
-                                  appointmentId: appt.id,
-                                  appointmentDate: appt.scheduled_date,
-                                  appointmentTime: appt.scheduled_time,
-                                  appointmentDuration: appt.duration_minutes,
-                                },
-                              });
+                              // Same routing as the calendar: eval / re-eval / note, and a
+                              // first visit (nothing documented yet) opens the evaluation.
+                              void openAppointmentDoc(appt, navigate);
                             }}
                           >
                             <PenLine size={12} className="text-teal-600" />
-                            {isContractor && appt.note_id ? 'Note' : '+ Note'}
+                            {isContractor
+                              ? (appt.note_id ? 'Note' : '+ Note')
+                              : appt.evaluation_id ? 'Eval'
+                              : (appt.session_type === 'eval' || appt.session_type === 'recert') ? '+ Eval'
+                              : '+ Note'}
                           </button>
                         )}
                       </div>

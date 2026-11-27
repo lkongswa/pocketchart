@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { X, Calendar, Clock, User, Building2, Repeat, UserPlus } from 'lucide-react';
 import { addDays, addWeeks, addMonths, format } from 'date-fns';
 import type { Appointment, AppointmentStatus, Client, ContractedEntity, ContractorPatient, EntityFeeSchedule, VisitType, SessionType } from '../../shared/types';
 import { VISIT_TYPE_LABELS, SESSION_TYPE_LABELS, APPOINTMENT_SERVICE_MODALITIES } from '../../shared/types';
 import FancySelect from './FancySelect';
+import { isNewToPractice } from '../utils/appointmentDoc';
 
 // Unified search result item
 type SearchItem =
@@ -77,6 +78,9 @@ export default function AppointmentModal({
   // Only offer "new client" for a name the user typed in THIS modal session — not for
   // the name pre-filled when editing (e.g. a discharged client who isn't in the active list).
   const [queryTouched, setQueryTouched] = useState(false);
+  // Session Type auto-picks Evaluation for a first visit (new client, or a chart with
+  // nothing documented or booked yet) — until the user picks a type themselves.
+  const sessionTypeTouched = useRef(false);
 
   // Entity rate (for contract appointments)
   const [entityRate, setEntityRate] = useState<number | null>(null);
@@ -136,6 +140,7 @@ export default function AppointmentModal({
       setRepeatOccurrences(4);
       setCreateClientError('');
       setQueryTouched(false);
+      sessionTypeTouched.current = false;
 
       if (appointment) {
         setFormData({
@@ -297,6 +302,14 @@ export default function AppointmentModal({
 
     if (item.type === 'client') {
       setFormData(prev => ({ ...prev, client_id: item.id }));
+      // Booking a NEW appointment for someone with nothing documented or scheduled
+      // yet → it's their initial evaluation. (Editing keeps whatever was saved.)
+      if (!appointment?.id && !sessionTypeTouched.current) {
+        isNewToPractice(item.id).then((first) => {
+          if (sessionTypeTouched.current) return;
+          setFormData(prev => ({ ...prev, session_type: first ? 'eval' : 'visit' }));
+        });
+      }
       setEntityRate(null);
       setFeeScheduleCache([]);
       setContractorPatients([]);
@@ -306,7 +319,11 @@ export default function AppointmentModal({
       setModalityChoice('');
       setModalityCustom('');
     } else {
-      setFormData(prev => ({ ...prev, client_id: 0 }));
+      // A contract was picked: drop any auto-picked Evaluation left over from a typed
+      // new-client name (contract service type + rate start at Treatment).
+      const autoReset = !appointment?.id && !sessionTypeTouched.current;
+      const sessionType = autoReset ? 'visit' : (formData.session_type || 'visit');
+      setFormData(prev => ({ ...prev, client_id: 0, ...(autoReset ? { session_type: 'visit' as SessionType } : {}) }));
       try {
         const [fees, patients] = await Promise.all([
           window.api.contractedEntities.listFeeSchedule(item.id),
@@ -314,7 +331,6 @@ export default function AppointmentModal({
         ]);
         setFeeScheduleCache(fees);
         setContractorPatients(patients);
-        const sessionType = formData.session_type || 'visit';
         const target = sessionType === 'eval' ? 'eval' : 'treatment';
         const match = fees.find((f: EntityFeeSchedule) => f.service_type === target) || fees[0];
         if (match) setEntityRate(match.default_rate);
@@ -373,6 +389,7 @@ export default function AppointmentModal({
 
   // When session type changes for a contract appt, auto-update the rate from the fee schedule
   const handleContractSessionTypeChange = (st: SessionType) => {
+    sessionTypeTouched.current = true;
     setFormData(prev => ({ ...prev, session_type: st }));
     if (feeScheduleCache.length > 0) {
       const target = st === 'eval' ? 'eval' : 'treatment';
@@ -429,6 +446,21 @@ export default function AppointmentModal({
   // books the appointment in one go ("Add Client & Create Appointment").
   // Chartless consults keep their own identity unless converted from the dropdown.
   const willCreateClient = canCreateClient && !isChartlessAppt;
+
+  // A brand-new client's first appointment is their evaluation — preselect it
+  // (still changeable). Reverts to Visit if the new name is cleared again.
+  useEffect(() => {
+    if (!isOpen || appointment?.id || sessionTypeTouched.current || selectedItem) return;
+    setFormData(prev => {
+      const next: SessionType = willCreateClient ? 'eval' : 'visit';
+      return prev.session_type === next ? prev : { ...prev, session_type: next };
+    });
+  }, [willCreateClient, isOpen, appointment, selectedItem]);
+
+  // In a recurring series only the first appointment is the eval / re-eval;
+  // the ones after it are ordinary visits.
+  const followUpType = (st?: SessionType): SessionType | undefined =>
+    st === 'eval' || st === 'recert' ? 'visit' : st;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -505,7 +537,7 @@ export default function AppointmentModal({
         const recurringDates = generateRecurringDates(formData.scheduled_date, repeatFrequency, effectiveEndDate);
         const allItems: Partial<Appointment>[] = [
           baseData,
-          ...recurringDates.map(d => ({ ...baseData, scheduled_date: d })),
+          ...recurringDates.map(d => ({ ...baseData, scheduled_date: d, session_type: followUpType(baseData.session_type) })),
         ];
         await onSaveBatch!(allItems);
       } else if (wantsRecurring && appointment) {
@@ -515,7 +547,7 @@ export default function AppointmentModal({
         await onSave(baseData);
         const recurringDates = generateRecurringDates(formData.scheduled_date, repeatFrequency, effectiveEndDate);
         if (recurringDates.length > 0) {
-          await onSaveBatch!(recurringDates.map(d => ({ ...baseData, scheduled_date: d })));
+          await onSaveBatch!(recurringDates.map(d => ({ ...baseData, scheduled_date: d, session_type: followUpType(baseData.session_type) })));
         }
       } else {
         await onSave(baseData);
@@ -950,7 +982,7 @@ export default function AppointmentModal({
                     <button
                       key={st}
                       type="button"
-                      onClick={() => setFormData((prev) => ({ ...prev, session_type: st }))}
+                      onClick={() => { sessionTypeTouched.current = true; setFormData((prev) => ({ ...prev, session_type: st })); }}
                       className={`px-3 py-1.5 rounded text-xs font-medium transition-colors ${colors[st]}`}
                     >
                       {SESSION_TYPE_LABELS[st]}

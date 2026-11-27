@@ -14,6 +14,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { Copy, Clipboard, Edit3, Trash2, X, Ban, AlertTriangle, ListTodo, ChevronLeft, ChevronRight, GripVertical, CheckCircle2, Undo2, Plus, FileText, Link2, Check, UserPlus, Lock, PanelRightOpen, PanelRightClose, Clock, Send, Search } from 'lucide-react';
 import type { Appointment, AppointmentStatus, Invoice, InvoiceItem, DashboardTodo, CalendarBlock, QuickLink } from '../../shared/types';
 import { useTier } from '../hooks/useTier';
+import { openAppointmentDoc, isNewToPractice } from '../utils/appointmentDoc';
 import WaitlistPanel from '../components/WaitlistPanel';
 import type { PaymentIndicator } from '../components/calendar/AppointmentBlock';
 import AppointmentModal from '../components/AppointmentModal';
@@ -340,51 +341,10 @@ export default function CalendarPage() {
     await loadAppointments();
   };
 
+  // Eval vs. re-eval vs. daily note vs. contractor note (and first-visit → eval
+  // detection) lives in utils/appointmentDoc so the dashboard opens the same thing.
   const handleNoteClick = (appt: Appointment) => {
-    // Contractor appointments → ContractorNotePage
-    if (appt.entity_id) {
-      if (appt.note_id) {
-        navigate(`/contractor-note/${appt.note_id}?appointmentId=${appt.id}`);
-      } else {
-        navigate(`/contractor-note/new?appointmentId=${appt.id}`);
-      }
-      return;
-    }
-
-    const sessionType = appt.session_type || 'visit';
-
-    // If eval is already linked, go directly to it
-    if (appt.evaluation_id) {
-      navigate(`/clients/${appt.client_id}/eval/${appt.evaluation_id}`);
-      return;
-    }
-
-    if (appt.status === 'completed' && appt.note_id) {
-      navigate(`/clients/${appt.client_id}/note/${appt.note_id}`);
-    } else if (sessionType === 'eval' && appt.client_id) {
-      navigate(`/clients/${appt.client_id}/eval/new?type=initial`, {
-        state: {
-          appointmentId: appt.id,
-          appointmentDate: appt.scheduled_date,
-        },
-      });
-    } else if (sessionType === 'recert' && appt.client_id) {
-      navigate(`/clients/${appt.client_id}/eval/new?type=reassessment`, {
-        state: {
-          appointmentId: appt.id,
-          appointmentDate: appt.scheduled_date,
-        },
-      });
-    } else if (appt.status === 'completed' || appt.status === 'scheduled') {
-      navigate(`/clients/${appt.client_id}/note/new`, {
-        state: {
-          appointmentId: appt.id,
-          appointmentDate: appt.scheduled_date,
-          appointmentTime: appt.scheduled_time,
-          appointmentDuration: appt.duration_minutes,
-        },
-      });
-    }
+    void openAppointmentDoc(appt, navigate);
   };
 
   // Add appointment (from button)
@@ -416,13 +376,15 @@ export default function CalendarPage() {
   // Save from the popover — minimum-fields appointment create.
   const handleQuickCreateSave = async ({ clientId, duration }: { clientId: number; duration: number; clientName: string }) => {
     if (!quickCreate) return;
+    // Someone with no evals, notes or appointments yet → this booking is their initial eval.
+    const firstVisit = await isNewToPractice(clientId);
     await window.api.appointments.create({
       client_id: clientId,
       scheduled_date: quickCreate.date,
       scheduled_time: quickCreate.time,
       duration_minutes: duration,
       status: 'scheduled',
-      session_type: 'visit',
+      session_type: firstVisit ? 'eval' : 'visit',
       visit_type: 'O' as any,
     });
     await loadAppointments();
