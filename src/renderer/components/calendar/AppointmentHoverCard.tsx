@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { FileText, Clock, DollarSign, CheckCircle2, Ban, AlertTriangle, X, Send } from 'lucide-react';
+import { FileText, Clock, DollarSign, CheckCircle2, Ban, AlertTriangle, X, Send, MapPin } from 'lucide-react';
 import type { Appointment, AppointmentStatus } from '../../../shared/types';
 
 interface AppointmentHoverCardProps {
@@ -117,6 +117,14 @@ export default function AppointmentHoverCard({
         </div>
         <div className="text-[var(--color-text)] text-[11px] mt-0.5 ml-4">{formatDateLong(appointment.scheduled_date)}</div>
       </div>
+
+      {/* Location note */}
+      {((appointment as any).location_note || '').trim() && (
+        <div className="flex items-center gap-1.5 text-xs text-[var(--color-text)] mb-2">
+          <MapPin size={11} className="opacity-60 flex-shrink-0" />
+          <span className="truncate">{((appointment as any).location_note || '').trim()}</span>
+        </div>
+      )}
 
       {/* Session type / visit type / discipline mini-row */}
       {(appointment.session_type || (appointment as any).visit_type || appointment.client_discipline) && (

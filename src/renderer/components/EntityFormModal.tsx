@@ -37,6 +37,8 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
   const [defaultNoteType, setDefaultNoteType] = useState('soap');
   const [notes, setNotes] = useState('');
   const [requiresNotes, setRequiresNotes] = useState(false);
+  const [goalsEveryNote, setGoalsEveryNote] = useState(false);
+  const [defaultCpt, setDefaultCpt] = useState('');
   const [baaOnFile, setBaaOnFile] = useState(false);
   const [baaSignedDate, setBaaSignedDate] = useState('');
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('monthly');
@@ -63,6 +65,8 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
       setDefaultNoteType(entity.default_note_type || 'soap');
       setNotes(entity.notes || '');
       setRequiresNotes(Boolean(entity.requires_notes));
+      setGoalsEveryNote(Boolean(entity.goals_on_every_note));
+      setDefaultCpt(entity.default_cpt_code || '');
       setBaaOnFile(Boolean(entity.baa_on_file));
       setBaaSignedDate(entity.baa_signed_date || '');
       setBillingCycle((entity.billing_cycle as BillingCycle) || 'monthly');
@@ -84,6 +88,8 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
       setDefaultNoteType('soap');
       setNotes('');
       setRequiresNotes(false);
+      setGoalsEveryNote(false);
+      setDefaultCpt('');
       setBaaOnFile(false);
       setBaaSignedDate('');
       setBillingCycle('monthly');
@@ -127,6 +133,8 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
         default_note_type: defaultNoteType as ContractedEntity['default_note_type'],
         notes: notes.trim(),
         requires_notes: requiresNotes ? 1 : 0,
+        goals_on_every_note: goalsEveryNote ? 1 : 0,
+        default_cpt_code: defaultCpt.trim(),
         baa_on_file: baaOnFile ? 1 : 0,
         baa_signed_date: baaSignedDate || null,
         billing_cycle: billingCycle,
@@ -311,6 +319,37 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
                   <span className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${requiresNotes ? 'translate-x-6' : 'translate-x-1'}`} />
                 </button>
               </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-sm font-medium text-[var(--color-text)]">Default CPT code</div>
+                  <div className="text-xs text-[var(--color-text-secondary)]">If this contract requires a specific code, it fills in on every note and invoice line (still editable)</div>
+                </div>
+                <input
+                  type="text"
+                  className="input w-28 text-sm font-mono text-center"
+                  placeholder="e.g. 92507"
+                  value={defaultCpt}
+                  onChange={(e) => setDefaultCpt(e.target.value.toUpperCase())}
+                  maxLength={12}
+                />
+              </div>
+
+              {requiresNotes && (
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-sm font-medium text-[var(--color-text)]">Every eval goal on every note</div>
+                    <div className="text-xs text-[var(--color-text-secondary)]">Session notes list all goals from the eval, marked "not addressed" when skipped</div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none ${goalsEveryNote ? 'bg-purple-500' : 'bg-gray-300'}`}
+                    onClick={() => setGoalsEveryNote(!goalsEveryNote)}
+                  >
+                    <span className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${goalsEveryNote ? 'translate-x-6' : 'translate-x-1'}`} />
+                  </button>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>

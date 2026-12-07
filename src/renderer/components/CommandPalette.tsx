@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Search, User, Building2, LayoutDashboard, Calendar, FileText, ClipboardList,
+  Search, User, Building2, LayoutDashboard, Calendar, FileText,
   Receipt, Settings, FolderOpen, Car, Printer, FileInput, BarChart3, HelpCircle,
 } from 'lucide-react';
 import type { ContractedEntity } from '@shared/types';
@@ -25,8 +25,7 @@ const PAGES: { label: string; path: string; icon: React.ReactNode }[] = [
   { label: 'Calendar',            path: '/calendar',     icon: <Calendar size={15} /> },
   { label: 'Clients',             path: '/clients',      icon: <User size={15} /> },
   { label: 'Contracted Entities', path: '/entities',     icon: <Building2 size={15} /> },
-  { label: 'Notes',               path: '/notes',        icon: <FileText size={15} /> },
-  { label: 'Evaluations Queue',   path: '/evals',        icon: <ClipboardList size={15} /> },
+  { label: 'Documentation',       path: '/documentation', icon: <FileText size={15} /> },
   { label: 'Billing',             path: '/billing',      icon: <Receipt size={15} /> },
   { label: 'Intake Forms',        path: '/intake-forms', icon: <FileInput size={15} /> },
   { label: 'Fax',                 path: '/fax',          icon: <Printer size={15} /> },

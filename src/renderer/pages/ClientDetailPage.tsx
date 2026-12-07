@@ -38,6 +38,9 @@ import {
   Check,
   Inbox,
   MoreHorizontal,
+  Link2,
+  AlertTriangle,
+  Undo2,
   Send,
 } from 'lucide-react';
 import type {
@@ -56,6 +59,7 @@ import type {
   GoalProgressEntry,
   Invoice,
   InvoiceItem,
+  UnbilledSession,
   InvoiceStatus,
   Payment,
   PaymentMethod,
@@ -86,6 +90,7 @@ import ProFeatureGate from '../components/ProFeatureGate';
 import ClaimReadinessDialog from '../components/ClaimReadinessDialog';
 import CSVPaymentImportModal from '../components/CSVPaymentImportModal';
 import InvoiceModal from '../components/InvoiceModal';
+import MatchPaymentsModal from '../components/MatchPaymentsModal';
 import GoodFaithEstimateModal from '../components/GoodFaithEstimateModal';
 import SendDocumentsModal from '../components/SendDocumentsModal';
 import TrialExpiredModal from '../components/TrialExpiredModal';
@@ -330,6 +335,10 @@ const ClientDetailPage: React.FC = () => {
   const [emailModal, setEmailModal] = useState<{ kind: 'note' | 'eval' | 'invoice'; id: number; to: string; cc?: string; subject: string; body: string; label: string } | null>(null);
   // Inline record-payment modal (Billing pipeline)
   const [recordPaymentInvoiceId, setRecordPaymentInvoiceId] = useState<number | null>(null);
+  // Match unattached (e.g. CSV-imported) payments to invoices. recordInvoiceId = opened from a card's "Record".
+  const [matchModal, setMatchModal] = useState<{ intro?: string; recordInvoiceId?: number } | null>(null);
+  const [confirmRemovePaymentId, setConfirmRemovePaymentId] = useState<number | null>(null);
+  const [confirmUninvoiceId, setConfirmUninvoiceId] = useState<number | null>(null);
   // Appointment modal — opened from the heatmap quick-add's "More options" (full form, recurring/eval/etc.)
   const [apptModalOpen, setApptModalOpen] = useState(false);
   const [apptDraft, setApptDraft] = useState<Partial<Appointment> | null>(null);
@@ -366,6 +375,13 @@ const ClientDetailPage: React.FC = () => {
   const [compliance, setCompliance] = useState<ComplianceTracking | null>(null);
   // Billed note IDs (notes that appear on an invoice) — Documentation kanban "Billed" column
   const [billedNoteIds, setBilledNoteIds] = useState<Set<number>>(new Set());
+  // Ready to invoice: every unbilled session (signed note / draft note / calendar-only), one list.
+  const [readySessions, setReadySessions] = useState<UnbilledSession[]>([]);
+  useEffect(() => {
+    if (!clientId) return;
+    window.api.billing.unbilledSessions(clientId).then((r) => setReadySessions(r.sessions || [])).catch(() => setReadySessions([]));
+    // billedNoteIds is replaced on every loadData(), so this refreshes after any billing change.
+  }, [clientId, billedNoteIds]);
 
   // Remove client (empty chart only)
   const [canRemoveClient, setCanRemoveClient] = useState(false);
@@ -1089,9 +1105,15 @@ const ClientDetailPage: React.FC = () => {
 
   // --- Computed values ---
 
+  // Payments attached to each invoice (refunds included as negatives).
+  const paidByInvoice = new Map<number, number>();
+  for (const p of payments) if (p.invoice_id) paidByInvoice.set(p.invoice_id, (paidByInvoice.get(p.invoice_id) || 0) + p.amount);
+  /** What's still owed on an invoice — total minus what's been paid toward it. */
+  const dueOn = (inv: Invoice) => Math.max(0, Math.round((inv.total_amount - (paidByInvoice.get(inv.id) || 0)) * 100) / 100);
+  // Balance = amount still owed, so a partly-paid invoice counts only its unpaid part.
   const balanceDue = invoices
     .filter((i) => i.status !== 'paid' && i.status !== 'void')
-    .reduce((sum, i) => sum + i.total_amount, 0);
+    .reduce((sum, i) => sum + dueOn(i), 0);
   const totalPaid = payments.reduce((sum, p) => sum + p.amount, 0);
   const unsignedNotes = notes.filter((n) => !n.signed_at);
   const displayNotes = showAllNotes ? notes : notes.slice(0, 5);
@@ -1238,24 +1260,121 @@ const ClientDetailPage: React.FC = () => {
     }
   };
 
-  const renderReadyCard = (note: Note) => {
-    let cpt = '';
-    try { const p = JSON.parse(note.cpt_codes || '[]'); if (Array.isArray(p) && p.length) cpt = p[0].code; } catch {}
-    if (!cpt && note.cpt_code) cpt = note.cpt_code;
+  const READY_TAG: Record<UnbilledSession['source'], { label: string; cls: string }> = {
+    signed:   { label: 'note',     cls: 'bg-emerald-50 text-emerald-700' },
+    draft:    { label: 'draft',    cls: 'bg-amber-50 text-amber-700' },
+    calendar: { label: 'calendar', cls: 'bg-gray-100 text-gray-600' },
+  };
+
+  /** One unbilled session. Signed notes keep the one-click "Bill →"; drafts / calendar-only
+   *  visits open New Invoice, where they're pre-checked with a CPT. */
+  const renderReadyCard = (s: UnbilledSession) => {
+    const cpt = s.cpt_lines[0]?.code || '';
+    const note = s.note_id ? notes.find((n) => n.id === s.note_id) : undefined;
+    const tag = READY_TAG[s.source];
     return (
-      <div key={note.id} className="bg-white border border-[var(--color-border)] rounded-lg px-2 py-1.5 mb-1.5">
+      <div key={s.key} className="bg-white border border-[var(--color-border)] rounded-lg px-2 py-1.5 mb-1.5">
         <div className="flex items-center gap-1.5">
-          <span className="font-medium text-xs text-[var(--color-text)]">{formatDate(note.date_of_service)}</span>
+          <span className="font-medium text-xs text-[var(--color-text)]">{formatDate(s.date)}</span>
           {cpt && <span className="text-[11px] text-[var(--color-text-secondary)]">{cpt}</span>}
-          <button
-            className="ml-auto px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-semibold hover:bg-emerald-700"
-            onClick={() => handleBillNote(note)}
-          >
-            Bill →
-          </button>
+          <span className={`text-[9.5px] px-1 rounded ${tag.cls}`}>{tag.label}</span>
+          {s.source === 'signed' && note ? (
+            <button
+              className="ml-auto px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-semibold hover:bg-emerald-700"
+              onClick={() => handleBillNote(note)}
+            >
+              Bill →
+            </button>
+          ) : (
+            <button
+              className="ml-auto px-2 py-0.5 rounded border border-emerald-600 text-emerald-700 text-[10px] font-semibold hover:bg-emerald-50"
+              onClick={() => { if (guardAction()) setShowInvoiceModal(true); }}
+              title="Open New Invoice. Every unbilled session is listed there, ready to add."
+            >
+              Invoice →
+            </button>
+          )}
         </div>
       </div>
     );
+  };
+
+  // Payments not attached to any invoice (CSV imports, or recorded without picking an invoice).
+  // Their invoices still read as unpaid, which is how money gets recorded twice.
+  const unattachedPayments = payments.filter((p) => !p.invoice_id && p.amount > 0);
+  const unattachedTotal = unattachedPayments.reduce((s, p) => s + p.amount, 0);
+  // Payments parked on the wrong invoice: one invoice overpaid while another still shows open.
+  const liveInvoices = invoices.filter((i) => i.status !== 'void');
+  const overpaidTotal = liveInvoices.reduce((s, i) => s + Math.max(0, (paidByInvoice.get(i.id) || 0) - i.total_amount), 0);
+  const hasOpenInvoice = liveInvoices.some((i) => (paidByInvoice.get(i.id) || 0) < i.total_amount - 0.005);
+  const paymentsMisaligned = liveInvoices.length > 0 && (unattachedPayments.length > 0 || (overpaidTotal > 0.005 && hasOpenInvoice));
+
+  /** Pop the matcher only when applying oldest-first would actually change something. */
+  const offerPaymentMatch = async (intro: string) => {
+    try {
+      const plan = await window.api.payments.planOldestFirst(clientId);
+      if (plan.changes > 0 && plan.invoices.length > 0) setMatchModal({ intro });
+    } catch { /* non-blocking */ }
+  };
+
+  const handleRecordClick = (invoiceId: number) => {
+    if (paymentsMisaligned) {
+      setMatchModal({
+        intro: unattachedPayments.length > 0
+          ? `This client already has ${formatCurrency(unattachedTotal)} in payments that aren't applied to a session yet (probably from a CSV import). Apply those first so the same money isn't recorded twice.`
+          : `Some payments are sitting on the wrong invoice (${formatCurrency(overpaidTotal)} overpaid on one while others look unpaid). Apply them oldest-first before recording anything new.`,
+        recordInvoiceId: invoiceId,
+      });
+    } else {
+      setRecordPaymentInvoiceId(invoiceId);
+    }
+  };
+
+  const handleUninvoice = async (invoiceId: number) => {
+    try {
+      const r = await window.api.invoices.uninvoice(invoiceId);
+      setConfirmUninvoiceId(null);
+      if (expandedInvoiceId === invoiceId) setExpandedInvoiceId(null);
+      setBillingToast(
+        `Un-invoiced: ${r.sessions} session${r.sessions !== 1 ? 's' : ''} can be billed again` +
+        (r.paymentsReleased ? ` · ${formatCurrency(r.amountReleased)} back on account` : '')
+      );
+      await loadData();
+    } catch (err) {
+      console.error('Failed to un-invoice:', err);
+    }
+  };
+
+  /** Inline "are you sure" for un-invoicing — says exactly what happens to sessions and payments. */
+  const renderUninvoiceConfirm = (invoice: Invoice) => {
+    const onIt = paidByInvoice.get(invoice.id) || 0;
+    const n = invoice.item_count || 0;
+    return (
+      <div className="mt-1.5 p-2 rounded bg-red-50 border border-red-200 text-[10.5px] text-red-800">
+        <p className="font-semibold mb-0.5">Un-invoice this?</p>
+        <p>
+          The invoice is voided{n ? ` and its ${n} session${n !== 1 ? 's' : ''} can be billed again (New Invoice)` : ''}.
+          {onIt > 0.005 && ` The ${formatCurrency(onIt)} paid on it stays on the account as credit, so you can apply it again.`}
+        </p>
+        <div className="flex items-center gap-2 mt-1.5">
+          <button className="px-2 py-0.5 rounded bg-red-600 text-white font-semibold hover:bg-red-700" onClick={() => handleUninvoice(invoice.id)}>
+            Un-invoice
+          </button>
+          <button className="text-[var(--color-text-secondary)] hover:underline" onClick={() => setConfirmUninvoiceId(null)}>Keep it</button>
+        </div>
+      </div>
+    );
+  };
+
+  const handleRemovePayment = async (paymentId: number) => {
+    try {
+      await window.api.payments.delete(paymentId);
+      setConfirmRemovePaymentId(null);
+      setBillingToast('Payment removed');
+      await loadData();
+    } catch (err) {
+      console.error('Failed to remove payment:', err);
+    }
   };
 
   const toggleInvoiceSessions = async (invoiceId: number) => {
@@ -1276,20 +1395,52 @@ const ClientDetailPage: React.FC = () => {
     const sessionItems = (invoiceItemsCache[invoice.id] || [])
       .slice()
       .sort((a, b) => (a.service_date || '').localeCompare(b.service_date || ''));
+    const paidAmt = Math.round((paidByInvoice.get(invoice.id) || 0) * 100) / 100;
+    const due = dueOn(invoice);
+    const isPartial = !paid && paidAmt > 0.005 && due > 0.005;
+    // Which sessions the money on THIS invoice covers: oldest first (same rule as "Apply payments").
+    // Item amounts are scaled to the invoice total so discounts don't throw it off.
+    const itemsSum = sessionItems.reduce((s, it) => s + (it.amount || 0), 0);
+    let pool = itemsSum > 0 && invoice.total_amount > 0 ? paidAmt * (itemsSum / invoice.total_amount) : paidAmt;
+    const sessionState = new Map<number, 'paid' | 'partial' | 'owed'>();
+    for (const it of sessionItems) {
+      const amt = it.amount || 0;
+      if (pool >= amt - 0.005) { sessionState.set(it.id, 'paid'); pool -= amt; }
+      else if (pool > 0.005) { sessionState.set(it.id, 'partial'); pool = 0; }
+      else sessionState.set(it.id, 'owed');
+    }
+    const owedCount = [...sessionState.values()].filter((s) => s !== 'paid').length;
     return (
     <div key={invoice.id} className="bg-white border border-[var(--color-border)] rounded-lg px-2 py-1.5 mb-1.5" title={`Invoice ${invoice.invoice_number}`}>
       {/* Click the top of the card to show/hide the sessions on this invoice */}
       <button type="button" className="w-full text-left" onClick={() => toggleInvoiceSessions(invoice.id)}>
         <div className="flex items-center justify-between gap-2">
           <div className="font-medium text-xs text-[var(--color-text)]">{formatDate(invoice.invoice_date)}</div>
-          <div className={`text-xs font-semibold shrink-0 ${paid ? 'text-emerald-600' : 'text-[var(--color-text)]'}`}>{formatCurrency(invoice.total_amount)}</div>
+          {isPartial ? (
+            <div className="text-xs font-semibold shrink-0 text-amber-700" title={`${formatCurrency(paidAmt)} of ${formatCurrency(invoice.total_amount)} paid`}>
+              {formatCurrency(due)} due
+            </div>
+          ) : (
+            <div className={`text-xs font-semibold shrink-0 ${paid ? 'text-emerald-600' : 'text-[var(--color-text)]'}`}>{formatCurrency(invoice.total_amount)}</div>
+          )}
         </div>
+        {isPartial && (
+          <div className="mt-1">
+            <div className="h-1 rounded-full bg-amber-100 overflow-hidden">
+              <div className="h-full bg-emerald-500" style={{ width: `${Math.min(100, (paidAmt / invoice.total_amount) * 100)}%` }} />
+            </div>
+            <div className="text-[10px] text-[var(--color-text-secondary)] mt-0.5">
+              {formatCurrency(paidAmt)} of {formatCurrency(invoice.total_amount)} paid
+            </div>
+          </div>
+        )}
         {(span || count > 0) && (
           <div className="flex items-center gap-1 mt-0.5 text-[10.5px] text-[var(--color-text-secondary)]">
             {expanded ? <ChevronDown size={11} className="shrink-0" /> : <ChevronRight size={11} className="shrink-0" />}
             <span className="truncate">
               {span ? `Service ${span}` : 'Sessions'}
               {count > 0 && ` · ${count} session${count !== 1 ? 's' : ''}`}
+              {isPartial && invoiceItemsCache[invoice.id] && owedCount > 0 && ` · ${owedCount} unpaid`}
             </span>
           </div>
         )}
@@ -1300,25 +1451,76 @@ const ClientDetailPage: React.FC = () => {
             <div className="text-[10.5px] text-[var(--color-text-tertiary)] py-1">Loading…</div>
           ) : sessionItems.length === 0 ? (
             <div className="text-[10.5px] text-[var(--color-text-tertiary)] py-1">No line items</div>
-          ) : sessionItems.map((it) => (
-            <div key={it.id} className="flex items-center gap-2 text-[10.5px] py-0.5">
-              <span className="text-[var(--color-text)] tabular-nums w-[78px] shrink-0">{it.service_date ? formatDate(it.service_date) : '—'}</span>
-              <span className="text-[var(--color-text-secondary)] font-mono">{it.cpt_code || ''}</span>
-              {(it.units || 1) > 1 && <span className="text-[var(--color-text-tertiary)]">×{it.units}</span>}
-              <span className="ml-auto tabular-nums text-[var(--color-text)]">{formatCurrency(it.amount || 0)}</span>
-            </div>
-          ))}
+          ) : sessionItems.map((it) => {
+            const st = sessionState.get(it.id);
+            return (
+              <div key={it.id} className={`flex items-center gap-2 text-[10.5px] py-0.5 ${isPartial && st !== 'paid' ? 'bg-amber-50 -mx-1 px-1 rounded' : ''}`}>
+                <span className="text-[var(--color-text)] tabular-nums w-[78px] shrink-0">{it.service_date ? formatDate(it.service_date) : '—'}</span>
+                <span className="text-[var(--color-text-secondary)] font-mono">{it.cpt_code || ''}</span>
+                {(it.units || 1) > 1 && <span className="text-[var(--color-text-tertiary)]">×{it.units}</span>}
+                {isPartial && st === 'paid' && <span className="text-emerald-600" title="Paid"><Check size={10} /></span>}
+                {isPartial && st === 'partial' && <span className="text-[9.5px] px-1 rounded bg-amber-100 text-amber-700">part paid</span>}
+                {isPartial && st === 'owed' && <span className="text-[9.5px] px-1 rounded bg-amber-100 text-amber-700">owed</span>}
+                <span className="ml-auto tabular-nums text-[var(--color-text)]">{formatCurrency(it.amount || 0)}</span>
+              </div>
+            );
+          })}
+          {/* Payments on this invoice — each can be un-recorded */}
+          {(() => {
+            const invPayments = payments.filter((p) => p.invoice_id === invoice.id);
+            if (invPayments.length === 0) return null;
+            return (
+              <div className="mt-1.5 pt-1 border-t border-dashed border-[var(--color-border)]">
+                <div className="text-[9.5px] font-semibold uppercase tracking-wide text-[var(--color-text-tertiary)] mb-0.5">Payments</div>
+                {invPayments.map((p) => (
+                  <div key={p.id} className="flex items-center gap-2 text-[10.5px] py-0.5">
+                    <span className="text-[var(--color-text)] tabular-nums w-[78px] shrink-0">{formatDate(p.payment_date)}</span>
+                    <span className="text-[var(--color-text-secondary)] capitalize truncate">
+                      {p.payment_method}{(p.notes || '').startsWith('[CSV Import') ? ' · imported' : ''}
+                    </span>
+                    <span className={`ml-auto tabular-nums ${p.amount < 0 ? 'text-red-600' : 'text-emerald-700'}`}>{formatCurrency(p.amount)}</span>
+                    {confirmRemovePaymentId === p.id ? (
+                      <span className="flex items-center gap-1 shrink-0">
+                        <button className="px-1.5 rounded bg-red-600 text-white text-[10px] font-semibold hover:bg-red-700" onClick={() => handleRemovePayment(p.id)}>Remove</button>
+                        <button className="text-[10px] text-[var(--color-text-secondary)] hover:underline" onClick={() => setConfirmRemovePaymentId(null)}>Keep</button>
+                      </span>
+                    ) : (
+                      <button
+                        className="p-0.5 text-gray-400 hover:text-red-600 shrink-0"
+                        title="Remove this payment (un-record it). The invoice goes back to unpaid/partial."
+                        onClick={() => setConfirmRemovePaymentId(p.id)}
+                      >
+                        <Trash2 size={11} />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
         </div>
       )}
       {!paid && (
         <div className="flex items-center gap-1 mt-1.5">
           <button className="p-0.5 text-gray-400 hover:text-[var(--color-primary)]" title="View / edit invoice" onClick={async () => { try { const full = await window.api.invoices.get(invoice.id); setEditingInvoice(full); setShowInvoiceModal(true); } catch (err) { console.error(err); } }}><Eye size={12} /></button>
           <button className="p-0.5 text-gray-400 hover:text-emerald-600" title="Email invoice to client" onClick={() => openInvoiceEmail(invoice.id)}><Mail size={12} /></button>
+          <button className="p-0.5 text-gray-400 hover:text-red-600" title="Un-invoice: void this invoice so its sessions can be billed again" onClick={() => setConfirmUninvoiceId(invoice.id)}><Undo2 size={12} /></button>
           <span className="flex-1" />
           <button className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-semibold hover:bg-blue-100 disabled:opacity-50" title="Generate & copy a payment link" onClick={() => handleGenerateAndCopyPaymentLink(invoice.id)} disabled={generatingPaymentLink === invoice.id}>{generatingPaymentLink === invoice.id ? <Loader2 size={11} className="animate-spin" /> : <ExternalLink size={11} />} Link</button>
-          <button className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-semibold hover:bg-emerald-100" title="Record a payment" onClick={() => setRecordPaymentInvoiceId(invoice.id)}><CreditCard size={11} /> Record</button>
+          <button className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-semibold hover:bg-emerald-100" title="Record a payment" onClick={() => handleRecordClick(invoice.id)}><CreditCard size={11} /> Record</button>
         </div>
       )}
+      {/* Paid invoices have no action row — offer un-invoice inside the expanded view */}
+      {paid && expanded && confirmUninvoiceId !== invoice.id && (
+        <button
+          className="mt-1 inline-flex items-center gap-1 text-[10px] text-[var(--color-text-secondary)] hover:text-red-600"
+          onClick={() => setConfirmUninvoiceId(invoice.id)}
+          title="Void this invoice so its sessions can be billed again; its payments stay on the account"
+        >
+          <Undo2 size={10} /> Un-invoice
+        </button>
+      )}
+      {confirmUninvoiceId === invoice.id && renderUninvoiceConfirm(invoice)}
     </div>
     );
   };
@@ -1957,7 +2159,7 @@ const ClientDetailPage: React.FC = () => {
                     >
                       <span className="text-[var(--color-text-secondary)] text-lg leading-none">→</span>
                       <span className="text-[10px] font-semibold text-[var(--color-primary)] leading-tight text-center">
-                        {signedUnbilled.length > 0 ? `${signedUnbilled.length} to bill` : 'Billing'}
+                        {readySessions.length > 0 ? `${readySessions.length} to bill` : 'Billing'}
                       </span>
                     </button>
                   </div>
@@ -2299,7 +2501,29 @@ const ClientDetailPage: React.FC = () => {
             <button className="btn-ghost btn-sm gap-1.5" onClick={() => { if (guardAction()) setShowCsvImportForClient(true); }}>
               <Upload size={14} /> Import CSV
             </button>
+            {(payments.length > 0 || invoices.length > 0) && (
+              <button
+                className="btn-ghost btn-sm gap-1.5"
+                onClick={() => { if (guardAction()) setMatchModal({}); }}
+                title="Attach payments to invoices, or remove duplicate payments"
+              >
+                <Link2 size={14} /> Apply payments
+              </button>
+            )}
           </div>
+          {paymentsMisaligned && (
+            <div className="flex items-center gap-3 mb-3 px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-800">
+              <AlertTriangle size={15} className="shrink-0" />
+              <span className="flex-1">
+                {unattachedPayments.length > 0
+                  ? `${formatCurrency(unattachedTotal)} in payments ${unattachedPayments.length !== 1 ? "aren't" : "isn't"} applied to any session yet, so the balance looks higher than it really is.`
+                  : `Payments don't line up with sessions: ${formatCurrency(overpaidTotal)} is overpaid on one invoice while others still look unpaid.`}
+              </span>
+              <button className="btn-primary btn-sm shrink-0" onClick={() => { if (guardAction()) setMatchModal({}); }}>
+                Fix it: apply oldest-first
+              </button>
+            </div>
+          )}
           {/* (summary totals are baked into the Invoices / Payments column headers below) */}
 
           {/* (post-invoice banner removed — collect actions live on the Awaiting-payment cards) */}
@@ -2309,14 +2533,22 @@ const ClientDetailPage: React.FC = () => {
           {/* ── Get-paid pipeline: Ready to invoice → Awaiting payment → Paid ── */}
           <div className="flex gap-2 overflow-x-auto pb-1">
 
-            {/* Ready to invoice — signed notes not yet billed */}
+            {/* Ready to invoice — every unbilled session: signed notes, drafts, calendar-only */}
             <div className="min-w-[160px] flex-1 bg-gray-50 border border-[var(--color-border)] rounded-lg p-1.5">
               <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wide text-[var(--color-text-secondary)] mb-1.5 px-0.5">
-                <span className="w-2 h-2 rounded-full bg-blue-400" /> Ready to invoice <span className="ml-auto text-[var(--color-text)]">{signedUnbilled.length}</span>
+                <span className="w-2 h-2 rounded-full bg-blue-400" /> Ready to invoice <span className="ml-auto text-[var(--color-text)]">{readySessions.length}</span>
               </div>
-              {signedUnbilled.length === 0 ? (
-                <div className="flex items-center justify-center py-4 text-[var(--color-text-tertiary)] opacity-40" title="All signed notes billed"><CheckCircle size={20} /></div>
-              ) : signedUnbilled.map(renderReadyCard)}
+              {readySessions.length > 1 && (
+                <button
+                  className="w-full mb-1.5 px-2 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700"
+                  onClick={() => { if (guardAction()) setShowInvoiceModal(true); }}
+                >
+                  Invoice all {readySessions.length} sessions →
+                </button>
+              )}
+              {readySessions.length === 0 ? (
+                <div className="flex items-center justify-center py-4 text-[var(--color-text-tertiary)] opacity-40" title="Every session is billed"><CheckCircle size={20} /></div>
+              ) : <div className="max-h-72 overflow-y-auto">{readySessions.map(renderReadyCard)}</div>}
             </div>
 
             {/* Awaiting payment — unpaid invoices */}
@@ -2727,7 +2959,10 @@ const ClientDetailPage: React.FC = () => {
         <CSVPaymentImportModal
           isOpen={showCsvImportForClient}
           onClose={() => setShowCsvImportForClient(false)}
-          onComplete={() => loadData()}
+          onComplete={() => {
+            loadData();
+            offerPaymentMatch("Your imported payments aren't applied to any sessions yet. Here's how they'd land, oldest sessions first.");
+          }}
           clients={[]}
           fixedClientId={client.id}
           fixedClientName={`${client.first_name} ${client.last_name}`}
@@ -2746,6 +2981,7 @@ const ClientDetailPage: React.FC = () => {
             setInvoices(invoicesData);
             if (!editingInvoice) {
               setBillingToast('Invoice created');
+              offerPaymentMatch("This client has payments that could cover the sessions on the invoice you just created. Here's how they'd land, oldest sessions first.");
               // Check if Stripe is connected to offer payment link
               try {
                 const hasSk = await window.api.secureStorage.exists('stripe_secret_key');
@@ -2841,6 +3077,25 @@ const ClientDetailPage: React.FC = () => {
           }
         }}
       />
+
+      {/* Match unattached payments ↔ invoices; remove duplicates */}
+      {client && matchModal && (
+        <MatchPaymentsModal
+          isOpen
+          clientId={client.id}
+          intro={matchModal.intro}
+          onClose={() => setMatchModal(null)}
+          onApplied={({ matched, removed, moved, split }) => {
+            const parts = moved !== undefined
+              ? [`applied oldest-first`, split ? `${split} split across invoices` : ''].filter(Boolean)
+              : [matched ? `${matched} matched` : '', removed ? `${removed} removed` : ''].filter(Boolean);
+            setBillingToast(parts.length ? `Payments: ${parts.join(', ')}` : 'No changes');
+            loadData();
+          }}
+          onRecordNew={matchModal.recordInvoiceId ? () => setRecordPaymentInvoiceId(matchModal.recordInvoiceId!) : undefined}
+          onDataChanged={() => loadData()}
+        />
+      )}
 
       {/* Inline record-payment (Billing pipeline → Awaiting card) */}
       {client && (

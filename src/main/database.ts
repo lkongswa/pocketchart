@@ -2711,6 +2711,48 @@ function runMigrations(): void {
         }
       },
     },
+    {
+      version: 81,
+      description: 'Contract notes: per-session goal %s (history) + agency "all eval goals on every note" rule',
+      up: () => {
+        // JSON { all: boolean, goals: [{ type, text, pct, included, baseline, baseline_date }] }.
+        // See src/shared/contractGoals.ts.
+        if (!columnExists('notes', 'session_goals')) {
+          db.prepare("ALTER TABLE notes ADD COLUMN session_goals TEXT DEFAULT ''").run();
+        }
+        // 1 = every goal from the eval prints on every session note, addressed or not.
+        if (!columnExists('contracted_entities', 'goals_on_every_note')) {
+          db.prepare('ALTER TABLE contracted_entities ADD COLUMN goals_on_every_note INTEGER DEFAULT 0').run();
+        }
+      },
+    },
+    {
+      version: 82,
+      description: 'Contracted entity default CPT code (auto-fills contract notes + invoice lines)',
+      up: () => {
+        // Some contracts require a specific code that isn't a standard discipline CPT.
+        if (!columnExists('contracted_entities', 'default_cpt_code')) {
+          db.prepare("ALTER TABLE contracted_entities ADD COLUMN default_cpt_code TEXT DEFAULT ''").run();
+        }
+      },
+    },
+    {
+      version: 83,
+      description: 'Appointments: short location note (city / zip) shown on the calendar for grouping visits by area',
+      up: () => {
+        if (!columnExists('appointments', 'location_note')) {
+          db.prepare("ALTER TABLE appointments ADD COLUMN location_note TEXT DEFAULT ''").run();
+        }
+        // One colour per place, handed out the first time a place is typed and kept from then
+        // on, so two different towns never share a colour while there are colours to spare.
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS location_tags (
+            key TEXT PRIMARY KEY,
+            color_index INTEGER NOT NULL DEFAULT 0
+          )
+        `);
+      },
+    },
   ];
 
   const pendingMigrations = migrations.filter((m) => m.version > currentVersion);

@@ -52,6 +52,46 @@ export async function isFirstVisit(appt: Appointment): Promise<boolean> {
   }
 }
 
+/** Most recent discharge in a list of notes ('' = never discharged). An eval only
+ *  counts as "on file" for the current episode of care, i.e. dated after that. */
+const lastDischargeDate = (notes: Array<{ note_type?: string | null; date_of_service?: string | null }>): string =>
+  notes.filter((n) => n.note_type === 'discharge').map((n) => n.date_of_service || '').sort().pop() || '';
+
+/**
+ * An appointment labelled "eval" isn't proof the eval is still owed: recurring
+ * series booked before follow-ups were typed as visits, and copy/pasted eval
+ * appointments, all carry the label. These two answer "was the evaluation for
+ * this episode already done on an EARLIER day?" — if so the appointment is an
+ * ordinary session. (Same-day evals are left alone: that is the eval visit.)
+ * Any lookup failure answers "no", so the appointment's own label still wins.
+ */
+export async function clientEvalOnFile(clientId: number, beforeDate: string): Promise<boolean> {
+  try {
+    const [evals, notes] = await Promise.all([
+      window.api.evaluations.listByClient(clientId),
+      window.api.notes.listByClient(clientId),
+    ]);
+    const since = lastDischargeDate(notes);
+    return evals.some((e: { eval_date?: string }) => !!e.eval_date && e.eval_date < beforeDate && e.eval_date >= since);
+  } catch {
+    return false;
+  }
+}
+
+/** Contract patients keep their eval as a contract NOTE (note_type 'evaluation'),
+ *  not in the evaluations table — so they need their own lookup. */
+export async function contractEvalOnFile(contractorPatientId: number, beforeDate: string): Promise<boolean> {
+  try {
+    const notes: Array<{ note_type?: string | null; date_of_service?: string | null }> =
+      await window.api.contractorNotes.list(contractorPatientId);
+    const since = lastDischargeDate(notes);
+    return notes.some((n) => n.note_type === 'evaluation' && !!n.date_of_service
+      && n.date_of_service < beforeDate && n.date_of_service >= since);
+  } catch {
+    return false;
+  }
+}
+
 /** Navigate to the right document for an appointment. */
 export async function openAppointmentDoc(appt: Appointment, navigate: NavigateFunction): Promise<void> {
   // Contractor appointments → ContractorNotePage
@@ -79,6 +119,12 @@ export async function openAppointmentDoc(appt: Appointment, navigate: NavigateFu
     // Record it on the appointment too, so the calendar label and the
     // documentation queue treat it as the evaluation from here on.
     try { await window.api.appointments.update(appt.id, { session_type: 'eval' }); } catch { /* still open the eval */ }
+  } else if (sessionType === 'eval' && (await clientEvalOnFile(appt.client_id, appt.scheduled_date))) {
+    // Labelled eval, but the evaluation is already on file from an earlier day →
+    // this is a regular session. Fix the label too so the calendar and the
+    // documentation queue stop asking for an eval. (Re-evals are 'recert'.)
+    sessionType = 'visit';
+    try { await window.api.appointments.update(appt.id, { session_type: 'visit' }); } catch { /* still open the note */ }
   }
 
   if (sessionType === 'eval' || sessionType === 'recert') {

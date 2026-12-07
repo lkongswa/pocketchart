@@ -25,12 +25,14 @@ import type { AppTier, NoteFormat, DischargeData, DischargeGoalStatus, Signature
 import { generateIntakePdf } from './intakeFormGenerator';
 import { buildNotePdf, buildEvalPdf, buildBulkNotesPdf, buildSignatureLogPdf } from './notePdfGenerator';
 import { allTimeSegments, totalSegmentMinutes } from '../shared/timeSegments';
+import { listUnbilledSessions } from './unbilledSessions';
+import { recalcInvoiceStatus, suggestMatches as suggestPaymentMatches, applyMatches as applyPaymentMatches, planOldestFirst, applyOldestFirst } from './paymentMatching';
 import type { NoteRow, EvalRow, PatientInfo, EntityInfo, GoalInfo } from './notePdfGenerator';
 import { DEFAULT_INTAKE_TEMPLATES } from '../shared/intakeTemplates';
 import { computeRecertDue, evalStartsCertPeriod } from '../shared/recert';
 import { FaxRouter, matchFaxToClient, normalizeFaxNumber, type FaxProviderType } from './fax';
 import { MessagingRouter, sendDueReminders, sendReminderForAppointment, DEFAULT_REMINDER_TEMPLATES, DEFAULT_INVOICE_EMAIL_TEMPLATE, mergeInvoiceTemplate, buildInvoiceEmailHtml, DEFAULT_INTAKE_EMAIL_TEMPLATE, mergeIntakeTemplate, buildIntakeEmailHtml, buildDocumentsEmailHtml, type EmailProviderType, type SmsProviderType } from './messaging';
-import { NOTE_FORMAT_SECTIONS, DISCHARGE_REASON_LABELS, DISCHARGE_GOAL_STATUS_LABELS, DISCHARGE_RECOMMENDATION_LABELS, INVOICE_COLUMNS, ENTITY_INVOICE_DEFAULT_COLUMNS, CLIENT_INVOICE_DEFAULT_COLUMNS, parseInvoiceColumns, clientCcList } from '../shared/types';
+import { NOTE_FORMAT_SECTIONS, DISCHARGE_REASON_LABELS, DISCHARGE_GOAL_STATUS_LABELS, DISCHARGE_RECOMMENDATION_LABELS, INVOICE_COLUMNS, ENTITY_INVOICE_DEFAULT_COLUMNS, CLIENT_INVOICE_DEFAULT_COLUMNS, parseInvoiceColumns, entityInvoiceColumns, clientCcList, LOCATION_TAG_COLOR_COUNT } from '../shared/types';
 import type { InvoiceColumnKey } from '../shared/types';
 import { ClearinghouseRouter, type ClearinghouseProviderType } from './clearinghouse';
 import { generate837P, assemble837PInput } from './edi837Generator';
@@ -429,10 +431,10 @@ function createWindow() {
     wc.send('zoom:changed', next); // keep the top-bar zoom control in sync
   });
 
-  // Close-to-tray (default on, toggleable from the tray menu): hide instead of
-  // quitting so the app stays one click away in the notification area.
+  // Closing the window quits the app. Close-to-tray is opt-in from the tray menu
+  // ("Keep running in tray when window closes"): only then does X hide instead.
   mainWindow.on('close', (e) => {
-    if (!isQuitting && tray && readUiPrefs().closeToTray !== false) {
+    if (!isQuitting && tray && readUiPrefs().closeToTray === true) {
       e.preventDefault();
       mainWindow?.hide();
     }
@@ -469,7 +471,7 @@ function createTray() {
     {
       label: 'Keep running in tray when window closes',
       type: 'checkbox',
-      checked: readUiPrefs().closeToTray !== false,
+      checked: readUiPrefs().closeToTray === true,
       click: (item) => writeUiPrefs({ ...readUiPrefs(), closeToTray: item.checked }),
     },
     {
@@ -1421,11 +1423,13 @@ function registerIpcHandlers() {
     const isEstablished = before?.source_document_id != null;
 
     if (isEstablished) {
-      // Established goals: only allow status and met_date changes
+      // Established goals: only status, met_date and the target date can change.
+      // The target date moves when a recert extends the plan of care; the goal's
+      // wording and measures stay locked.
       db.prepare(`
-        UPDATE goals SET status=?, met_date=?
+        UPDATE goals SET status=?, met_date=?, target_date=COALESCE(?, target_date)
         WHERE id=? AND deleted_at IS NULL
-      `).run(data.status, data.met_date, id);
+      `).run(data.status, data.met_date, data.target_date ?? null, id);
     } else {
       // Pending goals: allow full updates including measurement fields
       db.prepare(`
@@ -2180,7 +2184,11 @@ function registerIpcHandlers() {
       SELECT n.id
       FROM notes n
       WHERE n.client_id = ? AND n.deleted_at IS NULL
-        AND n.id IN (SELECT DISTINCT note_id FROM invoice_items WHERE note_id IS NOT NULL)
+        AND n.id IN (
+          SELECT DISTINCT ii.note_id FROM invoice_items ii
+          JOIN invoices i ON i.id = ii.invoice_id AND i.deleted_at IS NULL AND i.status != 'void'
+          WHERE ii.note_id IS NOT NULL
+        )
     `).all(clientId) as Array<{ id: number }>).map((r) => r.id);
   });
 
@@ -2537,13 +2545,57 @@ function registerIpcHandlers() {
     SELECT a.*,
       c.first_name, c.last_name, c.discipline as client_discipline,
       e.name as entity_name, e.requires_notes as entity_requires_notes,
-      cp.name as contractor_patient_name
+      cp.name as contractor_patient_name,
+      lt.color_index as location_color
     FROM appointments a
     LEFT JOIN clients c ON a.client_id = c.id AND c.deleted_at IS NULL
     LEFT JOIN contracted_entities e ON a.entity_id = e.id
     LEFT JOIN contractor_patients cp ON a.contractor_patient_id = cp.id AND cp.deleted_at IS NULL
+    LEFT JOIN location_tags lt ON lt.key = LOWER(a.location_note)
     WHERE a.deleted_at IS NULL
   `;
+
+  // Location note = a few words (city and/or zip) shown on the calendar. Trimmed and capped.
+  const cleanLocationNote = (v: unknown): string =>
+    (typeof v === 'string' ? v : '').replace(/\s+/g, ' ').trim().slice(0, 40);
+
+  // Each place gets one colour the first time it is typed, and keeps it: the colour used
+  // least so far, so different places stay different while there are colours to spare.
+  // The key matches SQLite's LOWER() (ASCII only) because the list query joins on it.
+  const ensureLocationTag = (note: string): void => {
+    const key = note.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+    if (!key) return;
+    if (db.prepare('SELECT 1 FROM location_tags WHERE key = ?').get(key)) return;
+    const counts = new Array(LOCATION_TAG_COLOR_COUNT).fill(0);
+    const used = db.prepare('SELECT color_index, COUNT(*) AS n FROM location_tags GROUP BY color_index').all() as { color_index: number; n: number }[];
+    for (const u of used) if (u.color_index >= 0 && u.color_index < counts.length) counts[u.color_index] = u.n;
+    let pick = 0;
+    for (let i = 1; i < counts.length; i++) if (counts[i] < counts[pick]) pick = i;
+    db.prepare('INSERT OR IGNORE INTO location_tags (key, color_index) VALUES (?, ?)').run(key, pick);
+  };
+
+  // Location suggestions for the visit form: where this person was last seen, plus every
+  // location already in use (most recent first) so the same place is always spelled the same.
+  safeHandle('appointments:locationHints', (_event, who?: { clientId?: number | null; contractorPatientId?: number | null }) => {
+    const lastFor = (column: 'client_id' | 'contractor_patient_id', id: number): string => {
+      const row = db.prepare(`
+        SELECT location_note FROM appointments
+        WHERE ${column} = ? AND deleted_at IS NULL AND TRIM(COALESCE(location_note, '')) != ''
+        ORDER BY scheduled_date DESC, scheduled_time DESC LIMIT 1
+      `).get(id) as { location_note: string } | undefined;
+      return row?.location_note || '';
+    };
+    let last = '';
+    if (who?.contractorPatientId) last = lastFor('contractor_patient_id', who.contractorPatientId);
+    else if (who?.clientId) last = lastFor('client_id', who.clientId);
+    const all = (db.prepare(`
+      SELECT location_note, MAX(scheduled_date) AS last_used FROM appointments
+      WHERE deleted_at IS NULL AND TRIM(COALESCE(location_note, '')) != ''
+      GROUP BY LOWER(TRIM(location_note))
+      ORDER BY last_used DESC LIMIT 60
+    `).all() as { location_note: string }[]).map((r) => r.location_note);
+    return { last, all };
+  });
 
   safeHandle('appointments:list', (_event, filters?: { startDate?: string; endDate?: string; clientId?: number }) => {
     let query = apptSelectQuery;
@@ -2567,32 +2619,36 @@ function registerIpcHandlers() {
   });
 
   safeHandle('appointments:create', (_event, data) => {
+    ensureLocationTag(cleanLocationNote(data.location_note));
     const result = db.prepare(`
-      INSERT INTO appointments (client_id, scheduled_date, scheduled_time, duration_minutes, status, entity_id, entity_rate, patient_name, visit_type, session_type, contractor_patient_id, service_modality)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO appointments (client_id, scheduled_date, scheduled_time, duration_minutes, status, entity_id, entity_rate, patient_name, visit_type, session_type, contractor_patient_id, service_modality, location_note)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(data.client_id || null, data.scheduled_date, data.scheduled_time,
       data.duration_minutes || 60, data.status || 'scheduled',
       data.entity_id || null, data.entity_rate || null, data.patient_name || '',
       data.visit_type || 'O', data.session_type || 'visit',
-      data.contractor_patient_id || null, data.service_modality || '');
+      data.contractor_patient_id || null, data.service_modality || '',
+      cleanLocationNote(data.location_note));
     return db.prepare(apptSelectQuery + ' AND a.id = ?').get(result.lastInsertRowid);
   });
 
   // Batch create for recurring appointments
   safeHandle('appointments:createBatch', (_event, items: any[]) => {
     const insert = db.prepare(`
-      INSERT INTO appointments (client_id, scheduled_date, scheduled_time, duration_minutes, status, entity_id, entity_rate, patient_name, visit_type, session_type, contractor_patient_id, service_modality)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO appointments (client_id, scheduled_date, scheduled_time, duration_minutes, status, entity_id, entity_rate, patient_name, visit_type, session_type, contractor_patient_id, service_modality, location_note)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const created: any[] = [];
     const txn = db.transaction(() => {
       for (const data of items) {
+        ensureLocationTag(cleanLocationNote(data.location_note));
         const result = insert.run(
           data.client_id || null, data.scheduled_date, data.scheduled_time,
           data.duration_minutes || 60, data.status || 'scheduled',
           data.entity_id || null, data.entity_rate || null, data.patient_name || '',
           data.visit_type || 'O', data.session_type || 'visit',
-          data.contractor_patient_id || null, data.service_modality || ''
+          data.contractor_patient_id || null, data.service_modality || '',
+          cleanLocationNote(data.location_note)
         );
         const row = db.prepare(apptSelectQuery + ' AND a.id = ?').get(result.lastInsertRowid);
         if (row) created.push(row);
@@ -2617,11 +2673,13 @@ function registerIpcHandlers() {
     // fall back to the current stored value.
     const pick = (key: string, fallbackEmpty = false) =>
       data[key] !== undefined ? data[key] : (fallbackEmpty ? (existing[key] ?? '') : existing[key]);
+    ensureLocationTag(cleanLocationNote(pick('location_note', true)));
 
     db.prepare(`
       UPDATE appointments SET client_id=?, scheduled_date=?, scheduled_time=?,
         duration_minutes=?, status=?, note_id=?, entity_id=?, entity_rate=?, patient_name=?,
-        visit_type=?, session_type=?, evaluation_id=?, service_modality=?, contractor_patient_id=?
+        visit_type=?, session_type=?, evaluation_id=?, service_modality=?, contractor_patient_id=?,
+        location_note=?
       WHERE id=? AND deleted_at IS NULL
     `).run(
       pick('client_id') || null,
@@ -2638,6 +2696,7 @@ function registerIpcHandlers() {
       pick('evaluation_id') ?? null,
       pick('service_modality', true) || '',
       pick('contractor_patient_id') ?? null,
+      cleanLocationNote(pick('location_note', true)),
       id
     );
     return db.prepare(apptSelectQuery + ' AND a.id = ?').get(id);
@@ -5550,6 +5609,28 @@ function registerIpcHandlers() {
     return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
   });
 
+  // "Un-invoice": void the invoice so its sessions (notes / appointments) can be billed again.
+  // Payments that were on it are released to the client's account as unapplied credit — they're
+  // never deleted — so "Apply payments" can put them on whatever invoice replaces this one.
+  safeHandle('invoices:uninvoice', (_event, id: number) => {
+    const invoice = db.prepare('SELECT * FROM invoices WHERE id = ? AND deleted_at IS NULL').get(id) as any;
+    if (!invoice) throw new Error('Invoice not found');
+    let released = { count: 0, amount: 0 };
+    db.transaction(() => {
+      const pays = db.prepare('SELECT id, amount FROM payments WHERE invoice_id = ? AND deleted_at IS NULL').all(id) as any[];
+      released = { count: pays.length, amount: Math.round(pays.reduce((s, p) => s + p.amount, 0) * 100) / 100 };
+      db.prepare('UPDATE payments SET invoice_id = NULL WHERE invoice_id = ? AND deleted_at IS NULL').run(id);
+      db.prepare('UPDATE appointments SET contract_invoice_id = NULL WHERE contract_invoice_id = ?').run(id);
+      db.prepare("UPDATE invoices SET status = 'void', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(id);
+    })();
+    const sessions = (db.prepare('SELECT COUNT(*) AS n FROM invoice_items WHERE invoice_id = ?').get(id) as any)?.n || 0;
+    auditLog({
+      actionType: 'invoice_uninvoiced', entityType: 'invoice', entityId: id, clientId: invoice.client_id,
+      detail: { invoice_number: invoice.invoice_number, total: invoice.total_amount, sessions, payments_released: released.count, amount_released: released.amount },
+    });
+    return { sessions, paymentsReleased: released.count, amountReleased: released.amount };
+  });
+
   safeHandle('invoices:delete', (_event, id: number) => {
     const invoice = db.prepare('SELECT client_id, invoice_number FROM invoices WHERE id = ?').get(id) as any;
     // Clear contract_invoice_id on appointments directly linked by the FK
@@ -5602,7 +5683,14 @@ function registerIpcHandlers() {
     const entity = invoice.entity_id ? db.prepare('SELECT * FROM contracted_entities WHERE id = ?').get(invoice.entity_id) as any : null;
     const practice = db.prepare('SELECT * FROM practice WHERE id = 1').get() as any;
 
-    const { base64Pdf, filename } = buildInvoicePdf(invoice, items, client, practice, entity);
+    // Payments applied to this invoice — printed as "Payments Received" with the balance due.
+    const payments = db.prepare(`
+      SELECT id, payment_date, amount, payment_method, reference_number, notes
+      FROM payments WHERE invoice_id = ? AND deleted_at IS NULL
+      ORDER BY payment_date ASC, id ASC
+    `).all(invoiceId) as any[];
+
+    const { base64Pdf, filename } = buildInvoicePdf(invoice, items, client, practice, entity, payments);
     return { base64Pdf, filename, invoice, items, client, entity, practice };
   };
 
@@ -6352,41 +6440,11 @@ function registerIpcHandlers() {
     return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
   });
 
-  // Past private-pay visits for one client that have no note and aren't on a live invoice —
-  // feeds "Bill from Appointments" in the invoice modal so visits can be invoiced in bulk
-  // with a CPT per visit, without writing a note for each. Also returns a suggested CPT:
-  // the client's default, else the code most recently billed for them.
-  safeHandle('billing:unbilledAppointments', (_event, clientId: number) => {
-    const appointments = db.prepare(`
-      SELECT a.id, a.scheduled_date, a.scheduled_time, a.duration_minutes, a.status
-      FROM appointments a
-      WHERE a.client_id = ?
-        AND a.deleted_at IS NULL
-        AND a.entity_id IS NULL
-        AND a.note_id IS NULL
-        AND a.evaluation_id IS NULL
-        AND a.status IN ('completed', 'scheduled')
-        AND a.scheduled_date <= date('now', 'localtime')
-        AND NOT EXISTS (
-          SELECT 1 FROM invoice_items ii
-          JOIN invoices i ON i.id = ii.invoice_id AND i.status != 'void' AND i.deleted_at IS NULL
-          WHERE ii.appointment_id = a.id
-        )
-      ORDER BY a.scheduled_date, a.scheduled_time
-    `).all(clientId);
-
-    const client = db.prepare('SELECT default_cpt_code FROM clients WHERE id = ?').get(clientId) as any;
-    let suggestedCpt: string = client?.default_cpt_code || '';
-    if (!suggestedCpt) {
-      const last = db.prepare(`
-        SELECT ii.cpt_code FROM invoice_items ii
-        JOIN invoices i ON i.id = ii.invoice_id AND i.deleted_at IS NULL AND i.status != 'void'
-        WHERE i.client_id = ? AND ii.cpt_code IS NOT NULL AND ii.cpt_code != ''
-        ORDER BY ii.service_date DESC, ii.id DESC LIMIT 1
-      `).get(clientId) as any;
-      suggestedCpt = last?.cpt_code || '';
-    }
-    return { appointments, suggestedCpt };
+  // Every unbilled past session for a private-pay client — signed notes, draft notes and
+  // calendar-only visits in ONE list (note + its appointment = one session). Feeds "Sessions to
+  // bill" in the invoice modal and the chart's Ready-to-invoice column. See unbilledSessions.ts.
+  safeHandle('billing:unbilledSessions', (_event, clientId: number) => {
+    return listUnbilledSessions(db, clientId);
   });
 
   // Bill from appointment without a note — uses client's default_cpt_code + fee schedule
@@ -6562,14 +6620,56 @@ function registerIpcHandlers() {
       `Payment recorded: $${data.amount} via ${data.payment_method || 'other'}`
     );
 
+    recalcInvoiceStatus(db, payment.invoice_id);
     return payment;
   });
 
   safeHandle('payments:update', (_event, id: number, data: any) => {
+    const before = db.prepare('SELECT invoice_id FROM payments WHERE id = ?').get(id) as any;
     db.prepare(`
       UPDATE payments SET invoice_id = ?, notes = ? WHERE id = ? AND deleted_at IS NULL
     `).run(data.invoice_id ?? null, data.notes ?? '', id);
+    recalcInvoiceStatus(db, before?.invoice_id);
+    recalcInvoiceStatus(db, data.invoice_id);
     return db.prepare('SELECT * FROM payments WHERE id = ?').get(id);
+  });
+
+  // Unattached payments for a client + suggested invoice for each (by session date), and
+  // hand-recorded payments that look like duplicates of imported ones. See paymentMatching.ts.
+  safeHandle('payments:suggestMatches', (_event, clientId: number) => {
+    return suggestPaymentMatches(db, clientId);
+  });
+
+  safeHandle('payments:applyMatches', (_event, clientId: number, data: { assignments: Array<{ paymentId: number; invoiceId: number | null }>; removePaymentIds: number[] }) => {
+    return applyPaymentMatches(db, clientId, data);
+  });
+
+  // Removed (soft-deleted) payments for a client — so nothing removed is ever "lost", and can be restored.
+  safeHandle('payments:listRemoved', (_event, clientId: number) => {
+    return db.prepare(`
+      SELECT id, payment_date, amount, payment_method, reference_number, notes, deleted_at
+      FROM payments WHERE client_id = ? AND deleted_at IS NOT NULL
+      ORDER BY deleted_at DESC, payment_date DESC
+    `).all(clientId);
+  });
+
+  // Restore comes back unattached (its old invoice may be void now) — "Apply payments" places it.
+  safeHandle('payments:restore', (_event, id: number) => {
+    const p = db.prepare('SELECT * FROM payments WHERE id = ? AND deleted_at IS NOT NULL').get(id) as any;
+    if (!p) throw new Error('Payment not found');
+    db.prepare('UPDATE payments SET deleted_at = NULL, invoice_id = NULL WHERE id = ?').run(id);
+    auditLog({ actionType: 'payment_restored', entityType: 'payment', entityId: id, clientId: p.client_id, detail: { amount: p.amount, payment_date: p.payment_date, was_invoice_id: p.invoice_id } });
+    return true;
+  });
+
+  // Oldest-first: pour every payment into sessions by service date; newest sessions stay unpaid.
+  safeHandle('payments:planOldestFirst', (_event, clientId: number) => {
+    const { allocations, ...preview } = planOldestFirst(db, clientId);
+    return preview;
+  });
+
+  safeHandle('payments:applyOldestFirst', (_event, clientId: number) => {
+    return applyOldestFirst(db, clientId);
   });
 
   safeHandle('payments:refund', (_event, id: number) => {
@@ -6613,7 +6713,16 @@ function registerIpcHandlers() {
   });
 
   safeHandle('payments:delete', (_event, id: number) => {
+    const p = db.prepare('SELECT * FROM payments WHERE id = ? AND deleted_at IS NULL').get(id) as any;
     db.prepare('UPDATE payments SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?').run(id);
+    if (p) {
+      // Un-recording a payment reopens its invoice (paid → partial/sent).
+      recalcInvoiceStatus(db, p.invoice_id);
+      db.prepare(`
+        INSERT INTO audit_log (entity_type, entity_id, action, new_values, client_id, amount, description)
+        VALUES ('payment', ?, 'delete', ?, ?, ?, ?)
+      `).run(id, JSON.stringify({ invoice_id: p.invoice_id }), p.client_id, p.amount, `Payment of $${p.amount} removed`);
+    }
     return true;
   });
 
@@ -7571,8 +7680,8 @@ function registerIpcHandlers() {
       INSERT INTO contracted_entities (name, contact_name, contact_last_name, contact_email, contact_phone, additional_emails,
         billing_address_street, billing_address_city, billing_address_state, billing_address_zip,
         default_note_type, notes, requires_notes, billing_cycle, billing_day, invoice_columns,
-        baa_on_file, baa_signed_date, cancellation_fee, no_show_fee)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        baa_on_file, baa_signed_date, cancellation_fee, no_show_fee, goals_on_every_note, default_cpt_code)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       data.name, data.contact_name || '', data.contact_last_name || '', data.contact_email || '', data.contact_phone || '',
       data.additional_emails || '',
@@ -7582,7 +7691,9 @@ function registerIpcHandlers() {
       data.requires_notes ? 1 : 0, data.billing_cycle || 'monthly', data.billing_day || 1,
       data.invoice_columns ?? null,
       data.baa_on_file ? 1 : 0, data.baa_signed_date ?? null,
-      data.cancellation_fee ?? null, data.no_show_fee ?? null
+      data.cancellation_fee ?? null, data.no_show_fee ?? null,
+      data.goals_on_every_note ? 1 : 0,
+      (data.default_cpt_code || '').trim()
     );
     return db.prepare('SELECT * FROM contracted_entities WHERE id = ?').get(result.lastInsertRowid);
   });
@@ -7594,11 +7705,11 @@ function registerIpcHandlers() {
     const allowed = ['name', 'contact_name', 'contact_last_name', 'contact_email', 'contact_phone', 'additional_emails',
       'billing_address_street', 'billing_address_city', 'billing_address_state', 'billing_address_zip',
       'default_note_type', 'notes', 'requires_notes', 'billing_cycle', 'billing_day', 'invoice_columns',
-      'baa_on_file', 'baa_signed_date', 'cancellation_fee', 'no_show_fee'];
+      'baa_on_file', 'baa_signed_date', 'cancellation_fee', 'no_show_fee', 'goals_on_every_note', 'default_cpt_code'];
     for (const key of allowed) {
       if (data[key] !== undefined) {
         fields.push(`${key} = ?`);
-        values.push(key === 'requires_notes' || key === 'baa_on_file' ? (data[key] ? 1 : 0) : data[key]);
+        values.push(key === 'requires_notes' || key === 'baa_on_file' || key === 'goals_on_every_note' ? (data[key] ? 1 : 0) : data[key]);
       }
     }
     if (fields.length === 0) throw new Error('No fields to update');
@@ -7696,7 +7807,7 @@ function registerIpcHandlers() {
     if (!appts.length) throw new Error('No valid appointments found');
 
     // Cancelled / no-show visits bill the contract's flat fee (or $0), not the service rate.
-    const entityRow = db.prepare('SELECT cancellation_fee, no_show_fee FROM contracted_entities WHERE id = ?').get(entityId) as any;
+    const entityRow = db.prepare('SELECT cancellation_fee, no_show_fee, default_cpt_code FROM contracted_entities WHERE id = ?').get(entityId) as any;
     const effRate = (a: any): number =>
       a.status === 'cancelled' ? (entityRow?.cancellation_fee ?? 0)
       : a.status === 'no-show' ? (entityRow?.no_show_fee ?? 0)
@@ -7751,14 +7862,18 @@ function registerIpcHandlers() {
     const invoiceId = result.lastInsertRowid;
 
     const insertItem = db.prepare(`
-      INSERT INTO invoice_items (invoice_id, appointment_id, description, service_date, units, unit_price, amount)
-      VALUES (?, ?, ?, ?, 1, ?, ?)
+      INSERT INTO invoice_items (invoice_id, appointment_id, description, cpt_code, service_date, units, unit_price, amount)
+      VALUES (?, ?, ?, ?, ?, 1, ?, ?)
     `);
+    // The visit's note CPT wins (it may have been changed per visit); else the contract's code.
+    const noteCpt = db.prepare("SELECT cpt_code FROM notes WHERE id = ? AND deleted_at IS NULL");
 
     for (const appt of appts) {
       const patientLabel = appt.patient_name?.trim() || '';
       const rate = effRate(appt);
-      insertItem.run(invoiceId, appt.id, patientLabel, appt.scheduled_date, rate, rate);
+      const isFeeOnly = appt.status === 'cancelled' || appt.status === 'no-show';
+      const cpt = isFeeOnly ? '' : ((appt.note_id ? (noteCpt.get(appt.note_id) as any)?.cpt_code : '') || entityRow?.default_cpt_code || '');
+      insertItem.run(invoiceId, appt.id, patientLabel, cpt, appt.scheduled_date, rate, rate);
     }
 
     // Mark appointments as invoiced
@@ -7888,9 +8003,9 @@ function registerIpcHandlers() {
       INSERT INTO notes (contractor_patient_id, entity_id, patient_name, date_of_service, time_in, time_out,
         extra_time_segments,
         subjective, objective, assessment, plan, medical_history, interventions_provided,
-        long_term_goals, short_term_goals,
-        note_type, discharge_data, signed_at, signature_typed)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        long_term_goals, short_term_goals, session_goals,
+        note_type, discharge_data, signed_at, signature_typed, cpt_code)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       data.contractor_patient_id || null,
       data.entity_id || null,
@@ -7907,10 +8022,15 @@ function registerIpcHandlers() {
       data.interventions_provided || '',
       data.long_term_goals || '',
       data.short_term_goals || '',
+      data.session_goals || '',
       noteType,
       data.discharge_data || '',
       data.signed_at || null,
-      data.signature_typed || ''
+      data.signature_typed || '',
+      // CPT: what the note sent, else the contract's required code.
+      (data.cpt_code ?? '') || (data.entity_id
+        ? ((db.prepare('SELECT default_cpt_code FROM contracted_entities WHERE id = ?').get(data.entity_id) as any)?.default_cpt_code || '')
+        : '')
     );
     // Link note back to appointment if provided
     if (data.appointment_id) {
@@ -7921,7 +8041,7 @@ function registerIpcHandlers() {
 
   safeHandle('contractorNotes:update', (_event, id: number, data: any) => {
     requireTier('pro');
-    const allowed = ['subjective', 'objective', 'assessment', 'plan', 'time_in', 'time_out', 'extra_time_segments', 'signed_at', 'signature_typed', 'patient_name', 'medical_history', 'interventions_provided', 'long_term_goals', 'short_term_goals', 'note_type', 'discharge_data'];
+    const allowed = ['subjective', 'objective', 'assessment', 'plan', 'time_in', 'time_out', 'extra_time_segments', 'signed_at', 'signature_typed', 'patient_name', 'medical_history', 'interventions_provided', 'long_term_goals', 'short_term_goals', 'session_goals', 'note_type', 'discharge_data', 'cpt_code'];
     const fields = Object.keys(data).filter(k => allowed.includes(k));
     if (!fields.length) throw new Error('No valid fields to update');
     const set = fields.map(f => `${f} = ?`).join(', ') + ', updated_at = CURRENT_TIMESTAMP';
@@ -8287,7 +8407,8 @@ function registerIpcHandlers() {
   safeHandle('compliance:listRecertsDue', (_event, throughDate: string) => {
     requireTier('basic');
     return db.prepare(`
-      SELECT ct.client_id, c.first_name, c.last_name, ct.next_recert_due, ct.last_recert_date
+      SELECT ct.client_id, c.first_name, c.last_name, ct.next_recert_due, ct.last_recert_date,
+        ct.recert_md_signature_status, ct.recert_md_signature_sent_at
       FROM compliance_tracking ct
       JOIN clients c ON c.id = ct.client_id
       WHERE ct.tracking_enabled = 1 AND c.deleted_at IS NULL AND c.status = 'active'
@@ -11197,7 +11318,7 @@ function buildGfePdf(
   return { base64Pdf, filename };
 }
 
-function buildInvoicePdf(invoice: any, items: any[], client: any, practice: any, entity?: any): { base64Pdf: string; filename: string } {
+function buildInvoicePdf(invoice: any, items: any[], client: any, practice: any, entity?: any, payments: any[] = []): { base64Pdf: string; filename: string } {
   const doc = new jsPDF({ unit: 'pt', format: 'letter' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -11355,7 +11476,7 @@ function buildInvoicePdf(invoice: any, items: any[], client: any, practice: any,
   // Columns are driven by entity.invoice_columns (per-contract template) for entity invoices,
   // and a fixed default for client invoices. 'amount' is always rendered as the rightmost column.
   const columnKeys: InvoiceColumnKey[] = isEntityInvoice
-    ? parseInvoiceColumns(entity?.invoice_columns, ENTITY_INVOICE_DEFAULT_COLUMNS)
+    ? entityInvoiceColumns(entity)
     : CLIENT_INVOICE_DEFAULT_COLUMNS;
 
   // Relative width weights per column type
@@ -11458,6 +11579,22 @@ function buildInvoicePdf(invoice: any, items: any[], client: any, practice: any,
   // ── Totals ──
   const totalsX = pageWidth - marginRight - 150;
 
+  // Session count + date span, left of the totals (e.g. "38 sessions · Sep 16 – Nov 13, 2026").
+  {
+    const dates = items.map((it: any) => it.service_date).filter(Boolean).sort();
+    if (items.length > 1 && dates.length) {
+      const span = dates[0] === dates[dates.length - 1]
+        ? formatServiceDate(dates[0])
+        : `${formatServiceDate(dates[0])} – ${formatServiceDate(dates[dates.length - 1])}`;
+      doc.setFontSize(9);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(100, 110, 120);
+      doc.text(`${items.length} sessions · ${span}`, marginLeft, y);
+      doc.setTextColor(0, 0, 0);
+    }
+  }
+
+  doc.setFontSize(10);
   doc.setFont('helvetica', 'normal');
   doc.text('Subtotal:', totalsX, y);
   doc.text(formatCurrency(invoice.subtotal || 0), amountX, y, { align: 'right' });
@@ -11474,6 +11611,68 @@ function buildInvoicePdf(invoice: any, items: any[], client: any, practice: any,
   doc.text('Total:', totalsX, y);
   doc.text(formatCurrency(invoice.total_amount || 0), amountX, y, { align: 'right' });
   y += 30;
+
+  // ── Payments received + balance due ──
+  // A payment split across invoices (oldest-first apply) leaves extra rows noted
+  // "(part of $X payment #ID)" — fold those back into one line per real payment.
+  if (payments.length > 0) {
+    const merged: Array<{ key: number; date: string; method: string; ref: string; amount: number }> = [];
+    for (const p of payments) {
+      const m = /payment #(\d+)\)/.exec(p.notes || '');
+      const key = m ? Number(m[1]) : p.id;
+      const existing = merged.find((x) => x.key === key);
+      if (existing) existing.amount += p.amount;
+      else merged.push({ key, date: p.payment_date, method: p.payment_method || '', ref: (p.reference_number || '').trim(), amount: p.amount });
+    }
+    const paidTotal = Math.round(payments.reduce((s: number, p: any) => s + (p.amount || 0), 0) * 100) / 100;
+    const balance = Math.max(0, Math.round(((invoice.total_amount || 0) - paidTotal) * 100) / 100);
+
+    // Totals: payments + balance due, right-aligned under Total.
+    y -= 12;
+    doc.setFontSize(10);
+    doc.setFont('helvetica', 'normal');
+    doc.text('Payments:', totalsX, y);
+    doc.text(`-${formatCurrency(paidTotal)}`, amountX, y, { align: 'right' });
+    y += 18;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.text('Balance Due:', totalsX, y);
+    doc.text(formatCurrency(balance), amountX, y, { align: 'right' });
+    y += 28;
+
+    // Table of payments
+    if (y > pageHeight - 120) { doc.addPage(); y = 50; }
+    doc.setFontSize(10);
+    doc.setFont('helvetica', 'bold');
+    doc.text('Payments Received', marginLeft, y);
+    y += 14;
+    doc.setFillColor(245, 245, 245);
+    doc.rect(marginLeft, y - 11, maxWidth, 17, 'F');
+    doc.setFontSize(9);
+    doc.text('Date', marginLeft, y);
+    doc.text('Method', marginLeft + 110, y);
+    doc.text('Reference', marginLeft + 210, y);
+    doc.text('Amount', amountX, y, { align: 'right' });
+    y += 16;
+    doc.setFont('helvetica', 'normal');
+    for (const m of merged) {
+      if (y > pageHeight - 70) { doc.addPage(); y = 50; }
+      doc.text(formatServiceDate(m.date), marginLeft, y);
+      doc.text(m.method ? m.method.charAt(0).toUpperCase() + m.method.slice(1) : '—', marginLeft + 110, y);
+      const refText = m.ref.startsWith('REFUND-') ? 'Refund' : (m.ref || '—');
+      doc.text(doc.splitTextToSize(refText, 150)[0] || '—', marginLeft + 210, y);
+      doc.text(m.amount < 0 ? `-${formatCurrency(-m.amount)}` : formatCurrency(m.amount), amountX, y, { align: 'right' });
+      y += 15;
+    }
+    y += 6;
+    doc.setDrawColor(200, 200, 200);
+    doc.line(marginLeft, y, pageWidth - marginRight, y);
+    y += 14;
+    doc.setFont('helvetica', 'bold');
+    doc.text(`${merged.length} payment${merged.length !== 1 ? 's' : ''}`, marginLeft, y);
+    doc.text(formatCurrency(paidTotal), amountX, y, { align: 'right' });
+    y += 20;
+  }
 
   // (Internal workflow status — draft/sent/paid — is intentionally NOT printed on the
   // invoice PDF; it only leaks internal state onto a document handed to the client/agency.)

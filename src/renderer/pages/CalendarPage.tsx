@@ -45,6 +45,7 @@ interface ClipboardAppointment {
   visit_type?: string | null;
   session_type?: string | null;
   service_modality?: string | null;
+  location_note?: string | null;
 }
 
 // Context menu state
@@ -69,6 +70,8 @@ export default function CalendarPage() {
     date?: string;
     view?: CalendarView;
     prefillAppt?: { entity_id: number; contractor_patient_id: number; contractor_patient_name: string };
+    /** Open the new-appointment form straight away (dashboard "+ Appointment"). */
+    newAppointment?: boolean;
   }) || {};
   const [currentView, setCurrentView] = useState<CalendarView>(routeState.view || 'week');
   const [currentDate, setCurrentDate] = useState(() => {
@@ -250,6 +253,19 @@ export default function CalendarPage() {
     }
   }, [routeState.prefillAppt]);
 
+  useEffect(() => {
+    if (routeState.newAppointment) {
+      window.history.replaceState({}, '');
+      if (!guardAction()) return; // same trial guard as the calendar's own "+" button
+      setPrefillEntityPatient(null);
+      setSelectedDate(undefined);
+      setSelectedTime(undefined);
+      setEditingAppointment(null);
+      setModalOpen(true);
+      window.history.replaceState({}, '');
+    }
+  }, [routeState.newAppointment]);
+
   // Navigation
   const handleNavigate = (direction: 'prev' | 'next' | 'today') => {
     if (direction === 'today') {
@@ -378,6 +394,8 @@ export default function CalendarPage() {
     if (!quickCreate) return;
     // Someone with no evals, notes or appointments yet → this booking is their initial eval.
     const firstVisit = await isNewToPractice(clientId);
+    // Same starting point as the full form: wherever this person was last seen.
+    const lastLocation = await window.api.appointments.locationHints({ clientId }).then((h) => h?.last || '').catch(() => '');
     await window.api.appointments.create({
       client_id: clientId,
       scheduled_date: quickCreate.date,
@@ -386,6 +404,7 @@ export default function CalendarPage() {
       status: 'scheduled',
       session_type: firstVisit ? 'eval' : 'visit',
       visit_type: 'O' as any,
+      location_note: lastLocation,
     });
     await loadAppointments();
     setQuickCreate(null);
@@ -757,6 +776,7 @@ export default function CalendarPage() {
       visit_type: (appt as any).visit_type ?? null,
       session_type: (appt as any).session_type ?? null,
       service_modality: (appt as any).service_modality ?? null,
+      location_note: (appt as any).location_note ?? null,
     });
     setContextMenu(null);
   };
@@ -860,6 +880,7 @@ export default function CalendarPage() {
       visit_type: (clipboardAppt.visit_type ?? 'O') as any,
       session_type: (clipboardAppt.session_type ?? 'visit') as any,
       service_modality: (clipboardAppt.service_modality ?? '') as any,
+      location_note: clipboardAppt.location_note ?? '',
     };
     await window.api.appointments.create(pasteData);
     await loadAppointments();

@@ -3,6 +3,7 @@ import { FilePlus2, FileText, Send } from 'lucide-react';
 import type { Appointment, AppointmentStatus, VisitType, SessionType } from '../../../shared/types';
 import { VISIT_TYPE_LABELS, SESSION_TYPE_LABELS } from '../../../shared/types';
 import AppointmentHoverCard from './AppointmentHoverCard';
+import LocationTag from './LocationTag';
 
 export type PaymentIndicator = 'paid' | 'unpaid' | 'none';
 
@@ -354,6 +355,12 @@ export default function AppointmentBlock({
     </button>
   ) : reminderBadge;
 
+  // Location note (city / zip) — one steady colour per place so same-area visits group at a glance.
+  const locationNote = (appointment.location_note || '').trim();
+  const locationTag = locationNote ? <LocationTag appointment={appointment} /> : null;
+  // Tall enough for its own line under the name? Otherwise it rides next to the time.
+  const locationOwnLine = Boolean(locationTag) && heightPx >= 56;
+
   // Compact mode: inline rendering for month view
   if (compact) {
     return (
@@ -366,12 +373,13 @@ export default function AppointmentBlock({
           e.stopPropagation();
           onClick(appointment);
         }}
-        title={`${formatTime12Long(appointment.scheduled_time)} - ${clientName}`}
+        title={`${formatTime12Long(appointment.scheduled_time)} - ${clientName}${locationNote ? ` - ${locationNote}` : ''}`}
       >
         <span className="font-medium whitespace-nowrap">
           {formatTime12(appointment.scheduled_time)}
         </span>
         <span className="truncate">{clientName}</span>
+        {locationTag && <span className="min-w-0 flex-shrink-[2] flex">{locationTag}</span>}
         {sessionBadge}
         {visitBadge}
         {dollarBadge}
@@ -402,10 +410,13 @@ export default function AppointmentBlock({
       onMouseLeave={handleBlockMouseLeave}
     >
       <div className="flex items-center justify-between gap-1">
-        <div className={`text-xs leading-tight whitespace-nowrap truncate min-w-0 ${isResizing ? 'text-blue-600 font-semibold' : 'text-[var(--color-text-secondary)]'}`}>
-          {isResizing
-            ? `${formatTime12(appointment.scheduled_time)} → ${computeEndTimeCompact(appointment.scheduled_time, effectiveDuration)}`
-            : formatTime12(appointment.scheduled_time)}
+        <div className={`flex items-center gap-1 text-xs leading-tight whitespace-nowrap min-w-0 ${isResizing ? 'text-blue-600 font-semibold' : 'text-[var(--color-text-secondary)]'}`}>
+          <span className="truncate flex-shrink-0">
+            {isResizing
+              ? `${formatTime12(appointment.scheduled_time)} → ${computeEndTimeCompact(appointment.scheduled_time, effectiveDuration)}`
+              : formatTime12(appointment.scheduled_time)}
+          </span>
+          {locationTag && !locationOwnLine && !isResizing && <span className="min-w-0 flex">{locationTag}</span>}
         </div>
         <div className="flex items-center gap-0.5 flex-shrink-0">
           {sessionBadge}
@@ -423,12 +434,15 @@ export default function AppointmentBlock({
       >
         {clientName}
       </div>
-      {secondaryLabel && heightPx >= 40 && (
+      {locationOwnLine && (
+        <div className="flex pr-6 mt-px">{locationTag}</div>
+      )}
+      {secondaryLabel && heightPx >= (locationOwnLine ? 68 : 40) && (
         <div className="text-[10px] text-[var(--color-text-secondary)] truncate leading-tight">
           {secondaryLabel}
         </div>
       )}
-      {heightPx >= 48 && appointment.client_discipline && (
+      {heightPx >= (locationOwnLine ? 78 : 48) && appointment.client_discipline && (
         <div className="mt-0.5">
           <span
             className={`${

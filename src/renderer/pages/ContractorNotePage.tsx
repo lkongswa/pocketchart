@@ -1,19 +1,25 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Save, PenLine, CheckCircle, Clock, User, Building2, ClipboardList, Stethoscope, Download, Target, Unlock, Plus, X, Mail, ShieldAlert, FileCheck, Paperclip, LogOut, FileText } from 'lucide-react';
+import { ArrowLeft, Save, PenLine, CheckCircle, Clock, User, Building2, ClipboardList, Stethoscope, Download, Target, Unlock, Plus, X, Mail, ShieldAlert, FileCheck, Paperclip, LogOut, FileText, BookOpen } from 'lucide-react';
+import type { SOAPSection } from '@shared/types';
 import type { ContractedEntity, EntityDocument, ContractDischargeData, ContractDischargeGoalStatus, DischargeReason, DischargeGoalStatus, DischargeRecommendation } from '@shared/types';
 import { DISCHARGE_REASON_LABELS, DISCHARGE_GOAL_STATUS_LABELS, DISCHARGE_RECOMMENDATION_LABELS } from '@shared/types';
 import { METRIC_OPTIONS } from '@shared/goal-metrics';
-import { stripGoalConditionTail } from '@shared/compose-goal-text';
 import EmailComposeModal from '../components/EmailComposeModal';
 import { parseTimeSegments, serializeTimeSegments, allTimeSegments, totalSegmentMinutes, type TimeSegment } from '@shared/timeSegments';
+import { goalKey, goalCore, parseSessionGoals, serializeSessionGoals, goalHistory, fmtPct, type SessionGoal, type SessionGoalsDoc } from '@shared/contractGoals';
+import { contractEvalOnFile } from '../utils/appointmentDoc';
+import QuickChips from '../components/QuickChips';
+import NoteBankPopover from '../components/NoteBankPopover';
 
 const PERCENT_OPTIONS = METRIC_OPTIONS.percentage || [];
 
-/** One LTG or STG entry. `timeframe` is free text but a datalist suggests common values. */
+/** One LTG or STG entry. `timeframe` is free text but a datalist suggests common values.
+ *  `baseline` is the starting % measured at the eval (e.g. "20") — shown on every session note. */
 interface GoalEntry {
   text: string;
   timeframe: string;
+  baseline: string;
 }
 
 interface NoteState {
@@ -25,13 +31,15 @@ interface NoteState {
   time_out: string;
   /** Time blocks 2..n for split visits (double session with a break). */
   extra_time_segments: TimeSegment[];
+  /** Billing code for this visit — pre-filled from the agency's required code. */
+  cpt_code: string;
   medical_history: string;
   interventions_provided: string;
   long_term_goals: GoalEntry[];
   short_term_goals: GoalEntry[];
 }
 
-const EMPTY_NOTE: NoteState = { subjective: '', objective: '', assessment: '', plan: '', time_in: '', time_out: '', extra_time_segments: [], medical_history: '', interventions_provided: '', long_term_goals: [], short_term_goals: [] };
+const EMPTY_NOTE: NoteState = { subjective: '', objective: '', assessment: '', plan: '', time_in: '', time_out: '', extra_time_segments: [], cpt_code: '', medical_history: '', interventions_provided: '', long_term_goals: [], short_term_goals: [] };
 
 type ContractNoteType = 'soap' | 'evaluation' | 'discharge';
 
@@ -61,6 +69,11 @@ const DISCHARGE_RECOMMENDATIONS = Object.keys(DISCHARGE_RECOMMENDATION_LABELS) a
 /** Stable key matching a goal-status entry to a free-text goal on the note. */
 const goalStatusKey = (goalType: 'LTG' | 'STG', text: string) => `${goalType}::${text.trim()}`;
 
+/** SOAP field → note-bank section code (drives Quick Chips + Note Bank phrases). */
+const SOAP_CODE: Record<'subjective' | 'objective' | 'assessment' | 'plan', SOAPSection> = {
+  subjective: 'S', objective: 'O', assessment: 'A', plan: 'P',
+};
+
 /** Datalist options for the timeframe input — clinically common LTG/STG horizons. */
 const TIMEFRAME_OPTIONS = ['1 week', '2 weeks', '4 weeks', '6 weeks', '8 weeks', '12 weeks', '6 months', '1 year'];
 
@@ -77,12 +90,13 @@ function parseGoalList(raw: string | null | undefined): GoalEntry[] {
       return parsed.map((g: any) => ({
         text: String(g?.text ?? ''),
         timeframe: String(g?.timeframe ?? ''),
+        baseline: String(g?.baseline ?? ''),
       }));
     }
   } catch {
     // Not JSON — legacy plaintext. Preserve as the first entry's text.
   }
-  return [{ text: raw, timeframe: '' }];
+  return [{ text: raw, timeframe: '', baseline: '' }];
 }
 
 const ContractorNotePage: React.FC = () => {
@@ -116,8 +130,23 @@ const ContractorNotePage: React.FC = () => {
 
   // "Goals this session" for a contract SESSION note — pulled from the patient's most recent
   // eval note so % + skilled-language can be documented quickly. Keyed by "TYPE::text".
-  const [sessionGoals, setSessionGoals] = useState<{ goalType: 'LTG' | 'STG'; text: string }[]>([]);
-  const [sessionGoalPct, setSessionGoalPct] = useState<Record<string, string>>({});
+  // Per-goal state for THIS note (on/off + session %), persisted in notes.session_goals.
+  const [sessionDoc, setSessionDoc] = useState<SessionGoalsDoc>({ all: false, goals: [] });
+  const sessionDocRef = useRef<SessionGoalsDoc>(sessionDoc);
+  useEffect(() => { sessionDocRef.current = sessionDoc; }, [sessionDoc]);
+  // Only write session_goals once the eval goals have been merged in (never clobber with an empty list).
+  const sessionGoalsReady = useRef(false);
+  // Every note for this patient (for per-goal history), plus the eval date the baselines come from.
+  const [patientNotes, setPatientNotes] = useState<any[]>([]);
+  // Note Bank popover (one open at a time) — anchored to each SOAP card's button.
+  const [noteBankOpen, setNoteBankOpen] = useState<SOAPSection | null>(null);
+  const noteBankRefS = useRef<HTMLButtonElement | null>(null);
+  const noteBankRefO = useRef<HTMLButtonElement | null>(null);
+  const noteBankRefA = useRef<HTMLButtonElement | null>(null);
+  const noteBankRefP = useRef<HTMLButtonElement | null>(null);
+  const noteBankRefs: Record<SOAPSection, React.RefObject<HTMLButtonElement | null>> = {
+    S: noteBankRefS, O: noteBankRefO, A: noteBankRefA, P: noteBankRefP,
+  };
   const [discipline, setDiscipline] = useState('');
 
   // Email-to-agency state (mirrors EntityDetailPage: BAA gate + route sheets attach).
@@ -146,7 +175,7 @@ const ContractorNotePage: React.FC = () => {
         const n = await window.api.contractorNotes.get(parseInt(noteId));
         if (n) {
           setExistingNote(n);
-          setNote({ subjective: n.subjective || '', objective: n.objective || '', assessment: n.assessment || '', plan: n.plan || '', time_in: n.time_in || '', time_out: n.time_out || '', extra_time_segments: parseTimeSegments(n.extra_time_segments), medical_history: n.medical_history || '', interventions_provided: n.interventions_provided || '', long_term_goals: parseGoalList(n.long_term_goals), short_term_goals: parseGoalList(n.short_term_goals) });
+          setNote({ subjective: n.subjective || '', objective: n.objective || '', assessment: n.assessment || '', plan: n.plan || '', time_in: n.time_in || '', time_out: n.time_out || '', extra_time_segments: parseTimeSegments(n.extra_time_segments), cpt_code: n.cpt_code || '', medical_history: n.medical_history || '', interventions_provided: n.interventions_provided || '', long_term_goals: parseGoalList(n.long_term_goals), short_term_goals: parseGoalList(n.short_term_goals) });
           setSigned(Boolean(n.signed_at));
           if (n.signed_at) setSignatureName(n.signature_typed || '');
           hydrateType(n);
@@ -161,14 +190,21 @@ const ContractorNotePage: React.FC = () => {
         const a = (appts as any[]).find((a: any) => a.id === parseInt(appointmentId));
         if (a) {
           setAppt(a);
-          // Brand-new note: seed the type from the appointment (eval vs session).
-          if (!a.note_id) setNoteType(a.session_type === 'eval' ? 'evaluation' : 'soap');
+          // Brand-new note: seed the type from the appointment (eval vs session) — unless
+          // the patient's eval is already on file from an earlier day, in which case an
+          // "eval" label is a leftover (copied / recurring appointment) and this is a session.
+          if (!a.note_id) {
+            const evalDone = a.session_type === 'eval' && a.contractor_patient_id
+              ? await contractEvalOnFile(a.contractor_patient_id, a.scheduled_date)
+              : false;
+            setNoteType(a.session_type === 'eval' && !evalDone ? 'evaluation' : 'soap');
+          }
           // If a note already exists for this appointment, load it
           if (a.note_id) {
             const n = await window.api.contractorNotes.get(a.note_id).catch(() => null);
             if (n) {
               setExistingNote(n);
-              setNote({ subjective: n.subjective || '', objective: n.objective || '', assessment: n.assessment || '', plan: n.plan || '', time_in: n.time_in || '', time_out: n.time_out || '', extra_time_segments: parseTimeSegments(n.extra_time_segments), medical_history: n.medical_history || '', interventions_provided: n.interventions_provided || '', long_term_goals: parseGoalList(n.long_term_goals), short_term_goals: parseGoalList(n.short_term_goals) });
+              setNote({ subjective: n.subjective || '', objective: n.objective || '', assessment: n.assessment || '', plan: n.plan || '', time_in: n.time_in || '', time_out: n.time_out || '', extra_time_segments: parseTimeSegments(n.extra_time_segments), cpt_code: n.cpt_code || '', medical_history: n.medical_history || '', interventions_provided: n.interventions_provided || '', long_term_goals: parseGoalList(n.long_term_goals), short_term_goals: parseGoalList(n.short_term_goals) });
               setSigned(Boolean(n.signed_at));
               if (n.signed_at) setSignatureName(n.signature_typed || '');
               hydrateType(n);
@@ -203,10 +239,13 @@ const ContractorNotePage: React.FC = () => {
     try {
       const payload = serializeForSave(noteData);
       // Read note_type/discharge_data from refs so a debounced save writes the latest values.
-      const typeAndDischarge = {
+      const typeAndDischarge: Record<string, string> = {
         note_type: noteTypeRef.current,
         discharge_data: noteTypeRef.current === 'discharge' ? JSON.stringify(dischargeRef.current) : '',
       };
+      if (noteTypeRef.current === 'soap' && sessionGoalsReady.current) {
+        typeAndDischarge.session_goals = serializeSessionGoals(sessionDocRef.current);
+      }
       if (existingNote) {
         const updated = await window.api.contractorNotes.update(existingNote.id, { ...payload, ...typeAndDischarge, ...sig });
         setExistingNote(updated);
@@ -267,7 +306,7 @@ const ContractorNotePage: React.FC = () => {
   type GoalListKey = 'long_term_goals' | 'short_term_goals';
 
   const addGoal = (kind: GoalListKey) => {
-    queueSave({ ...note, [kind]: [...note[kind], { text: '', timeframe: '' }] });
+    queueSave({ ...note, [kind]: [...note[kind], { text: '', timeframe: '', baseline: '' }] });
   };
 
   const updateGoalField = (kind: GoalListKey, idx: number, field: keyof GoalEntry, value: string) => {
@@ -367,28 +406,83 @@ const ContractorNotePage: React.FC = () => {
     window.api.practice.get().then((p: any) => setDiscipline(p?.discipline || '')).catch(() => {});
   }, []);
 
-  // Load the patient's goals from their most recent eval note — powers "Goals this session"
-  // on a contract SESSION note.
+  // Load the patient's goals from their most recent eval note and merge with what THIS note saved —
+  // powers "Goals this session" on a contract SESSION note. Agency rule (goals_on_every_note) decides
+  // whether unscored goals still print. Re-runs only when the note / patient / agency rule changes.
+  const existingNoteId: number | undefined = existingNote?.id;
+  const cpIdForGoals: number | undefined = appt?.contractor_patient_id ?? existingNote?.contractor_patient_id ?? undefined;
+  const goalsEveryNote = Boolean(entity?.goals_on_every_note);
   useEffect(() => {
-    const cpId: number | undefined = appt?.contractor_patient_id ?? existingNote?.contractor_patient_id ?? undefined;
-    if (!cpId || noteType !== 'soap') { setSessionGoals([]); return; }
-    window.api.contractorNotes.list(cpId).then((notes) => {
-      const ev = (notes as any[]).find(n => n.note_type === 'evaluation'); // list is date DESC → most recent eval
-      if (!ev) { setSessionGoals([]); return; }
-      const ltg = parseGoalList(ev.long_term_goals).filter(g => g.text.trim()).map(g => ({ goalType: 'LTG' as const, text: g.text }));
-      const stg = parseGoalList(ev.short_term_goals).filter(g => g.text.trim()).map(g => ({ goalType: 'STG' as const, text: g.text }));
-      setSessionGoals([...ltg, ...stg]);
-    }).catch(() => setSessionGoals([]));
-  }, [appt, existingNote, noteType]);
+    if (!cpIdForGoals || noteType !== 'soap') { setSessionDoc({ all: false, goals: [] }); setPatientNotes([]); return; }
+    let cancelled = false;
+    window.api.contractorNotes.list(cpIdForGoals).then((notes) => {
+      if (cancelled) return;
+      const all = notes as any[];
+      setPatientNotes(all);
+      const ev = all.find(n => n.note_type === 'evaluation'); // list is date DESC → most recent eval
+      const evalDate: string = ev?.date_of_service || '';
+      const fromEval: SessionGoal[] = ev ? [
+        ...parseGoalList(ev.long_term_goals).filter(g => g.text.trim()).map(g => ({ type: 'LTG' as const, text: g.text, baseline: g.baseline })),
+        ...parseGoalList(ev.short_term_goals).filter(g => g.text.trim()).map(g => ({ type: 'STG' as const, text: g.text, baseline: g.baseline })),
+      ].map(g => ({ ...g, pct: '', included: true, baseline_date: g.baseline ? evalDate : '' })) : [];
+
+      // What this note already saved (fresh fetch so we never merge against a stale prop).
+      const thisNote = existingNoteId ? all.find(n => n.id === existingNoteId) : null;
+      const saved = parseSessionGoals(thisNote?.session_goals);
+      if (saved && thisNote?.signed_at) {
+        setSessionDoc(saved); // signed → exactly what was signed
+      } else {
+        const byKey = new Map((saved?.goals || []).map(g => [goalKey(g.type, g.text), g]));
+        const merged = fromEval.map(g => {
+          const prev = byKey.get(goalKey(g.type, g.text));
+          return prev ? { ...g, pct: prev.pct, included: prev.included } : g;
+        });
+        // Keep scored goals that have since been edited off the eval (their % is history).
+        for (const g of saved?.goals || []) {
+          if (g.pct && !merged.some(m => goalKey(m.type, m.text) === goalKey(g.type, g.text))) merged.push(g);
+        }
+        setSessionDoc({ all: goalsEveryNote, goals: merged });
+      }
+      sessionGoalsReady.current = true;
+    }).catch(() => { setSessionDoc({ all: false, goals: [] }); setPatientNotes([]); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cpIdForGoals, existingNoteId, noteType, goalsEveryNote]);
+
+  // Contract requires a specific CPT → fill it in on any unsigned note that doesn't have one yet.
+  const agencyCpt = (entity?.default_cpt_code || '').trim();
+  useEffect(() => {
+    if (!agencyCpt || signed || loading || note.cpt_code) return;
+    const next = { ...note, cpt_code: agencyCpt };
+    if (existingNote) queueSave(next); else setNote(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agencyCpt, signed, loading, existingNote?.id]);
+
+  /** Quick Chip / Note Bank phrase → append to the SOAP field (space-separated) and autosave. */
+  const appendToField = (field: 'subjective' | 'objective' | 'assessment' | 'plan', phrase: string) => {
+    const cur = note[field] || '';
+    const next = cur.trim() ? `${cur.replace(/\s*$/, '')} ${phrase}` : phrase;
+    queueSave({ ...note, [field]: next });
+  };
+
+  /** Change one goal on this note (on/off or %) and autosave. */
+  const updateSessionGoal = (key: string, patch: Partial<SessionGoal>) => {
+    const next: SessionGoalsDoc = {
+      ...sessionDocRef.current,
+      goals: sessionDocRef.current.goals.map(g => (goalKey(g.type, g.text) === key ? { ...g, ...patch } : g)),
+    };
+    sessionDocRef.current = next;
+    setSessionDoc(next);
+    queueSave(note);
+  };
 
   // Append a skilled-language line for a goal (with the chosen %) into the Objective field.
   const insertGoalToObjective = (goalType: 'LTG' | 'STG', text: string) => {
-    const key = `${goalType}::${text}`;
-    const pct = sessionGoalPct[key];
+    const key = goalKey(goalType, text);
+    const pct = sessionDoc.goals.find(g => goalKey(g.type, g.text) === key)?.pct;
     const provider = discipline || 'Clinician';
-    const rawCore = text.replace(/^(Patient|Client|Pt)\s+will\s+/i, '').replace(/\.\s*$/, '');
-    const core = stripGoalConditionTail(rawCore) || rawCore;
-    const coreLc = core.charAt(0).toLowerCase() + core.slice(1);
+    // Same phrase the history reader looks for (shared/contractGoals.goalCore) — keep them in sync.
+    const coreLc = goalCore(text);
     const perf = pct ? `${pct}% accuracy` : '___% accuracy';
     const line = `${provider} trained Pt to ${coreLc}. Pt completed with ${perf}.`;
     const next = note.objective.trim() ? `${note.objective.replace(/\s*$/, '')}\n${line}` : line;
@@ -586,6 +680,16 @@ const ContractorNotePage: React.FC = () => {
                   disabled={opts.disabled}
                   onChange={e => opts.onUpdate(idx, 'timeframe', e.target.value)}
                 />
+                <label className="text-xs text-[var(--color-text-secondary)] whitespace-nowrap ml-2" title="Starting level measured at this eval; shown on every session note">Baseline:</label>
+                <select
+                  className="text-xs px-2 py-1 border border-[var(--color-border)] rounded bg-white focus:outline-none focus:border-violet-400 w-24"
+                  value={g.baseline}
+                  disabled={opts.disabled}
+                  onChange={e => opts.onUpdate(idx, 'baseline', e.target.value)}
+                >
+                  <option value="">—%</option>
+                  {PERCENT_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                </select>
               </div>
             </div>
           ))}
@@ -807,6 +911,20 @@ const ContractorNotePage: React.FC = () => {
                 </>
               );
             })()}
+          </div>
+          {/* CPT for this visit — the agency's required code fills in automatically */}
+          <div className="ml-auto flex items-center gap-2 self-start">
+            <label className="text-xs text-[var(--color-text-secondary)]" htmlFor="contract-note-cpt">CPT</label>
+            <input
+              id="contract-note-cpt"
+              type="text"
+              className="text-xs px-2 py-1 border border-[var(--color-border)] rounded w-24 font-mono text-center"
+              value={note.cpt_code}
+              disabled={signed}
+              placeholder={agencyCpt || 'e.g. 92507'}
+              onChange={(e) => handleChange('cpt_code', e.target.value.toUpperCase())}
+              title={agencyCpt ? `${entity?.name || 'This agency'} uses ${agencyCpt}` : 'Billing code for this visit'}
+            />
           </div>
         </div>
       </div>
@@ -1089,7 +1207,9 @@ const ContractorNotePage: React.FC = () => {
 
       {/* SOAP fields — the "Goals This Session" card is injected right under Objective */}
       <div className="space-y-4">
-        {(['subjective', 'objective', 'assessment', 'plan'] as const).map((field) => (
+        {(['subjective', 'objective', 'assessment', 'plan'] as const).map((field) => {
+          const sectionCode = SOAP_CODE[field];
+          return (
           <React.Fragment key={field}>
           <div className="card p-4">
             <div className="flex items-center gap-2 mb-2">
@@ -1097,7 +1217,38 @@ const ContractorNotePage: React.FC = () => {
                 {field[0].toUpperCase()}
               </span>
               <h3 className="text-sm font-semibold text-[var(--color-text)] capitalize">{field}</h3>
+              {!signed && (
+                <div className="relative ml-auto">
+                  <button
+                    ref={noteBankRefs[sectionCode]}
+                    type="button"
+                    className="btn-ghost btn-sm flex items-center gap-1.5 text-xs"
+                    onClick={() => setNoteBankOpen(noteBankOpen === sectionCode ? null : sectionCode)}
+                  >
+                    <BookOpen size={13} /> Note Bank
+                  </button>
+                  <NoteBankPopover
+                    isOpen={noteBankOpen === sectionCode}
+                    onClose={() => setNoteBankOpen(null)}
+                    onInsert={(phrase: string) => appendToField(field, phrase)}
+                    discipline={discipline as any}
+                    section={sectionCode}
+                    anchorRef={noteBankRefs[sectionCode]}
+                  />
+                </div>
+              )}
             </div>
+            {!signed && (
+              <div className="mb-2">
+                <QuickChips
+                  discipline={discipline as any}
+                  section={sectionCode}
+                  onInsert={(phrase: string) => appendToField(field, phrase)}
+                  maxChips={6}
+                  onOpenFullBank={() => setNoteBankOpen(sectionCode)}
+                />
+              </div>
+            )}
             <textarea
               className="w-full min-h-[100px] text-sm text-[var(--color-text)] bg-transparent resize-y focus:outline-none placeholder:text-[var(--color-text-secondary)]/50"
               placeholder={
@@ -1112,53 +1263,132 @@ const ContractorNotePage: React.FC = () => {
             />
           </div>
           {/* Goals This Session — sits directly under Objective */}
-          {field === 'objective' && noteType === 'soap' && sessionGoals.length > 0 && (
+          {field === 'objective' && noteType === 'soap' && sessionDoc.goals.length > 0 && (() => {
+            const onNote = sessionDoc.goals.filter(g => g.included);
+            const offNote = sessionDoc.goals.filter(g => !g.included);
+            const dos: string = existingNote?.date_of_service || appt?.scheduled_date || '';
+            const priorNotes = patientNotes.filter(n => n.note_type !== 'evaluation' && (!dos || n.date_of_service <= dos));
+            const shortDate = (d: string) => {
+              const dt = new Date(d + 'T12:00:00');
+              return Number.isNaN(dt.getTime()) ? d : dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+            };
+            return (
             <div className="card p-4">
               <div className="flex items-center gap-2 mb-1">
                 <span className="w-6 h-6 rounded-full bg-violet-100 flex items-center justify-center text-violet-600">
                   <Target size={13} />
                 </span>
                 <h3 className="text-sm font-semibold text-[var(--color-text)]">Goals This Session</h3>
+                <span className="ml-auto text-[10.5px] text-[var(--color-text-tertiary)]">{onNote.length} of {sessionDoc.goals.length} on this note</span>
               </div>
               <p className="text-[11px] text-[var(--color-text-secondary)] mb-2">
-                Check off what you worked on — pick a % and drop skilled-language into Objective.
+                {sessionDoc.all
+                  ? `${entity?.name || 'This agency'} wants every eval goal on every note. Goals without a % print as "Not addressed this session."`
+                  : 'Pick a % for what you worked on. Goals with a % print on the note.'}
+                {' '}Use × to take a goal off this note.
               </p>
-              <div className="space-y-1.5">
-                {sessionGoals.map((g) => {
-                  const key = `${g.goalType}::${g.text}`;
+              <div className="space-y-2">
+                {onNote.map((g) => {
+                  const key = goalKey(g.type, g.text);
+                  const hist = goalHistory(priorNotes, key, existingNote?.id);
+                  const recent = hist.slice(-4);
                   return (
-                    <div key={key} className="flex items-center gap-2">
-                      <span className={`badge text-[10px] flex-shrink-0 ${g.goalType === 'LTG' ? 'bg-purple-100 text-purple-700' : 'bg-blue-100 text-blue-700'}`}>
-                        {g.goalType}
-                      </span>
-                      <span className="text-sm text-[var(--color-text)] flex-1 min-w-0 truncate" title={g.text}>{g.text}</span>
-                      <select
-                        className="select text-xs py-1 w-[5rem] flex-shrink-0"
-                        value={sessionGoalPct[key] || ''}
-                        disabled={signed}
-                        onChange={(e) => setSessionGoalPct(prev => ({ ...prev, [key]: e.target.value }))}
-                        title="This session %"
-                      >
-                        <option value="">—%</option>
-                        {PERCENT_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-                      </select>
-                      <button
-                        type="button"
-                        className="btn-secondary btn-sm text-xs flex-shrink-0"
-                        disabled={signed}
-                        onClick={() => insertGoalToObjective(g.goalType, g.text)}
-                        title="Insert skilled-language line into Objective"
-                      >
-                        <Plus size={12} /> Obj
-                      </button>
+                    <div key={key} className="rounded-lg border border-[var(--color-border)]/70 px-2 py-1.5">
+                      <div className="flex items-start gap-2">
+                        <span className={`badge text-[10px] flex-shrink-0 ${g.type === 'LTG' ? 'bg-purple-100 text-purple-700' : 'bg-blue-100 text-blue-700'}`}>
+                          {g.type}
+                        </span>
+                        <span className="text-sm text-[var(--color-text)] flex-1 min-w-0 whitespace-normal break-words leading-snug">{g.text}</span>
+                        <select
+                          className="select text-xs py-1 w-[5rem] flex-shrink-0"
+                          value={g.pct}
+                          disabled={signed}
+                          onChange={(e) => updateSessionGoal(key, { pct: e.target.value })}
+                          title="This session %"
+                        >
+                          <option value="">—%</option>
+                          {PERCENT_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                        </select>
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm text-xs flex-shrink-0"
+                          disabled={signed}
+                          onClick={() => insertGoalToObjective(g.type, g.text)}
+                          title="Insert skilled-language line into Objective"
+                        >
+                          <Plus size={12} /> Obj
+                        </button>
+                        {!signed && (
+                          <button
+                            type="button"
+                            className="p-1 rounded text-[var(--color-text-secondary)]/60 hover:text-red-600 flex-shrink-0"
+                            onClick={() => updateSessionGoal(key, { included: false })}
+                            title="Take this goal off this note"
+                          >
+                            <X size={13} />
+                          </button>
+                        )}
+                      </div>
+                      {/* Baseline + history */}
+                      <div className="flex items-center gap-1.5 flex-wrap mt-1 pl-9 text-[10.5px]">
+                        {g.baseline ? (
+                          <span className="px-1.5 py-0.5 rounded bg-gray-100 text-gray-700" title="Baseline from the eval">
+                            Baseline <strong>{fmtPct(g.baseline)}</strong>{g.baseline_date ? ` · ${shortDate(g.baseline_date)}` : ''}
+                          </span>
+                        ) : hist.length > 0 ? (
+                          <span className="px-1.5 py-0.5 rounded bg-gray-50 text-gray-600" title="No baseline on the eval yet; this is the earliest score on record. Set the real baseline on the eval note.">
+                            First recorded <strong>{fmtPct(hist[0].pct)}</strong> · {shortDate(hist[0].date)}
+                          </span>
+                        ) : (
+                          <span className="px-1.5 py-0.5 rounded bg-gray-50 text-[var(--color-text-tertiary)] italic" title="Set the baseline on the eval note's goal">
+                            No baseline set
+                          </span>
+                        )}
+                        {hist.length > recent.length && (
+                          <span className="text-[var(--color-text-tertiary)]" title={hist.map(h => `${shortDate(h.date)}: ${fmtPct(h.pct)}`).join('\n')}>
+                            +{hist.length - recent.length} earlier ·
+                          </span>
+                        )}
+                        {recent.map((h, i) => (
+                          <span key={`${h.date}-${i}`} className="px-1.5 py-0.5 rounded bg-violet-50 text-violet-700" title={h.fromText ? "Read from that note's Objective text" : 'Saved with that note'}>
+                            {shortDate(h.date)} <strong>{fmtPct(h.pct)}</strong>
+                          </span>
+                        ))}
+                        {hist.length === 0 && <span className="text-[var(--color-text-tertiary)]">No earlier session scores</span>}
+                      </div>
                     </div>
                   );
                 })}
               </div>
+              {offNote.length > 0 && !signed && (
+                <div className="mt-2 pt-2 border-t border-dashed border-[var(--color-border)]">
+                  <p className="text-[10.5px] text-[var(--color-text-tertiary)] mb-1">Not on this note. Click to add back:</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {offNote.map(g => {
+                      const key = goalKey(g.type, g.text);
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          className="inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full border border-[var(--color-border)] text-[11px] text-[var(--color-text-secondary)] hover:border-violet-400 hover:text-violet-700"
+                          onClick={() => updateSessionGoal(key, { included: true })}
+                          title={g.text}
+                        >
+                          <Plus size={11} className="shrink-0" />
+                          <span className="font-semibold">{g.type}</span>
+                          <span className="truncate max-w-[260px]">{g.text}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
-          )}
+            );
+          })()}
           </React.Fragment>
-        ))}
+          );
+        })}
       </div>
 
       {/* Manual save button — flips to a confirmed green "Saved ✓" state for ~2s after success,

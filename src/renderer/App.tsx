@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { createHashRouter, RouterProvider, Outlet, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { createHashRouter, RouterProvider, Outlet, NavLink, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { getSectionForPath } from './hooks/useSectionColor';
 import { useLocalPreference } from './hooks/useLocalPreference';
 import { useAccessibilityPrefs } from './hooks/useAccessibilityPrefs';
@@ -47,8 +47,7 @@ import CommandPalette from './components/CommandPalette';
 import VaultPage from './pages/VaultPage';
 import MileagePage from './pages/MileagePage';
 import YearEndSummaryPage from './pages/YearEndSummaryPage';
-import NotesOverviewPage from './pages/NotesOverviewPage';
-import EvalsQueuePage from './pages/EvalsQueuePage';
+import DocumentationPage from './pages/DocumentationPage';
 import PinLockScreen from './components/PinLockScreen';
 import PassphraseScreen from './components/PassphraseScreen';
 import MigrationScreen from './components/MigrationScreen';
@@ -87,8 +86,7 @@ const navGroups: NavGroup[] = [
       { to: '/', label: 'Dashboard', icon: <LayoutDashboard size={18} /> },
       { to: '/clients', label: 'Clients', icon: <Users size={18} />, matchPrefix: '/clients' },
       { to: '/calendar', label: 'Calendar', icon: <Calendar size={18} /> },
-      { to: '/notes', label: 'Notes / PRs', icon: <FileText size={18} /> },
-      { to: '/evals', label: 'Evals / Recerts', icon: <ClipboardList size={18} /> },
+      { to: '/documentation', label: 'Documentation', icon: <FileText size={18} /> },
       { to: '/intake-forms', label: 'Intake Forms', icon: <FileText size={18} /> },
     ],
   },
@@ -595,8 +593,10 @@ const router = createHashRouter([
       { path: '/clients/:id/eval/new', element: <EvalFormPage /> },
       { path: '/clients/:id/eval/:evalId', element: <EvalFormPage /> },
       { path: '/clients/:id/superbill', element: <SuperbillPage /> },
-      { path: '/evals', element: <EvalsQueuePage /> },
-      { path: '/notes', element: <NotesOverviewPage /> },
+      { path: '/documentation', element: <DocumentationPage /> },
+      // The old Notes / PRs and Evals / Recerts pages were merged into Documentation.
+      { path: '/notes', element: <Navigate to="/documentation" replace /> },
+      { path: '/evals', element: <Navigate to="/documentation" replace /> },
       { path: '/calendar', element: <CalendarPage /> },
       { path: '/billing', element: <BillingPage /> },
       { path: '/entities', element: <ContractedEntitiesPage /> },

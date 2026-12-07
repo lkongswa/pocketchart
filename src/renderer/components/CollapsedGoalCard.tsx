@@ -9,6 +9,10 @@ interface CollapsedGoalCardProps {
   data: GoalCardData;
   fingerprint: string;
   onClick: () => void;
+  /** Re-eval / recert decision for a carried-over goal — fades the card and shows a chip. */
+  tone?: 'met' | 'discontinued';
+  /** One-line quick controls under the goal text. Clicks in it don't open the card. */
+  quickRow?: React.ReactNode;
 }
 
 function formatShortDate(dateStr: string): string {
@@ -61,13 +65,16 @@ function ProgressPills({ history, mt, targetNumeric, baselineNumeric, targetValu
   );
 }
 
-const CollapsedGoalCard: React.FC<CollapsedGoalCardProps> = ({ data, fingerprint, onClick }) => {
+const CollapsedGoalCard: React.FC<CollapsedGoalCardProps> = ({ data, fingerprint, onClick, tone, quickRow }) => {
   const isSTG = data.goal_type === 'STG';
   const borderColor = isSTG ? 'border-l-blue-400' : 'border-l-purple-400';
   const typeBg = isSTG ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700';
   const isEstablished = data.context === 'client' && data.isSynced;
 
-  const cardBg = data.isCarriedOver ? 'bg-indigo-50/50' : 'bg-white';
+  const cardBg = tone === 'met' ? 'bg-emerald-50/60'
+    : tone === 'discontinued' ? 'bg-gray-100/70'
+    : data.isCarriedOver ? 'bg-indigo-50/50' : 'bg-white';
+  const textTone = tone === 'discontinued' ? 'line-through opacity-70' : tone === 'met' ? 'opacity-80' : '';
 
   return (
     <div
@@ -93,6 +100,12 @@ const CollapsedGoalCard: React.FC<CollapsedGoalCardProps> = ({ data, fingerprint
         <span className="text-[11px] text-[var(--color-text-secondary)] truncate max-w-[200px]">{fingerprint}</span>
 
         <div className="ml-auto flex items-center gap-1.5 shrink-0">
+          {tone === 'met' && (
+            <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-emerald-100 text-emerald-700">✓ Goal met</span>
+          )}
+          {tone === 'discontinued' && (
+            <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-gray-200 text-gray-700">D/C</span>
+          )}
           {data.isCarriedOver && data.context === 'eval' && (
             <span className="flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-semibold bg-indigo-100 text-indigo-600">
               <History size={8} /> Prior
@@ -108,7 +121,7 @@ const CollapsedGoalCard: React.FC<CollapsedGoalCardProps> = ({ data, fingerprint
               <RefreshCw size={8} /> Synced
             </span>
           )}
-          {data.target_date && (
+          {data.target_date && !tone && !quickRow && (
             <span className="text-[10px] text-[var(--color-text-secondary)]">
               Due {formatShortDate(data.target_date)}
             </span>
@@ -119,7 +132,7 @@ const CollapsedGoalCard: React.FC<CollapsedGoalCardProps> = ({ data, fingerprint
 
       {/* Row 2: Truncated goal text + progress pills */}
       <div className="flex items-center justify-between gap-3">
-        <p className="text-[11.5px] text-[var(--color-text-secondary)] truncate flex-1 min-w-0">
+        <p className={`text-[11.5px] text-[var(--color-text-secondary)] truncate flex-1 min-w-0 ${textTone}`}>
           {data.goal_text || <span className="italic opacity-60">No goal text</span>}
         </p>
         {data.progressHistory.length >= 1 && (
@@ -133,6 +146,15 @@ const CollapsedGoalCard: React.FC<CollapsedGoalCardProps> = ({ data, fingerprint
           />
         )}
       </div>
+
+      {quickRow && (
+        <div
+          className="mt-2 pt-2 border-t border-[var(--color-border)] cursor-default"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {quickRow}
+        </div>
+      )}
     </div>
   );
 };

@@ -51,6 +51,8 @@ import ModifierChips from '../components/ModifierChips';
 import PriceInput from '../components/PriceInput';
 import NoteBankPopover from '../components/NoteBankPopover';
 import SmartTextarea from '../components/SmartTextarea';
+import LookBack from '../components/LookBack';
+import { NO_PRIOR_DOCS, addText as addPriorText, evalSources, lastFrequency, loadPriorDocs, mergeSources, reportSources, type PriorDocs } from '../utils/lookBack';
 
 import QuickChips, { type ExtraChip } from '../components/QuickChips';
 import { useTier } from '../hooks/useTier';
@@ -188,6 +190,18 @@ export default function NoteFormPage() {
   // Post-sign state
   const [justSigned, setJustSigned] = useState(false);
   const [savedNoteId, setSavedNoteId] = useState<number | null>(null);
+
+  // Look back (progress reports): what the client's evals and earlier progress reports
+  // said in the sections this report shares with them.
+  const [priorDocs, setPriorDocs] = useState<PriorDocs>(NO_PRIOR_DOCS);
+  useEffect(() => {
+    if (!clientId) return;
+    let cancelled = false;
+    loadPriorDocs(parseInt(clientId, 10), { noteId: noteId ? parseInt(noteId, 10) : null })
+      .then((docs) => { if (!cancelled) setPriorDocs(docs); })
+      .catch(() => { /* look-back is optional — the form works without it */ });
+    return () => { cancelled = true; };
+  }, [clientId, noteId]);
   // Source of truth for "which note row is this form writing to". A ref (not state) so
   // autosave, Save Draft and Sign never miss an id that was just created, and a promise
   // chain so two saves can't both see "no id yet" and each create a note.
@@ -253,6 +267,9 @@ export default function NoteFormPage() {
     : 'soap';
   const [noteMode, setNoteMode] = useState<NoteMode>(initialNoteMode);
   const isProgressReport = noteMode === 'progress_report';
+  // Look back only offers documents dated on or before this one.
+  const lookBackRange = { onOrBefore: dateOfService };
+  const lastFreq = isProgressReport ? lastFrequency(priorDocs, lookBackRange) : null;
   const isDischarge = noteMode === 'discharge';
 
   // Addressed goal categories for Quick Chips intelligence
@@ -2395,6 +2412,17 @@ export default function NoteFormPage() {
           placeholder={NOTE_FORMAT_SECTIONS[noteFormat][0].placeholder}
           disabled={!!existingSignedAt}
           priorityCategories={combinedPriority}
+          belowHeader={isProgressReport ? (
+            <LookBack
+              sources={mergeSources(
+                reportSources(priorDocs, 'subjective', lookBackRange),
+                evalSources(priorDocs, 'current_complaints', { ...lookBackRange, section: 'Current Complaints' }),
+              )}
+              current={subjective}
+              disabled={!!existingSignedAt}
+              onAdd={(text) => setSubjective(addPriorText(subjective, text))}
+            />
+          ) : undefined}
         />
 
         {/* Section 2 (Objective / Assessment / Intervention) */}
@@ -2781,6 +2809,15 @@ export default function NoteFormPage() {
         {isProgressReport && (
           <div className="card p-5 mb-4 bg-teal-50/30 border-l-4 border-l-teal-400">
             <h2 className="text-base font-semibold text-[var(--color-text)] mb-3">Clinical Summary</h2>
+            <LookBack
+              sources={mergeSources(
+                reportSources(priorDocs, 'clinical_summary', lookBackRange),
+                evalSources(priorDocs, 'clinical_impression', { ...lookBackRange, section: 'Clinical Impression' }),
+              )}
+              current={clinicalSummary}
+              disabled={!!existingSignedAt}
+              onAdd={(text) => setClinicalSummary(addPriorText(clinicalSummary, text))}
+            />
             <textarea
               className="textarea"
               rows={4}
@@ -2832,8 +2869,26 @@ export default function NoteFormPage() {
                   onChange={(e) => setPrDurationWeeks(parseInt(e.target.value) || null)} />
               </div>
             </div>
+            {lastFreq && !existingSignedAt && (prFrequencyPerWeek !== lastFreq.perWeek || prDurationWeeks !== lastFreq.weeks) && (
+              <button
+                type="button"
+                className="-mt-2 mb-4 inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] text-[11px] font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-primary)] hover:border-[var(--color-primary)] transition-colors"
+                title={`Use the frequency and duration from ${lastFreq.label}`}
+                onClick={() => { setPrFrequencyPerWeek(lastFreq.perWeek); setPrDurationWeeks(lastFreq.weeks); }}
+              >
+                <History size={12} />
+                Add from last: {lastFreq.perWeek}x/week for {lastFreq.weeks} weeks
+                <span className="font-normal">({lastFreq.label})</span>
+              </button>
+            )}
             <div className="mb-4">
               <label className="label text-xs">Continued Treatment Justification</label>
+              <LookBack
+                sources={reportSources(priorDocs, 'continued_treatment_justification', lookBackRange)}
+                current={continuedTreatmentJustification}
+                disabled={!!existingSignedAt}
+                onAdd={(text) => setContinuedTreatmentJustification(addPriorText(continuedTreatmentJustification, text))}
+              />
               <textarea className="textarea" rows={3}
                 disabled={!!existingSignedAt}
                 placeholder="Justify continued skilled therapy services: patient demonstrates ongoing potential for functional improvement as evidenced by..."
@@ -2842,6 +2897,15 @@ export default function NoteFormPage() {
             </div>
             <div>
               <label className="label text-xs">Additional Plan of Care Notes</label>
+              <LookBack
+                sources={mergeSources(
+                  reportSources(priorDocs, 'plan_of_care_update', lookBackRange),
+                  evalSources(priorDocs, 'treatment_plan', { ...lookBackRange, section: 'Treatment Plan' }),
+                )}
+                current={planOfCareUpdate}
+                disabled={!!existingSignedAt}
+                onAdd={(text) => setPlanOfCareUpdate(addPriorText(planOfCareUpdate, text))}
+              />
               <textarea className="textarea" rows={2}
                 disabled={!!existingSignedAt}
                 placeholder="Updates to treatment approach, goals, or discharge planning..."
@@ -3758,6 +3822,8 @@ interface SOAPSectionCardProps {
   priorityCategories?: string[];
   extraChips?: ExtraChip[];
   onExtraChipInsert?: (chip: ExtraChip) => void;
+  /** Rendered between the section header and the quick chips (e.g. the look-back bar). */
+  belowHeader?: React.ReactNode;
 }
 
 const soapSectionTint: Record<SOAPSection, string> = {
@@ -3784,6 +3850,7 @@ function SOAPSectionCard({
   priorityCategories = [],
   extraChips,
   onExtraChipInsert,
+  belowHeader,
 }: SOAPSectionCardProps) {
   return (
     <div className={`card p-6 mb-6 ${soapSectionTint[sectionCode]}`}>
@@ -3811,6 +3878,8 @@ function SOAPSectionCard({
           />
         </div>
       </div>
+
+      {belowHeader}
 
       {/* Quick Chips Row */}
       <div className="mb-3">

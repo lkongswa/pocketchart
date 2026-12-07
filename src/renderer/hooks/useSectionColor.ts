@@ -13,8 +13,7 @@ const ROUTE_SECTIONS: { prefix: string; section: string; color: string }[] = [
   // Clinical (teal — matches logo)
   { prefix: '/clients', section: 'Clinical', color: '#14b8a6' },
   { prefix: '/calendar', section: 'Clinical', color: '#14b8a6' },
-  { prefix: '/notes', section: 'Clinical', color: '#14b8a6' },
-  { prefix: '/evals', section: 'Clinical', color: '#14b8a6' },
+  { prefix: '/documentation', section: 'Clinical', color: '#14b8a6' },
   // Business (deep blue)
   { prefix: '/billing', section: 'Business', color: '#2563eb' },
   { prefix: '/fax', section: 'Business', color: '#2563eb' },

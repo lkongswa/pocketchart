@@ -133,6 +133,7 @@ const api = {
     delete: (id: number) => ipcRenderer.invoke('appointments:delete', id),
     linkEval: (appointmentId: number, evaluationId: number) => ipcRenderer.invoke('appointments:linkEval', appointmentId, evaluationId),
     linkNote: (appointmentId: number, noteId: number) => ipcRenderer.invoke('appointments:linkNote', appointmentId, noteId),
+    locationHints: (who?: any) => ipcRenderer.invoke('appointments:locationHints', who),
   },
 
   // Note Bank
@@ -327,6 +328,7 @@ const api = {
     update: (id: number, data: any) => ipcRenderer.invoke('invoices:update', id, data),
     replaceItems: (invoiceId: number, items: any[]) => ipcRenderer.invoke('invoices:replaceItems', invoiceId, items),
     delete: (id: number) => ipcRenderer.invoke('invoices:delete', id),
+    uninvoice: (id: number) => ipcRenderer.invoke('invoices:uninvoice', id),
     generateFromNotes: (clientId: number, noteIds: number[], entityId?: number) => ipcRenderer.invoke('invoices:generateFromNotes', clientId, noteIds, entityId),
     generatePdf: (invoiceId: number) => ipcRenderer.invoke('invoices:generatePdf', invoiceId),
     savePdf: (data: { base64Pdf: string; filename: string }) => ipcRenderer.invoke('invoices:savePdf', data),
@@ -350,8 +352,8 @@ const api = {
       ipcRenderer.invoke('billing:quickInvoice', data),
     quickInvoiceFromAppointment: (data: { appointmentId: number; clientId: number; entityId?: number; cptCode?: string }) =>
       ipcRenderer.invoke('billing:quickInvoiceFromAppointment', data),
-    unbilledAppointments: (clientId: number) =>
-      ipcRenderer.invoke('billing:unbilledAppointments', clientId),
+    unbilledSessions: (clientId: number) =>
+      ipcRenderer.invoke('billing:unbilledSessions', clientId),
   },
 
   // V2 Billing - Payments
@@ -361,6 +363,13 @@ const api = {
     update: (id: number, data: any) => ipcRenderer.invoke('payments:update', id, data),
     refund: (id: number) => ipcRenderer.invoke('payments:refund', id),
     delete: (id: number) => ipcRenderer.invoke('payments:delete', id),
+    suggestMatches: (clientId: number) => ipcRenderer.invoke('payments:suggestMatches', clientId),
+    applyMatches: (clientId: number, data: { assignments: Array<{ paymentId: number; invoiceId: number | null }>; removePaymentIds: number[] }) =>
+      ipcRenderer.invoke('payments:applyMatches', clientId, data),
+    planOldestFirst: (clientId: number) => ipcRenderer.invoke('payments:planOldestFirst', clientId),
+    listRemoved: (clientId: number) => ipcRenderer.invoke('payments:listRemoved', clientId),
+    restore: (id: number) => ipcRenderer.invoke('payments:restore', id),
+    applyOldestFirst: (clientId: number) => ipcRenderer.invoke('payments:applyOldestFirst', clientId),
   },
 
   // CSV Payment Import

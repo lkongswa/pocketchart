@@ -71,6 +71,9 @@ export const MEASUREMENT_TYPE_LABELS: Record<MeasurementType, string> = {
   custom_text: 'Other / no specific measure',
 };
 
+/** How many colours location tags rotate through (main hands out slots, the calendar paints them). */
+export const LOCATION_TAG_COLOR_COUNT = 9;
+
 export const VISIT_TYPE_LABELS: Record<VisitType, string> = {
   T: 'Telehealth',
   H: 'Home Visit',
@@ -249,6 +252,9 @@ export interface CptLine {
   units: number;
 }
 
+/** Disposition of a prior goal on a re-eval / recert. */
+export type RecertGoalStatus = 'carryover' | 'met' | 'discontinued';
+
 export interface EvalGoalEntry {
   goal_text: string;
   goal_type: GoalType;
@@ -263,6 +269,10 @@ export interface EvalGoalEntry {
   pattern_id?: string;      // Which goal pattern was used
   components?: Record<string, any>;  // Component selections for pattern-based goals
   is_carried_over?: boolean;  // Carried from prior eval (reassessment/PR)
+  /** What this recert decides for a carried-over goal. Absent = carried over (still active). */
+  recert_status?: RecertGoalStatus;
+  /** Due date the goal had before this recert moved it (shown as "was ..."). */
+  prior_target_date?: string;
   goal_text_manual?: boolean; // User hand-edited goal_text — suppress pattern re-compose
 }
 
@@ -458,7 +468,7 @@ export interface Note {
 
 /**
  * A note enriched with the joined name of its subject + a source_type discriminator.
- * Returned by `notes:listAll`. Lets cross-cutting views (NotesOverviewPage, Dashboard
+ * Returned by `notes:listAll`. Lets cross-cutting views (DocumentationPage, Dashboard
  * stats) render BOTH client notes and contractor notes through a single shape without
  * doing per-row lookups for the patient/entity name.
  */
@@ -500,6 +510,8 @@ export interface Appointment {
   visit_type: VisitType;
   session_type: SessionType;
   service_modality: string;                  // e.g. "Speech/Language", "Swallow" — appears on contract invoices
+  location_note?: string;                    // Short "where" note (city and/or zip) shown on the calendar
+  location_color?: number | null;            // Joined from location_tags: this place's colour slot on the calendar
   evaluation_id: number | null;
   contract_invoice_id: number | null;
   created_at: string;
@@ -733,6 +745,8 @@ export interface ContractedEntity {
   default_note_type: 'soap' | 'evaluation' | 'progress_report';
   notes: string;
   requires_notes: number;   // 1 = therapists document in PocketChart; 0 = external
+  goals_on_every_note?: number; // 1 = every eval goal prints on every session note, addressed or not
+  default_cpt_code?: string;    // contract-required CPT; auto-fills contract notes + invoice lines
   billing_cycle: BillingCycle;
   billing_day: number;      // day-of-month (1–28) for monthly; day-of-week (0–6) for weekly
   invoice_columns: string | null;  // JSON array of InvoiceColumnKey; null = use defaults
@@ -815,6 +829,21 @@ export function parseInvoiceColumns(
   } catch {
     return fallback;
   }
+}
+
+/** Columns for an agency invoice. If the agency has a required CPT and its column template was
+ *  never customized, add a CPT column (after Date) so the code actually shows on the invoice. */
+export function entityInvoiceColumns(
+  entity?: { invoice_columns?: string | null; default_cpt_code?: string | null } | null,
+): InvoiceColumnKey[] {
+  const cols = parseInvoiceColumns(entity?.invoice_columns ?? null, ENTITY_INVOICE_DEFAULT_COLUMNS);
+  if (!entity?.invoice_columns && (entity?.default_cpt_code || '').trim() && !cols.includes('cpt_code')) {
+    const out = [...cols];
+    const at = out.indexOf('service_date');
+    out.splice(at >= 0 ? at + 1 : out.length, 0, 'cpt_code');
+    return out;
+  }
+  return cols;
 }
 
 export type EntityFeeUnit = 'per_visit' | 'per_hour' | 'per_unit';
@@ -939,6 +968,9 @@ export interface RecertDueRow {
   last_name: string;
   next_recert_due: string;
   last_recert_date: string | null;
+  /** Where the current cert period stands with the physician (not_sent | sent | received). */
+  recert_md_signature_status?: RecertSignatureStatus | null;
+  recert_md_signature_sent_at?: string | null;
 }
 
 // ── Staged Goals & Progress Report Types ──
@@ -1469,13 +1501,18 @@ export interface YearEndSummary {
 
 // V2 Billing Interfaces
 
-/** A past visit with no note and no live invoice — billable straight from the appointment. */
-export interface UnbilledAppointment {
-  id: number;
-  scheduled_date: string;
-  scheduled_time: string | null;
-  duration_minutes: number | null;
-  status: 'completed' | 'scheduled';
+/** A past private-pay session not on a live invoice (billing:unbilledSessions). Mirrors main/unbilledSessions.ts.
+ *  source: 'signed' note, 'draft' (unsigned) note, or 'calendar' (appointment, no note). */
+export interface UnbilledSession {
+  key: string;
+  date: string;
+  time: string | null;
+  source: 'signed' | 'draft' | 'calendar';
+  note_id: number | null;
+  appointment_id: number | null;
+  appt_status: string | null;
+  note_type: string | null;
+  cpt_lines: Array<{ code: string; units: number }>;
 }
 
 export interface FeeScheduleEntry {
@@ -1548,6 +1585,51 @@ export interface Payment {
   notes: string;
   created_at: string;
   deleted_at: string | null;
+}
+
+// Payment ↔ invoice matching (payments:suggestMatches). Mirrors src/main/paymentMatching.ts.
+export interface PaymentMatchPayment {
+  id: number;
+  payment_date: string;
+  amount: number;
+  payment_method: string;
+  reference_number: string;
+  notes: string;
+  invoice_id: number | null;
+  is_csv: boolean;
+}
+export interface PaymentMatchInvoice {
+  id: number;
+  invoice_number: string;
+  invoice_date: string;
+  total_amount: number;
+  status: string;
+  first_service_date: string | null;
+  last_service_date: string | null;
+  session_count: number;
+  applied: PaymentMatchPayment[];
+  suggested_removals: number[];
+}
+export interface PaymentMatchSuggestions {
+  unapplied: Array<PaymentMatchPayment & { suggested_invoice_id: number | null; match_reason: string }>;
+  invoices: PaymentMatchInvoice[];
+}
+
+/** payments:planOldestFirst — preview of pouring payments into sessions oldest-first. Mirrors paymentMatching.ts. */
+export interface OldestFirstPreview {
+  billed: number;
+  collected: number;
+  owed: number;
+  credit: number;
+  sessions: Array<{ item_id: number; invoice_id: number; service_date: string; cpt_code: string; amount: number; paid: number; state: 'paid' | 'partial' | 'unpaid' }>;
+  invoices: Array<{
+    id: number; invoice_date: string; total_amount: number;
+    first_service_date: string | null; last_service_date: string | null; session_count: number;
+    paid_before: number; paid_after: number; status_before: string; status_after: 'paid' | 'partial' | 'unpaid';
+  }>;
+  duplicate_dates: Array<{ date: string; invoice_ids: number[] }>;
+  splits: number;
+  changes: number;
 }
 
 // Revenue Pipeline Types
@@ -2039,6 +2121,7 @@ export interface PocketChartAPI {
     delete: (id: number) => Promise<boolean>;
     linkEval: (appointmentId: number, evaluationId: number) => Promise<boolean>;
     linkNote: (appointmentId: number, noteId: number) => Promise<boolean>;
+    locationHints: (who?: { clientId?: number | null; contractorPatientId?: number | null }) => Promise<{ last: string; all: string[] }>;
   };
   customPatterns: {
     list: () => Promise<CustomPattern[]>;
@@ -2182,6 +2265,8 @@ export interface PocketChartAPI {
     update: (id: number, data: Partial<Invoice>) => Promise<Invoice>;
     replaceItems: (invoiceId: number, items: Partial<InvoiceItem>[]) => Promise<Invoice>;
     delete: (id: number) => Promise<boolean>;
+    /** Void the invoice, free its sessions for re-billing, release its payments as account credit. */
+    uninvoice: (id: number) => Promise<{ sessions: number; paymentsReleased: number; amountReleased: number }>;
     generateFromNotes: (clientId: number, noteIds: number[], entityId?: number) => Promise<Invoice>;
     generatePdf: (invoiceId: number) => Promise<{ base64Pdf: string; filename: string }>;
     savePdf: (data: { base64Pdf: string; filename: string }) => Promise<string | null>;
@@ -2218,7 +2303,7 @@ export interface PocketChartAPI {
     getPipelineData: (options?: { paidDays?: number }) => Promise<PipelineData>;
     quickInvoice: (data: { clientId: number; noteIds: number[]; entityId?: number }) => Promise<Invoice>;
     quickInvoiceFromAppointment: (data: { appointmentId: number; clientId: number; entityId?: number; cptCode?: string }) => Promise<Invoice>;
-    unbilledAppointments: (clientId: number) => Promise<{ appointments: UnbilledAppointment[]; suggestedCpt: string }>;
+    unbilledSessions: (clientId: number) => Promise<{ sessions: UnbilledSession[]; suggestedCpt: string }>;
   };
   payments: {
     list: (filters?: { clientId?: number; startDate?: string; endDate?: string }) => Promise<Payment[]>;
@@ -2226,6 +2311,12 @@ export interface PocketChartAPI {
     update: (id: number, data: Partial<Payment>) => Promise<Payment>;
     refund: (id: number) => Promise<Payment>;
     delete: (id: number) => Promise<boolean>;
+    suggestMatches: (clientId: number) => Promise<PaymentMatchSuggestions>;
+    applyMatches: (clientId: number, data: { assignments: Array<{ paymentId: number; invoiceId: number | null }>; removePaymentIds: number[] }) => Promise<{ matched: number; removed: number }>;
+    planOldestFirst: (clientId: number) => Promise<OldestFirstPreview>;
+    listRemoved: (clientId: number) => Promise<Array<{ id: number; payment_date: string; amount: number; payment_method: string; reference_number: string; notes: string; deleted_at: string }>>;
+    restore: (id: number) => Promise<boolean>;
+    applyOldestFirst: (clientId: number) => Promise<{ moved: number; split: number }>;
   };
   // CSV Payment Import
   csvImport: {

@@ -11,6 +11,7 @@ import {
 } from 'date-fns';
 import type { Appointment, AppointmentStatus, CalendarBlock } from '../../../shared/types';
 import type { PaymentIndicator } from './AppointmentBlock';
+import LocationTag from './LocationTag';
 
 interface MonthViewProps {
   currentDate: Date;
@@ -243,12 +244,15 @@ export default function MonthView({
                         e.stopPropagation();
                         onAppointmentClick(appt);
                       }}
-                      title={`${formatTime12Long(appt.scheduled_time)} - ${clientName}`}
+                      title={`${formatTime12Long(appt.scheduled_time)} - ${clientName}${(appt.location_note || '').trim() ? ` - ${(appt.location_note || '').trim()}` : ''}`}
                     >
                       <span className="font-medium whitespace-nowrap">
                         {formatTime12(appt.scheduled_time)}
                       </span>
                       <span className="truncate">{clientName}</span>
+                      {(appt.location_note || '').trim() && (
+                        <span className="min-w-0 flex flex-shrink-[2]"><LocationTag appointment={appt} /></span>
+                      )}
                       {paymentStatusMap[appt.id] === 'paid' && (
                         <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-emerald-500 text-white text-[8px] font-bold flex-shrink-0" title="Paid">$</span>
                       )}

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { X, Calendar, Clock, User, Building2, Repeat, UserPlus } from 'lucide-react';
+import { X, Calendar, Clock, User, Building2, Repeat, UserPlus, MapPin } from 'lucide-react';
 import { addDays, addWeeks, addMonths, format } from 'date-fns';
 import type { Appointment, AppointmentStatus, Client, ContractedEntity, ContractorPatient, EntityFeeSchedule, VisitType, SessionType } from '../../shared/types';
 import { VISIT_TYPE_LABELS, SESSION_TYPE_LABELS, APPOINTMENT_SERVICE_MODALITIES } from '../../shared/types';
@@ -102,6 +102,12 @@ export default function AppointmentModal({
     session_type: 'visit' as SessionType,
   });
 
+  // Location note (city and/or zip) — shown on the calendar so same-area visits group at a glance.
+  // A new visit starts from wherever this person was last seen, until the field is typed in.
+  const [locationNote, setLocationNote] = useState('');
+  const [locationOptions, setLocationOptions] = useState<string[]>([]);
+  const locationTouched = useRef(false);
+
   // Contractor patient combobox
   const [contractorPatients, setContractorPatients] = useState<ContractorPatient[]>([]);
   const [selectedPatient, setSelectedPatient] = useState<ContractorPatient | null>(null);
@@ -117,6 +123,8 @@ export default function AppointmentModal({
     if (!isOpen) return;
 
     async function initModal() {
+      locationTouched.current = false;
+      setLocationNote(appointment ? ((appointment as any).location_note || '') : '');
       setLoading(true);
       try {
         const [clientsData, entitiesData] = await Promise.all([
@@ -220,6 +228,23 @@ export default function AppointmentModal({
 
     initModal();
   }, [isOpen, appointment, defaultDate, defaultTime]);
+
+  // Location suggestions follow whoever the visit is for: every place already in use (so the
+  // same place is always spelled the same) and, for a new visit, this person's last location.
+  const locClientId = selectedItem?.type === 'client' ? selectedItem.id : null;
+  const locPatientId = selectedItem?.type === 'contract' ? (selectedPatient?.id ?? null) : null;
+  useEffect(() => {
+    if (!isOpen) return;
+    let stale = false;
+    window.api.appointments.locationHints({ clientId: locClientId, contractorPatientId: locPatientId })
+      .then((hints) => {
+        if (stale) return;
+        setLocationOptions(hints?.all || []);
+        if (!appointment?.id && !locationTouched.current) setLocationNote(hints?.last || '');
+      })
+      .catch(() => { /* suggestions are a nicety */ });
+    return () => { stale = true; };
+  }, [isOpen, appointment?.id, locClientId, locPatientId]);
 
   // Seed entity + contractor patient selection when navigated here with a prefill
   // payload (from EntityDetailPage's "Schedule" button). Only fires for new
@@ -462,6 +487,11 @@ export default function AppointmentModal({
   const followUpType = (st?: SessionType): SessionType | undefined =>
     st === 'eval' || st === 'recert' ? 'visit' : st;
 
+  // City (or zip) from the client's chart — offered as a one-click fill when Location is empty.
+  const chartPlace = selectedItem?.type === 'client'
+    ? ((selectedItem.data.city || '').trim() || (selectedItem.data.zip || '').trim()).slice(0, 40)
+    : '';
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedItem && !isChartlessAppt && !willCreateClient) return;
@@ -529,6 +559,7 @@ export default function AppointmentModal({
           : (!item && isChartlessAppt ? (appointment!.patient_name || '') : ''),
         contractor_patient_id: item?.type === 'contract' ? (resolvedPatient?.id ?? null) : null,
         service_modality: resolvedModality,
+        location_note: locationNote.trim(),
       };
 
       const wantsRecurring = repeatFrequency !== 'none' && !!effectiveEndDate && !!onSaveBatch;
@@ -964,6 +995,39 @@ export default function AppointmentModal({
                 </button>
               ))}
             </div>
+          </div>
+
+          {/* Location note — shows on the calendar */}
+          <div>
+            <label className="label" htmlFor="appt-location-note">
+              <MapPin className="w-3.5 h-3.5 inline mr-1" />
+              Location <span className="font-normal text-[var(--color-text-secondary)]">(optional)</span>
+            </label>
+            <input
+              id="appt-location-note"
+              type="text"
+              className="input"
+              list="appt-location-options"
+              maxLength={40}
+              autoComplete="off"
+              placeholder="City or zip, e.g. Tigard or 97223"
+              value={locationNote}
+              onChange={(e) => { locationTouched.current = true; setLocationNote(e.target.value); }}
+            />
+            <datalist id="appt-location-options">
+              {locationOptions.map((opt) => <option key={opt} value={opt} />)}
+            </datalist>
+            {chartPlace && !locationNote.trim() ? (
+              <button
+                type="button"
+                className="mt-1 text-xs text-[var(--color-primary)] hover:underline"
+                onClick={() => { locationTouched.current = true; setLocationNote(chartPlace); }}
+              >
+                Use {chartPlace} from the chart
+              </button>
+            ) : (
+              <p className="mt-1 text-xs text-[var(--color-text-secondary)]">Shows on the calendar so nearby visits are easy to group.</p>
+            )}
           </div>
 
           {/* Session Type (client appointments + chartless consults) */}

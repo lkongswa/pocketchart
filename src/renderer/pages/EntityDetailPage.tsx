@@ -129,6 +129,7 @@ const EntityDetailPage: React.FC = () => {
   const [overviewMonth, setOverviewMonth] = useState<string>(() => new Date().toISOString().slice(0, 7)); // 'YYYY-MM'
   const [showScheduledList, setShowScheduledList] = useState(true);
   const [showCompletedList, setShowCompletedList] = useState(true);
+  const [showUnscheduled, setShowUnscheduled] = useState(false);
 
   // Modal state
   const [showFeeModal, setShowFeeModal] = useState(false);
@@ -1142,61 +1143,6 @@ const EntityDetailPage: React.FC = () => {
 
         return (
         <div>
-          {/* Unscheduled patients */}
-          {unscheduledPatients.length > 0 && (
-            <div className="card mb-4 p-4">
-              <div className="flex items-center justify-between mb-1">
-                <h3 className="text-sm font-medium flex items-center gap-2">
-                  <UserPlus size={14} className="text-purple-500" />
-                  Unscheduled Patients
-                  <span className="text-xs font-normal text-[var(--color-text-secondary)]">({unscheduledPatients.length})</span>
-                </h3>
-              </div>
-              <p className="text-xs text-[var(--color-text-secondary)] mb-2">
-                Added (e.g., from waitlist) but not yet on the calendar.
-              </p>
-              <div className="space-y-0.5">
-                {unscheduledPatients.map((p) => (
-                  <div key={p.id} className="flex items-center justify-between px-2 py-1.5 rounded hover:bg-[var(--color-bg)] transition-colors">
-                    <div className="min-w-0">
-                      <div className="text-sm font-medium truncate flex items-center gap-2">
-                        {p.name}
-                        {!p.dob && (
-                          <span className="text-[10px] uppercase tracking-wide text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded" title="No DOB on file — click the pencil to add one (shows on PDF notes)">
-                            No DOB
-                          </span>
-                        )}
-                      </div>
-                      {(p.phone || p.notes) && (
-                        <div className="text-xs text-[var(--color-text-secondary)] truncate">
-                          {p.phone ? p.phone : ''}
-                          {p.phone && p.notes ? ' · ' : ''}
-                          {p.notes}
-                        </div>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1 flex-shrink-0">
-                      <button
-                        className="btn-ghost btn-sm p-1.5 text-[var(--color-text-secondary)] hover:text-[var(--color-primary)]"
-                        onClick={() => setEditingPatient(p)}
-                        title={`Edit ${p.name} (DOB, MRN, phone, notes)`}
-                      >
-                        <Pencil size={13} />
-                      </button>
-                      <button
-                        className="btn-ghost btn-sm gap-1.5 text-purple-700 hover:bg-purple-50"
-                        onClick={() => handleSchedulePatient(p)}
-                        title={`Schedule appointment for ${p.name}`}
-                      >
-                        <Calendar size={13} /> Schedule
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
           {/* Header + controls */}
           <div className="flex items-center justify-between mb-4 gap-3 flex-wrap">
             <div className="flex items-center gap-3">
@@ -1478,6 +1424,70 @@ const EntityDetailPage: React.FC = () => {
                   </tfoot>
                 )}
               </table>
+            </div>
+          )}
+
+          {/* Unscheduled patients — below the visits, folded shut until asked for */}
+          {unscheduledPatients.length > 0 && (
+            <div className="card mt-4 p-4" data-entity="unscheduled">
+              <button
+                type="button"
+                className="w-full flex items-center gap-2 text-left"
+                onClick={() => setShowUnscheduled((v) => !v)}
+                aria-expanded={showUnscheduled}
+              >
+                {showUnscheduled ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                <UserPlus size={14} className="text-purple-500" />
+                <span className="text-sm font-medium">Unscheduled Patients</span>
+                <span className="text-xs text-[var(--color-text-secondary)]">({unscheduledPatients.length})</span>
+                <span className="ml-auto text-xs text-[var(--color-text-secondary)]">{showUnscheduled ? 'Hide' : 'Show'}</span>
+              </button>
+              {showUnscheduled && (
+              <>
+              <p className="text-xs text-[var(--color-text-secondary)] mt-2 mb-2">
+                Added (e.g., from waitlist) but not yet on the calendar.
+              </p>
+              <div className="space-y-0.5">
+                {unscheduledPatients.map((p) => (
+                  <div key={p.id} className="flex items-center justify-between px-2 py-1.5 rounded hover:bg-[var(--color-bg)] transition-colors">
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium truncate flex items-center gap-2">
+                        {p.name}
+                        {!p.dob && (
+                          <span className="text-[10px] uppercase tracking-wide text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded" title="No DOB on file — click the pencil to add one (shows on PDF notes)">
+                            No DOB
+                          </span>
+                        )}
+                      </div>
+                      {(p.phone || p.notes) && (
+                        <div className="text-xs text-[var(--color-text-secondary)] truncate">
+                          {p.phone ? p.phone : ''}
+                          {p.phone && p.notes ? ' · ' : ''}
+                          {p.notes}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 flex-shrink-0">
+                      <button
+                        className="btn-ghost btn-sm p-1.5 text-[var(--color-text-secondary)] hover:text-[var(--color-primary)]"
+                        onClick={() => setEditingPatient(p)}
+                        title={`Edit ${p.name} (DOB, MRN, phone, notes)`}
+                      >
+                        <Pencil size={13} />
+                      </button>
+                      <button
+                        className="btn-ghost btn-sm gap-1.5 text-purple-700 hover:bg-purple-50"
+                        onClick={() => handleSchedulePatient(p)}
+                        title={`Schedule appointment for ${p.name}`}
+                      >
+                        <Calendar size={13} /> Schedule
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              </>
+              )}
             </div>
           )}
         </div>

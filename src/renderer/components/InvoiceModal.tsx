@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { X, Plus, Trash2, Calculator, Building2, User, CheckSquare, Square, CalendarCheck } from 'lucide-react';
-import type { Client, ClientDiscount, ContractedEntity, Invoice, InvoiceItem, FeeScheduleEntry, Note, InvoiceColumnKey, UnbilledAppointment } from '../../shared/types';
+import type { Client, ClientDiscount, ContractedEntity, Invoice, InvoiceItem, FeeScheduleEntry, Note, InvoiceColumnKey, UnbilledSession } from '../../shared/types';
 import {
   INVOICE_COLUMNS,
   ENTITY_INVOICE_DEFAULT_COLUMNS,
   CLIENT_INVOICE_DEFAULT_COLUMNS,
   parseInvoiceColumns,
+  entityInvoiceColumns,
 } from '../../shared/types';
 import ClientDiscountBadge from './ClientDiscountBadge';
 
@@ -22,8 +23,14 @@ interface InvoiceModalProps {
 
 type BillToType = 'client' | 'entity';
 
-/** Per-visit choices in the "Bill from Appointments" panel. */
-interface ApptLine { selected: boolean; cpt: string; units: number }
+/** Per-session choices in the "Sessions to bill" panel. `extra` = additional CPTs from the note. */
+interface ApptLine { selected: boolean; cpt: string; units: number; extra?: Array<{ code: string; units: number }> }
+
+const SOURCE_TAG: Record<UnbilledSession['source'], { label: string; cls: string; title: string }> = {
+  signed:   { label: 'Note',          cls: 'bg-emerald-100 text-emerald-700', title: 'Signed note' },
+  draft:    { label: 'Draft note',    cls: 'bg-amber-100 text-amber-700',     title: 'Note not signed yet' },
+  calendar: { label: 'Calendar only', cls: 'bg-gray-100 text-gray-600',       title: 'Appointment with no note' },
+};
 
 const formatApptDate = (d: string) => {
   const dt = new Date(d + 'T12:00:00');
@@ -64,9 +71,9 @@ export default function InvoiceModal({
   const [loadingNotes, setLoadingNotes] = useState(false);
   const [saving, setSaving] = useState(false);
   const [activeDiscounts, setActiveDiscounts] = useState<ClientDiscount[]>([]);
-  // Visits without a note — bill them in bulk with a CPT per visit.
-  const [unbilledAppts, setUnbilledAppts] = useState<UnbilledAppointment[]>([]);
-  const [apptLines, setApptLines] = useState<Record<number, ApptLine>>({});
+  // Every unbilled session (signed note / draft note / calendar-only) — bill in bulk, CPT per session.
+  const [sessions, setSessions] = useState<UnbilledSession[]>([]);
+  const [sessLines, setSessLines] = useState<Record<string, ApptLine>>({});
   const [bulkCpt, setBulkCpt] = useState('');
 
   // Load default discount from settings + active client discount
@@ -176,72 +183,87 @@ export default function InvoiceModal({
     [feeSchedule]
   );
 
-  // Load past visits without a note (private-pay clients only; new invoices only)
+  // Load every unbilled past session — signed notes, draft notes, calendar-only visits — as one
+  // list (private-pay clients only; new invoices only). Note CPTs pre-fill; calendar visits get
+  // the client's default / last-billed CPT.
   useEffect(() => {
     if (!isOpen || invoice || billToType !== 'client' || !clientId) {
-      setUnbilledAppts([]);
-      setApptLines({});
+      setSessions([]);
+      setSessLines({});
       return;
     }
-    window.api.billing.unbilledAppointments(clientId as number).then(({ appointments, suggestedCpt }) => {
-      setUnbilledAppts(appointments || []);
+    window.api.billing.unbilledSessions(clientId as number).then(({ sessions: list, suggestedCpt }) => {
+      setSessions(list || []);
       setBulkCpt(suggestedCpt || '');
-      const lines: Record<number, ApptLine> = {};
-      for (const a of appointments || []) {
-        lines[a.id] = { selected: true, cpt: suggestedCpt || '', units: feeFor(suggestedCpt)?.default_units || 1 };
+      const lines: Record<string, ApptLine> = {};
+      for (const s of list || []) {
+        const first = s.cpt_lines[0];
+        const cpt = first?.code || suggestedCpt || '';
+        lines[s.key] = {
+          selected: true,
+          cpt,
+          units: first?.units || feeFor(cpt)?.default_units || 1,
+          extra: s.cpt_lines.slice(1),
+        };
       }
-      setApptLines(lines);
-    }).catch(() => { setUnbilledAppts([]); setApptLines({}); });
+      setSessLines(lines);
+    }).catch(() => { setSessions([]); setSessLines({}); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, invoice, billToType, clientId]);
 
-  // Visits already pulled into the line items drop out of the panel (and come back if removed).
+  // Sessions already pulled into the line items drop out of the panel (and come back if removed).
+  const noteIdsOnInvoice = new Set(items.map((it) => it.note_id).filter((x): x is number => typeof x === 'number'));
   const apptIdsOnInvoice = new Set(items.map((it) => it.appointment_id).filter((x): x is number => typeof x === 'number'));
-  const visibleAppts = unbilledAppts.filter((a) => !apptIdsOnInvoice.has(a.id));
-  const selectedAppts = visibleAppts.filter((a) => apptLines[a.id]?.selected);
-  const selectedMissingCpt = selectedAppts.some((a) => !apptLines[a.id]?.cpt);
+  const visibleSessions = sessions.filter((s) =>
+    !(s.note_id && noteIdsOnInvoice.has(s.note_id)) && !(s.appointment_id && apptIdsOnInvoice.has(s.appointment_id))
+  );
+  const selectedSessions = visibleSessions.filter((s) => sessLines[s.key]?.selected);
+  const selectedMissingCpt = selectedSessions.some((s) => !sessLines[s.key]?.cpt);
 
-  const updateApptLine = (id: number, patch: Partial<ApptLine>) => {
-    setApptLines((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
+  const updateSessLine = (key: string, patch: Partial<ApptLine>) => {
+    setSessLines((prev) => ({ ...prev, [key]: { ...prev[key], ...patch } }));
   };
-  const setApptCpt = (id: number, cpt: string) => {
-    updateApptLine(id, { cpt, units: feeFor(cpt)?.default_units || 1 });
+  const setSessCpt = (key: string, cpt: string) => {
+    updateSessLine(key, { cpt, units: feeFor(cpt)?.default_units || 1 });
   };
   const applyBulkCpt = (cpt: string) => {
     setBulkCpt(cpt);
-    setApptLines((prev) => {
+    setSessLines((prev) => {
       const next = { ...prev };
-      for (const a of selectedAppts) next[a.id] = { ...next[a.id], cpt, units: feeFor(cpt)?.default_units || 1 };
+      for (const s of selectedSessions) next[s.key] = { ...next[s.key], cpt, units: feeFor(cpt)?.default_units || 1 };
       return next;
     });
   };
-  const toggleAllAppts = () => {
-    const allOn = selectedAppts.length === visibleAppts.length;
-    setApptLines((prev) => {
+  const toggleAllSessions = () => {
+    const allOn = selectedSessions.length === visibleSessions.length;
+    setSessLines((prev) => {
       const next = { ...prev };
-      for (const a of visibleAppts) next[a.id] = { ...next[a.id], selected: !allOn };
+      for (const s of visibleSessions) next[s.key] = { ...next[s.key], selected: !allOn };
       return next;
     });
   };
 
-  const handleAddAppointments = () => {
-    const newItems: Partial<InvoiceItem>[] = selectedAppts.map((a) => {
-      const line = apptLines[a.id];
-      const fee = feeFor(line.cpt);
-      const unitPrice = fee?.amount || 0;
-      const units = line.units || 1;
-      return {
-        appointment_id: a.id,
-        note_id: null,
-        cpt_code: line.cpt,
-        description: fee?.description || 'Therapy session',
-        service_date: a.scheduled_date,
-        units,
-        unit_price: unitPrice,
-        amount: Math.round(unitPrice * units * 100) / 100,
-      };
-    });
-    // Drop the untouched blank starter row so the invoice is just the visits.
+  const handleAddSessions = () => {
+    const newItems: Partial<InvoiceItem>[] = [];
+    for (const s of selectedSessions) {
+      const line = sessLines[s.key];
+      // Main CPT (editable) + any extra CPTs the note carries (e.g. 92507 + 92526).
+      for (const c of [{ code: line.cpt, units: line.units || 1 }, ...(line.extra || [])]) {
+        const fee = feeFor(c.code);
+        const unitPrice = fee?.amount || 0;
+        newItems.push({
+          appointment_id: s.appointment_id,
+          note_id: s.note_id,
+          cpt_code: c.code,
+          description: fee?.description || 'Therapy session',
+          service_date: s.date,
+          units: c.units,
+          unit_price: unitPrice,
+          amount: Math.round(unitPrice * c.units * 100) / 100,
+        });
+      }
+    }
+    // Drop the untouched blank starter row so the invoice is just the sessions.
     const kept = items.filter((it) => it.appointment_id || it.note_id || it.description || it.cpt_code || (it.amount || 0) > 0);
     setItems([...kept, ...newItems].sort((x, y) => (x.service_date || '').localeCompare(y.service_date || '')));
   };
@@ -257,7 +279,7 @@ export default function InvoiceModal({
 
   const activeColumns: InvoiceColumnKey[] = useMemo(() => {
     if (billToType === 'entity') {
-      return parseInvoiceColumns(activeEntity?.invoice_columns ?? null, ENTITY_INVOICE_DEFAULT_COLUMNS);
+      return entityInvoiceColumns(activeEntity);
     }
     return CLIENT_INVOICE_DEFAULT_COLUMNS;
   }, [billToType, activeEntity]);
@@ -309,8 +331,8 @@ export default function InvoiceModal({
   const removeItem = (index: number) => {
     if (items.length > 1) {
       setItems(items.filter((_, i) => i !== index));
-    } else if (items[0]?.appointment_id) {
-      // Last row was a visit — swap it for a blank row so the visit goes back to the panel.
+    } else if (items[0]?.appointment_id || items[0]?.note_id) {
+      // Last row was a session — swap it for a blank row so the session goes back to the panel.
       setItems([{ description: '', cpt_code: '', units: 1, unit_price: 0, amount: 0 }]);
     }
   };
@@ -528,7 +550,9 @@ export default function InvoiceModal({
           )}
 
           {/* Quick Generate from Notes */}
-          {!invoice && selectedBillToId && unbilledNotes.length > 0 && (
+          {/* Generate from Notes — kept for agency invoices and for package / flat-rate deals,
+              whose discount only applies through this path. Private-pay sessions use the panel above. */}
+          {!invoice && selectedBillToId && unbilledNotes.length > 0 && (billToType === 'entity' || activeDiscounts.some((d) => d.discount_type === 'package' || d.discount_type === 'flat_rate')) && (
             <div className="p-4 bg-blue-50 rounded-lg">
               <div className="flex items-center justify-between mb-3">
                 <div>
@@ -582,30 +606,36 @@ export default function InvoiceModal({
             </div>
           )}
 
-          {/* Bill from Appointments — visits with no note, CPT chosen per visit */}
-          {!invoice && billToType === 'client' && !!clientId && visibleAppts.length > 0 && (
+          {/* Sessions to bill — signed notes, draft notes and calendar-only visits in one list */}
+          {!invoice && billToType === 'client' && !!clientId && visibleSessions.length > 0 && (
             <div className="p-4 bg-teal-50 rounded-lg">
               <div className="flex items-start justify-between gap-3 mb-3">
                 <div>
                   <p className="font-medium text-teal-800 flex items-center gap-1.5">
-                    <CalendarCheck className="w-4 h-4" /> Bill from Appointments
+                    <CalendarCheck className="w-4 h-4" /> Sessions to bill
                   </p>
                   <p className="text-sm text-teal-700">
-                    {visibleAppts.length} past visit{visibleAppts.length !== 1 ? 's' : ''} with no note, not yet invoiced
+                    {visibleSessions.length} past session{visibleSessions.length !== 1 ? 's' : ''} not yet invoiced
+                    {(() => {
+                      const n = { signed: 0, draft: 0, calendar: 0 } as Record<string, number>;
+                      for (const s of visibleSessions) n[s.source]++;
+                      const parts = [n.signed && `${n.signed} with notes`, n.draft && `${n.draft} draft`, n.calendar && `${n.calendar} calendar only`].filter(Boolean);
+                      return parts.length ? ` (${parts.join(', ')})` : '';
+                    })()}
                   </p>
                 </div>
                 <div className="flex items-center gap-2 flex-shrink-0">
-                  <button onClick={toggleAllAppts} className="text-xs text-teal-700 hover:underline">
-                    {selectedAppts.length === visibleAppts.length ? 'Deselect All' : 'Select All'}
+                  <button onClick={toggleAllSessions} className="text-xs text-teal-700 hover:underline">
+                    {selectedSessions.length === visibleSessions.length ? 'Deselect All' : 'Select All'}
                   </button>
                   <button
-                    onClick={handleAddAppointments}
-                    disabled={selectedAppts.length === 0 || selectedMissingCpt}
+                    onClick={handleAddSessions}
+                    disabled={selectedSessions.length === 0 || selectedMissingCpt}
                     className="btn-primary gap-2 text-sm"
-                    title={selectedMissingCpt ? 'Pick a CPT code for every checked visit' : 'Add the checked visits as line items below'}
+                    title={selectedMissingCpt ? 'Pick a CPT code for every checked session' : 'Add the checked sessions as line items below'}
                   >
                     <Plus className="w-4 h-4" />
-                    Add to invoice ({selectedAppts.length})
+                    Add to invoice ({selectedSessions.length})
                   </button>
                 </div>
               </div>
@@ -620,55 +650,64 @@ export default function InvoiceModal({
                   <option value="">—</option>
                   {cptOptions.map((code) => <option key={code} value={code}>{code}</option>)}
                 </select>
-                <span className="text-teal-600">then change any single visit below</span>
+                <span className="text-teal-600">then change any single session below</span>
               </div>
 
-              <div className="max-h-56 overflow-y-auto space-y-1">
-                {visibleAppts.map((a) => {
-                  const line = apptLines[a.id] || { selected: false, cpt: '', units: 1 };
+              <div className="max-h-64 overflow-y-auto space-y-1">
+                {visibleSessions.map((s) => {
+                  const line = sessLines[s.key] || { selected: false, cpt: '', units: 1 };
                   const fee = feeFor(line.cpt);
-                  const amount = (fee?.amount || 0) * (line.units || 1);
+                  const extraAmt = (line.extra || []).reduce((sum, c) => sum + (feeFor(c.code)?.amount || 0) * c.units, 0);
+                  const amount = (fee?.amount || 0) * (line.units || 1) + extraAmt;
+                  const tag = SOURCE_TAG[s.source];
                   return (
                     <div
-                      key={a.id}
+                      key={s.key}
                       className={`px-3 py-1.5 rounded flex items-center gap-2 text-sm ${
                         line.selected ? 'bg-teal-100 text-teal-900' : 'bg-white text-gray-500'
                       }`}
                     >
                       <button
                         type="button"
-                        onClick={() => updateApptLine(a.id, { selected: !line.selected })}
+                        onClick={() => updateSessLine(s.key, { selected: !line.selected })}
                         className="flex-1 flex items-center gap-2 text-left min-w-0"
                       >
                         {line.selected
                           ? <CheckSquare className="w-4 h-4 flex-shrink-0 text-teal-600" />
                           : <Square className="w-4 h-4 flex-shrink-0 text-gray-400" />}
-                        <span className="font-medium truncate">{formatApptDate(a.scheduled_date)}</span>
-                        {a.scheduled_time && <span className="text-xs opacity-75">{formatApptTime(a.scheduled_time)}</span>}
-                        {a.status === 'scheduled' && (
+                        <span className="font-medium truncate">{formatApptDate(s.date)}</span>
+                        {s.time && <span className="text-xs opacity-75">{formatApptTime(s.time)}</span>}
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded whitespace-nowrap ${tag.cls}`} title={tag.title}>{tag.label}</span>
+                        {s.appt_status === 'scheduled' && (
                           <span
-                            className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 whitespace-nowrap"
-                            title="Still marked Scheduled. It will be marked Completed when you create the invoice."
+                            className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 whitespace-nowrap"
+                            title="Appointment still marked Scheduled. It will be marked Completed when you create the invoice."
                           >
                             not marked done
                           </span>
                         )}
                       </button>
+                      {(line.extra || []).length > 0 && (
+                        <span className="text-[10px] text-[var(--color-text-secondary)] whitespace-nowrap" title="Also billed from this note">
+                          + {(line.extra || []).map((c) => c.code).join(', ')}
+                        </span>
+                      )}
                       <select
                         className="select text-xs py-1 w-24"
                         value={line.cpt}
-                        onChange={(e) => setApptCpt(a.id, e.target.value)}
-                        title="CPT code for this visit"
+                        onChange={(e) => setSessCpt(s.key, e.target.value)}
+                        title="CPT code for this session"
                       >
                         <option value="">CPT…</option>
                         {cptOptions.map((code) => <option key={code} value={code}>{code}</option>)}
+                        {line.cpt && !cptOptions.includes(line.cpt) && <option value={line.cpt}>{line.cpt}</option>}
                       </select>
                       <input
                         type="number"
                         min="1"
                         className="input text-xs py-1 w-14 text-center"
                         value={line.units || 1}
-                        onChange={(e) => updateApptLine(a.id, { units: Math.max(1, Number(e.target.value) || 1) })}
+                        onChange={(e) => updateSessLine(s.key, { units: Math.max(1, Number(e.target.value) || 1) })}
                         title="Units"
                       />
                       <span className="w-20 text-right text-xs tabular-nums">
@@ -725,6 +764,10 @@ export default function InvoiceModal({
                             {feeSchedule.map((fee) => (
                               <option key={fee.id} value={fee.cpt_code}>{fee.cpt_code}</option>
                             ))}
+                            {/* Contract-specific codes may not be in the fee schedule — still show them */}
+                            {item.cpt_code && !feeSchedule.some((f) => f.cpt_code === item.cpt_code) && (
+                              <option value={item.cpt_code}>{item.cpt_code}</option>
+                            )}
                           </select>
                         </div>
                       );

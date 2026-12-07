@@ -23,7 +23,7 @@ import {
   Sparkles,
   Download,
 } from 'lucide-react';
-import type { Client, Evaluation, Discipline, GoalType, EvalGoalEntry, CptLine, PlaceOfService, SOAPSection, MeasurementType, PatternOverride, Physician } from '../../shared/types';
+import type { Client, Evaluation, Discipline, GoalType, EvalGoalEntry, RecertGoalStatus, CptLine, PlaceOfService, SOAPSection, MeasurementType, PatternOverride, Physician } from '../../shared/types';
 import FaxPrompt from '../components/FaxPrompt';
 import { composeGoalText as sharedComposeGoalText, isAutoComposedGoalText, metricValueToNumeric } from '../../shared/compose-goal-text';
 import type { GoalPattern } from '../../shared/goal-patterns';
@@ -33,11 +33,15 @@ import type { GoalProgressEntry } from '../../shared/types';
 import { CATEGORY_DEFAULT_MEASUREMENT, DEFAULT_INSTRUMENTS } from '../../shared/goal-metrics';
 import { evalEntryToCardData, generateGoalFingerprint, groupGoalCards } from '../../shared/goal-card-data';
 import CollapsedGoalCard from '../components/CollapsedGoalCard';
+import RecertGoalQuickRow from '../components/RecertGoalQuickRow';
+import { addDays, DEFAULT_RECERT_DAYS } from '../../shared/recert';
 import ExpandedGoalCard from '../components/ExpandedGoalCard';
 import type { ValidationIssue, ValidationFixes } from '../../shared/types/validation';
 
 import SignConfirmDialog from '../components/SignConfirmDialog';
 import EvalSectionWrapper from '../components/EvalSectionWrapper';
+import LookBack from '../components/LookBack';
+import { NO_PRIOR_DOCS, addText as addPriorText, evalSources, loadPriorDocs, type EvalTextField, type PriorDocs } from '../utils/lookBack';
 import EvalOutlineNav from '../components/EvalOutlineNav';
 import CptCombobox from '../components/CptCombobox';
 import ModifierChips from '../components/ModifierChips';
@@ -268,6 +272,25 @@ function emptyObjectiveForDiscipline(discipline: Discipline): ObjectiveAssessmen
     case 'ST': return emptySTObjective();
     case 'MFT': return emptyMFTObjective();
   }
+}
+
+/** "Mar 4, 2027" from a YYYY-MM-DD date. */
+function longDate(iso: string): string {
+  const d = new Date(iso.slice(0, 10) + 'T00:00:00');
+  return isNaN(d.getTime()) ? iso : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+/** True when this recert closed the goal (Goal met or D/C) instead of carrying it over. */
+function isClosedOnRecert(entry: EvalGoalEntry | undefined): boolean {
+  return entry?.recert_status === 'met' || entry?.recert_status === 'discontinued';
+}
+
+/** What the client's goal record should say for an entry: a carried or new goal stays
+ *  active; one this recert marked met / D/C is closed (met on the document's date). */
+function goalRecordStatus(entry: EvalGoalEntry, evalDate: string): { status: 'active' | 'met' | 'discontinued'; met_date: string | undefined } {
+  if (entry.recert_status === 'met') return { status: 'met', met_date: evalDate || new Date().toISOString().slice(0, 10) };
+  if (entry.recert_status === 'discontinued') return { status: 'discontinued', met_date: undefined };
+  return { status: 'active', met_date: undefined };
 }
 
 function emptyContent(discipline: Discipline): EvalContent {
@@ -796,9 +819,23 @@ export default function EvalFormPage() {
   );
   const [priorFieldKeys, setPriorFieldKeys] = useState<Set<string>>(new Set());
 
+  // Look back: what this client's other evals / re-evals said in each section.
+  const [priorDocs, setPriorDocs] = useState<PriorDocs>(NO_PRIOR_DOCS);
+  useEffect(() => {
+    if (!clientId) return;
+    let cancelled = false;
+    loadPriorDocs(parseInt(clientId, 10), { evalId: evalId ? parseInt(evalId, 10) : null })
+      .then((docs) => { if (!cancelled) setPriorDocs(docs); })
+      .catch(() => { /* look-back is optional — the form works without it */ });
+    return () => { cancelled = true; };
+  }, [clientId, evalId]);
+
   // Appointment context (when opening eval from calendar)
-  const appointmentId = (location.state as any)?.appointmentId as number | undefined;
-  const appointmentDate = (location.state as any)?.appointmentDate as string | undefined;
+  // Router state when opened in this window; the query string when opened in a
+  // pop-out window from the dashboard (no router state there).
+  const appointmentId = ((location.state as any)?.appointmentId
+    ?? (searchParams.get('appointmentId') ? parseInt(searchParams.get('appointmentId')!, 10) : undefined)) as number | undefined;
+  const appointmentDate = ((location.state as any)?.appointmentDate ?? searchParams.get('date') ?? undefined) as string | undefined;
 
   const [client, setClient] = useState<Client | null>(null);
   const disciplineRef = useRef<Discipline>('PT');
@@ -812,6 +849,8 @@ export default function EvalFormPage() {
   const [signDialogIssues, setSignDialogIssues] = useState<ValidationIssue[]>([]);
 
   const [evalDate, setEvalDate] = useState(appointmentDate || todayISO());
+  // The client's longest recert period in days (90 unless changed on their chart).
+  const [recertDays, setRecertDays] = useState(DEFAULT_RECERT_DAYS);
   const [content, setContent] = useState<EvalContent | null>(null);
   const [signatureImage, setSignatureImage] = useState('');
   const [signatureTyped, setSignatureTyped] = useState('');
@@ -1178,6 +1217,21 @@ export default function EvalFormPage() {
               linkedIds = prior.activeGoals.map((g: any) => g.id).filter(Boolean);
             }
 
+            // Carried-over goals default to the end of the new certification period:
+            // this recert's date + the client's longest recert period (90 days unless
+            // changed). A date already past that point is left alone.
+            let periodDays = DEFAULT_RECERT_DAYS;
+            try {
+              const comp: any = await window.api.compliance.getByClient(cid);
+              if (comp?.recert_day_threshold > 0) periodDays = comp.recert_day_threshold;
+            } catch { /* keep the 90-day default */ }
+            const periodEnd = addDays(evalDate || todayISO(), periodDays);
+            entries = entries.map((e) => ({
+              ...e,
+              prior_target_date: e.target_date || '',
+              target_date: !e.target_date || e.target_date < periodEnd ? periodEnd : e.target_date,
+            }));
+
             // Merge goal IDs into prePopulated content before setting state
             if (linkedIds.length > 0) {
               prePopulated.created_goal_ids = linkedIds;
@@ -1192,6 +1246,7 @@ export default function EvalFormPage() {
             if (completedGoalsList.length > 0) setCompletedGoals(completedGoalsList);
             if (entries.length > 0) setGoalEntries(entries);
             if (linkedIds.length > 0) setGoalsAlreadyCreated(true);
+            setRecertDays(periodDays);
 
             isDirty.current = true; // Mark dirty so autosave persists pre-populated data
             setToast('Pre-populated from prior evaluation — review and update fields');
@@ -1386,6 +1441,48 @@ export default function EvalFormPage() {
     [goalEntries, content?.created_goal_ids, goalHistories, patternOverrides, customGoalPatterns]
   );
 
+  // Reopened recert drafts: pick up the client's recert period too (new ones get it while loading).
+  useEffect(() => {
+    if (!clientId || evalType !== 'reassessment') return;
+    let cancelled = false;
+    (window.api.compliance.getByClient(parseInt(clientId, 10)) as Promise<any>)
+      .then((comp) => { if (!cancelled && comp?.recert_day_threshold > 0) setRecertDays(comp.recert_day_threshold); })
+      .catch(() => { /* keep the 90-day default */ });
+    return () => { cancelled = true; };
+  }, [clientId, evalType]);
+
+  // End of the certification period this document starts: its date + the client's recert period.
+  const nextRecertDate = useMemo(
+    () => (/^\d{4}-\d{2}-\d{2}/.test(evalDate || '') ? addDays(evalDate, recertDays) : ''),
+    [evalDate, recertDays],
+  );
+
+  // Carried-over goals on a recert: counts, and the due date each type shares (blank when mixed).
+  const carriedSummary = useMemo(() => {
+    const carried = goalEntries.filter(g => g.is_carried_over);
+    const open = carried.filter(g => !isClosedOnRecert(g));
+    const ofType = (t: GoalType) => open.filter(g => (g.goal_type === 'LTG' ? 'LTG' : 'STG') === t);
+    const shared = (t: GoalType) => {
+      const dates = new Set(ofType(t).map(g => g.target_date || ''));
+      return dates.size === 1 ? [...dates][0] : '';
+    };
+    return {
+      total: carried.length,
+      met: carried.filter(g => g.recert_status === 'met').length,
+      dc: carried.filter(g => g.recert_status === 'discontinued').length,
+      openDates: open.map(g => g.target_date || ''),
+      open: { STG: ofType('STG').length, LTG: ofType('LTG').length } as Record<GoalType, number>,
+      sharedDate: { STG: shared('STG'), LTG: shared('LTG') } as Record<GoalType, string>,
+    };
+  }, [goalEntries]);
+
+  // Goals closed before this document. One this recert just marked met / D/C already
+  // shows in the Goals section with its status, so it is not listed a second time.
+  const earlierCompletedGoals = useMemo(() => {
+    const linked = new Set((content?.created_goal_ids || []).filter(Boolean));
+    return completedGoals.filter(g => !linked.has(g.id));
+  }, [completedGoals, content?.created_goal_ids]);
+
   // ── Auto-Save (ref-based to avoid re-render cascade) ──
 
   // Store all auto-save inputs as refs so performAutoSave is stable
@@ -1443,7 +1540,7 @@ export default function EvalFormPage() {
         };
         if (existingId) {
           try {
-            await window.api.goals.update(existingId, { ...goalData, met_date: undefined });
+            await window.api.goals.update(existingId, { ...goalData, ...goalRecordStatus(entry, d.evalDate) });
           } catch (err) { console.error('Auto-save: failed to update linked goal:', err); }
         } else {
           try {
@@ -1548,6 +1645,17 @@ export default function EvalFormPage() {
 
   // ── Field update helpers ──
 
+  /** "Look back / Add from last" bar for one text section. Renders nothing when no
+   *  earlier eval on the chart has that section filled in (e.g. a first evaluation). */
+  const lookBack = (field: EvalTextField) => (
+    <LookBack
+      sources={evalSources(priorDocs, field, { onOrBefore: evalDate })}
+      current={content?.[field] || ''}
+      disabled={!!existingSignedAt}
+      onAdd={(text) => updateField(field, addPriorText(content?.[field] || '', text))}
+    />
+  );
+
   const updateField = (field: keyof Omit<EvalContent, 'objective_assessment'>, value: string) => {
     isDirty.current = true;
     setContent((prev) => (prev ? { ...prev, [field]: value } : prev));
@@ -1608,6 +1716,43 @@ export default function EvalFormPage() {
     isDirty.current = true;
     setGoalEntries(updater);
   }, []);
+
+  /** Quick recert edits (status / due date) straight from the collapsed card.
+   *  Deliberately skips the text re-compose in updateGoalField — a prior goal's
+   *  wording must not change because its date or status did. */
+  const quickEditGoal = useCallback((idx: number, change: { recert_status?: RecertGoalStatus; target_date?: string }) => {
+    updateGoalEntries(prev => prev.map((g, i) => (i === idx ? { ...g, ...change } : g)));
+  }, [updateGoalEntries]);
+
+  /** Set every carried-over goal still being carried to the end of the new cert period. */
+  const dueAllAtPeriodEnd = useCallback(() => {
+    if (!nextRecertDate) return;
+    updateGoalEntries(prev => prev.map(g =>
+      g.is_carried_over && !isClosedOnRecert(g) ? { ...g, target_date: nextRecertDate } : g
+    ));
+  }, [updateGoalEntries, nextRecertDate]);
+
+  /** When the recert's date changes, due dates still sitting on the old period end move with it.
+   *  A date the clinician set by hand is left where it is. */
+  const followEvalDate = useCallback((newDate: string) => {
+    if (evalType !== 'reassessment' || !newDate || !evalDate) return;
+    const from = addDays(evalDate, recertDays);
+    const to = addDays(newDate, recertDays);
+    if (from === to) return;
+    setGoalEntries(prev => prev.map(g =>
+      g.is_carried_over && !isClosedOnRecert(g) && g.target_date === from ? { ...g, target_date: to } : g
+    ));
+  }, [evalType, evalDate, recertDays]);
+
+  /** Move the due date of every carried-over goal of one type that is still being carried. */
+  const moveCarriedDueDates = useCallback((goalType: GoalType, date: string) => {
+    if (!date) return;
+    updateGoalEntries(prev => prev.map(g =>
+      g.is_carried_over && !isClosedOnRecert(g) && (g.goal_type === 'LTG' ? 'LTG' : 'STG') === goalType
+        ? { ...g, target_date: date }
+        : g
+    ));
+  }, [updateGoalEntries]);
 
   /** Auto-compose goal text from structured fields (pattern-based or custom) */
   const composeGoalText = useCallback((entry: EvalGoalEntry): string => {
@@ -1888,7 +2033,7 @@ export default function EvalFormPage() {
       }
     }
 
-    const goalsWithoutDates = goalEntries.filter(g => g.goal_text.trim() && !g.target_date);
+    const goalsWithoutDates = goalEntries.filter(g => g.goal_text.trim() && !g.target_date && !isClosedOnRecert(g));
     if (goalsWithoutDates.length > 0) {
       issues.push({ id: 'eval_goal_no_date', message: `${goalsWithoutDates.length} goal(s) missing target dates`, severity: 'error', fixable: false, fieldType: 'none', target: 'document', guidance: 'Set target dates on all goals.' });
     }
@@ -2237,8 +2382,7 @@ export default function EvalFormPage() {
               goal_type: entry.goal_type,
               category: entry.category,
               target_date: entry.target_date,
-              status: 'active',
-              met_date: undefined,
+              ...goalRecordStatus(entry, evalDate),
             });
           } catch (err) {
             console.error('Failed to update linked goal:', err);
@@ -2310,6 +2454,7 @@ export default function EvalFormPage() {
 
           // Write baseline as first progress history entry
           const entry = goalEntries[i];
+          if (entry && isClosedOnRecert(entry)) continue;
           if (entry && (entry.baseline_value || entry.baseline)) {
             try {
               await window.api.goals.addProgressEntry({
@@ -2541,7 +2686,7 @@ export default function EvalFormPage() {
               type="date"
               className="input"
               value={evalDate}
-              onChange={(e) => { isDirty.current = true; setEvalDate(e.target.value); }}
+              onChange={(e) => { isDirty.current = true; followEvalDate(e.target.value); setEvalDate(e.target.value); }}
             />
           </div>
         </EvalSectionWrapper>
@@ -2656,6 +2801,7 @@ export default function EvalFormPage() {
             </span>
           ) : undefined}
         >
+          {lookBack('medical_history')}
           <textarea
             className="textarea"
             rows={4}
@@ -2674,6 +2820,7 @@ export default function EvalFormPage() {
           onToggle={() => toggleSection('currentComplaints')}
           sectionRef={(el) => { sectionRefs.current['currentComplaints'] = el; }} isActive={activeSectionId === 'currentComplaints'}
         >
+          {lookBack('current_complaints')}
           <textarea
             className="textarea"
             rows={3}
@@ -2773,6 +2920,7 @@ export default function EvalFormPage() {
           onToggle={() => toggleSection('priorLevelOfFunction')}
           sectionRef={(el) => { sectionRefs.current['priorLevelOfFunction'] = el; }} isActive={activeSectionId === 'priorLevelOfFunction'}
         >
+          {lookBack('prior_level_of_function')}
           <textarea
             className="textarea"
             rows={3}
@@ -2800,6 +2948,7 @@ export default function EvalFormPage() {
             </span>
           ) : undefined}
         >
+          {lookBack('clinical_impression')}
           <textarea
             className="textarea"
             rows={4}
@@ -2864,6 +3013,7 @@ export default function EvalFormPage() {
               );
             })}
           </div>
+          {lookBack('treatment_plan')}
           <textarea
             className="textarea"
             rows={4}
@@ -2947,6 +3097,44 @@ export default function EvalFormPage() {
             </div>
           ) : (
             <div className="space-y-3">
+              {carriedSummary.total > 0 && !existingSignedAt && (
+                <div className="flex items-center gap-x-4 gap-y-2 flex-wrap rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2" data-recert-bulk>
+                  <span className="text-xs font-semibold text-[var(--color-text)]">Move due dates</span>
+                  {(['STG', 'LTG'] as GoalType[]).map((t) => carriedSummary.open[t] > 0 && (
+                    <label key={t} className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)]">
+                      All {t === 'STG' ? 'short-term' : 'long-term'} ({carriedSummary.open[t]})
+                      <input
+                        type="date"
+                        className="input !py-0.5 !px-1.5 !text-xs !w-auto"
+                        value={carriedSummary.sharedDate[t]}
+                        onChange={(e) => moveCarriedDueDates(t, e.target.value)}
+                        aria-label={`Due date for all carried-over ${t === 'STG' ? 'short-term' : 'long-term'} goals`}
+                      />
+                    </label>
+                  ))}
+                  {nextRecertDate && carriedSummary.openDates.length > 0 && (
+                    carriedSummary.openDates.every(d => d === nextRecertDate) ? (
+                      <span className="text-[11px] text-[var(--color-text-secondary)]">
+                        All due {longDate(nextRecertDate)} · {recertDays} days from this recert
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] text-[11px] font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-primary)] hover:border-[var(--color-primary)] transition-colors"
+                        title={`${recertDays} days from this recert's date`}
+                        onClick={dueAllAtPeriodEnd}
+                      >
+                        Set all to {longDate(nextRecertDate)} (+{recertDays} days)
+                      </button>
+                    )
+                  )}
+                  <span className="text-[11px] text-[var(--color-text-secondary)] ml-auto">
+                    {carriedSummary.total - carriedSummary.met - carriedSummary.dc} carryover
+                    {carriedSummary.met > 0 && ` · ${carriedSummary.met} met`}
+                    {carriedSummary.dc > 0 && ` · ${carriedSummary.dc} D/C`}
+                  </span>
+                </div>
+              )}
               {(() => {
                 // Nested grouping: Short-Term / Long-Term → skill (category).
                 // Original array index is preserved so handlers stay index-based.
@@ -2987,6 +3175,16 @@ export default function EvalFormPage() {
                             data={card}
                             fingerprint={generateGoalFingerprint(card.pattern_id, card.components, card.category)}
                             onClick={() => setExpandedGoalIdx(idx)}
+                            tone={isClosedOnRecert(goalEntries[idx]) ? goalEntries[idx].recert_status as 'met' | 'discontinued' : undefined}
+                            quickRow={card.isCarriedOver && !existingSignedAt ? (
+                              <RecertGoalQuickRow
+                                status={goalEntries[idx]?.recert_status || 'carryover'}
+                                onStatus={(recert_status) => quickEditGoal(idx, { recert_status })}
+                                targetDate={card.target_date}
+                                onTargetDate={(target_date) => quickEditGoal(idx, { target_date })}
+                                priorDate={goalEntries[idx]?.prior_target_date}
+                              />
+                            ) : undefined}
                           />
                         )
                       )}
@@ -3018,7 +3216,7 @@ export default function EvalFormPage() {
         </EvalSectionWrapper>
 
         {/* Goals Met / Completed */}
-        {completedGoals.length > 0 && (
+        {earlierCompletedGoals.length > 0 && (
           <EvalSectionWrapper
             id="goalsMet"
             title="Goals Met / Completed"
@@ -3027,10 +3225,10 @@ export default function EvalFormPage() {
             isExpanded={expandedSections['goalsMet'] ?? true}
             onToggle={() => toggleSection('goalsMet')}
             sectionRef={(el) => { sectionRefs.current['goalsMet'] = el; }} isActive={activeSectionId === 'goalsMet'}
-            badge={<span className="text-xs font-normal text-[var(--color-text-secondary)]">({completedGoals.length})</span>}
+            badge={<span className="text-xs font-normal text-[var(--color-text-secondary)]">({earlierCompletedGoals.length})</span>}
           >
             <div className="space-y-1.5">
-              {completedGoals.map((goal) => (
+              {earlierCompletedGoals.map((goal) => (
                 <div key={goal.id} className="flex items-center gap-2 px-3 py-2 rounded-lg bg-green-50/30 border border-green-100">
                   <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
                     goal.status === 'met' ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-600'
@@ -3160,6 +3358,7 @@ export default function EvalFormPage() {
           onToggle={() => toggleSection('precautions')}
           sectionRef={(el) => { sectionRefs.current['precautions'] = el; }} isActive={activeSectionId === 'precautions'}
         >
+          {lookBack('precautions')}
           <textarea
             className="textarea"
             rows={3}

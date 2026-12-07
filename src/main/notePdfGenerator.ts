@@ -15,6 +15,7 @@ import { jsPDF } from 'jspdf';
 import { DISCHARGE_REASON_LABELS, DISCHARGE_GOAL_STATUS_LABELS, DISCHARGE_RECOMMENDATION_LABELS } from '../shared/types';
 import type { ContractDischargeData, DischargeReason, DischargeGoalStatus, DischargeRecommendation, SignatureLog } from '../shared/types';
 import { allTimeSegments, totalSegmentMinutes } from '../shared/timeSegments';
+import { parseSessionGoals, formatSessionGoalsForPdf, fmtPct } from '../shared/contractGoals';
 
 // ── Colors (kept local; mirrors PDF_COLORS in main.ts) ──
 const COLORS = {
@@ -59,6 +60,7 @@ export interface NoteRow {
   interventions_provided?: string;
   long_term_goals?: string;
   short_term_goals?: string;
+  session_goals?: string; // contract session notes: per-goal % + baseline (see shared/contractGoals.ts)
   contractor_patient_name?: string;
   patient_name?: string;
   entity_name?: string;
@@ -478,7 +480,9 @@ function drawEvalGoals(L: Layout, entries: any[]): void {
     if (baseline || target) meta.push(`Baseline ${baseline || 'n/a'} to target ${target || 'n/a'}`);
     if (g?.instrument) meta.push(String(g.instrument));
     if (g?.target_date) meta.push(`Target date ${formatDate(String(g.target_date))}`);
-    if (g?.is_carried_over) meta.push('Carried over');
+    if (g?.recert_status === 'met') meta.push('Goal met');
+    else if (g?.recert_status === 'discontinued') meta.push('Discontinued');
+    else if (g?.is_carried_over) meta.push('Carried over');
 
     doc.setFontSize(9.5);
     const bodyLines: string[] = doc.splitTextToSize(text, maxWidth - indent);
@@ -610,13 +614,13 @@ function addFooters(L: Layout): void {
 
 /** Parse a goal list column from the notes table. Mirrors parseGoalList() in ContractorNotePage.
  *  Handles three formats: empty, JSON array of {text, timeframe}, or legacy plaintext. */
-function parseStoredGoals(raw: string | null | undefined): Array<{ text: string; timeframe: string }> {
+function parseStoredGoals(raw: string | null | undefined): Array<{ text: string; timeframe: string; baseline?: string }> {
   if (!raw || !raw.trim()) return [];
   try {
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
       return parsed
-        .map((g: any) => ({ text: String(g?.text ?? ''), timeframe: String(g?.timeframe ?? '') }))
+        .map((g: any) => ({ text: String(g?.text ?? ''), timeframe: String(g?.timeframe ?? ''), baseline: String(g?.baseline ?? '') }))
         .filter(g => g.text.trim() || g.timeframe.trim());
     }
   } catch {
@@ -626,12 +630,13 @@ function parseStoredGoals(raw: string | null | undefined): Array<{ text: string;
 }
 
 /** Render a list of goal entries as numbered lines with "[timeframe]" prefix when set. */
-function formatStoredGoals(entries: Array<{ text: string; timeframe: string }>): string {
+function formatStoredGoals(entries: Array<{ text: string; timeframe: string; baseline?: string }>): string {
   return entries
     .map((g, i) => {
       const tf = g.timeframe.trim() ? ` [${g.timeframe.trim()}]` : '';
       const text = g.text.trim() || '(no description)';
-      return `${i + 1}.${tf} ${text}`;
+      const base = g.baseline && g.baseline.trim() ? `\n    Baseline: ${fmtPct(g.baseline.trim())}` : '';
+      return `${i + 1}.${tf} ${text}${base}`;
     })
     .join('\n\n');
 }
@@ -699,6 +704,11 @@ function renderNoteBody(L: Layout, note: NoteRow, goals: GoalInfo[] | undefined)
 
   drawSection(L, 'Subjective', note.subjective || '', COLORS.soapS);
   drawSection(L, 'Objective',  note.objective  || '', COLORS.soapO);
+  // Contract session notes: goals with baseline + this session's % (agency rule may list every goal).
+  if (note.note_type !== 'evaluation' && note.note_type !== 'discharge') {
+    const goalsBody = formatSessionGoalsForPdf(parseSessionGoals(note.session_goals), (d) => formatDate(d));
+    if (goalsBody) drawSection(L, 'Goals This Session', goalsBody);
+  }
   drawSection(L, 'Assessment', note.assessment || '', COLORS.soapA);
   drawSection(L, 'Plan',       note.plan       || '', COLORS.soapP);
 

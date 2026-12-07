@@ -142,7 +142,7 @@ export default function OnboardingChecklist() {
       description: 'Lock a note into the permanent clinical record',
       actionLabel: 'View Notes',
       icon: <PenLine size={16} />,
-      navigate: () => navigate('/notes'),
+      navigate: () => navigate('/documentation'),
     },
     {
       key: 'hasBackup',

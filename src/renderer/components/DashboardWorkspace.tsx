@@ -1,26 +1,24 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import {
-  StickyNote,
-  ListTodo,
-  Search,
-  Plus,
-  X,
-  Check,
-  GripVertical,
-  Star,
-  Pencil,
-} from 'lucide-react';
+import { Plus, X, Check, GripVertical, Star, Pencil } from 'lucide-react';
 import type { DashboardNote, DashboardTodo } from '../../shared/types';
 
-// ── Scratchpad Panel ──
+/**
+ * The dashboard's personal workspace: "My tasks" (your own list — nothing to do
+ * with clinical documentation) and the Scratchpad. Two cards for the dashboard's
+ * bottom row.
+ */
 
-function ScratchpadPanel({ searchQuery }: { searchQuery: string }) {
+/** Tasks shown before "See N more". */
+const TASK_CAP = 10;
+
+// ── Scratchpad ──
+
+export function ScratchpadCard() {
   const [content, setContent] = useState('');
   const [saved, setSaved] = useState(true);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadedRef = useRef(false);
 
-  // Load on mount
   useEffect(() => {
     window.api.scratchpad.get().then((note: DashboardNote | null) => {
       if (note) setContent(note.content);
@@ -43,47 +41,31 @@ function ScratchpadPanel({ searchQuery }: { searchQuery: string }) {
     if (loadedRef.current) save(val);
   };
 
-  const hasMatch = searchQuery && content.toLowerCase().includes(searchQuery.toLowerCase());
-
   return (
-    <div className="card flex flex-col h-full">
-      <div className="flex items-center gap-2 px-5 py-4 border-b border-[var(--color-border)]">
-        <StickyNote size={18} className="text-teal-500" />
-        <h2 className="section-title mb-0 flex-1">Scratchpad</h2>
-        <span
-          className={`text-[10px] font-medium transition-opacity duration-300 ${
-            saved ? 'text-emerald-500 opacity-100' : 'text-amber-500 opacity-100'
-          }`}
-        >
-          {saved ? 'Saved' : 'Saving...'}
-        </span>
+    <div className="card dash-card" data-dash="scratchpad">
+      <div className="dash-ch">
+        <h2>Scratchpad</h2>
+        <span className={`sub ml-auto ${saved ? '' : 'text-amber-500'}`}>{saved ? 'Saved' : 'Saving…'}</span>
       </div>
-      <div className="flex-1 p-4 flex flex-col gap-2">
-        {hasMatch && (
-          <div className="px-3 py-1.5 rounded bg-amber-50 border border-amber-200 text-xs text-amber-700">
-            Scratchpad contains "<span className="font-semibold">{searchQuery}</span>"
-          </div>
-        )}
-        <textarea
-          className="flex-1 w-full resize-none bg-transparent text-sm text-[var(--color-text)] placeholder:text-[var(--color-text-secondary)] outline-none"
-          placeholder="Quick notes, reminders, admin tasks..."
-          value={content}
-          onChange={handleChange}
-          style={{ minHeight: '200px' }}
-        />
-      </div>
+      <textarea
+        className="dash-pad"
+        placeholder="Quick notes, reminders, admin…"
+        value={content}
+        onChange={handleChange}
+      />
     </div>
   );
 }
 
-// ── Todo Panel ──
+// ── My tasks ──
 
-function TodoPanel({ searchQuery }: { searchQuery: string }) {
+export function TasksCard() {
   const [todos, setTodos] = useState<DashboardTodo[]>([]);
   const [newText, setNewText] = useState('');
   const [dragId, setDragId] = useState<number | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editText, setEditText] = useState('');
+  const [showAll, setShowAll] = useState(false);
 
   const loadTodos = useCallback(() => {
     window.api.dashboardTodos.list().then(setTodos);
@@ -138,10 +120,6 @@ function TodoPanel({ searchQuery }: { searchQuery: string }) {
     else if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') { e.preventDefault(); addTodo(); }
-  };
-
   // Drag & drop reorder
   const handleDragStart = (e: React.DragEvent, id: number) => {
     setDragId(id);
@@ -156,204 +134,121 @@ function TodoPanel({ searchQuery }: { searchQuery: string }) {
   const handleDrop = async (e: React.DragEvent, targetId: number) => {
     e.preventDefault();
     if (dragId === null || dragId === targetId) return;
-    // Swap positions
     const items = [...todos];
     const fromIdx = items.findIndex((t) => t.id === dragId);
     const toIdx = items.findIndex((t) => t.id === targetId);
     if (fromIdx === -1 || toIdx === -1) return;
     const [moved] = items.splice(fromIdx, 1);
     items.splice(toIdx, 0, moved);
-    const reorderPayload = items.map((t, i) => ({ id: t.id, position: i }));
-    await window.api.dashboardTodos.reorder(reorderPayload);
+    await window.api.dashboardTodos.reorder(items.map((t, i) => ({ id: t.id, position: i })));
     setDragId(null);
     loadTodos();
   };
 
-  // Filter by search
-  const filtered = searchQuery
-    ? todos.filter((t) => t.text.toLowerCase().includes(searchQuery.toLowerCase()))
-    : todos;
-
-  const highlightMatch = (text: string) => {
-    if (!searchQuery) return text;
-    const idx = text.toLowerCase().indexOf(searchQuery.toLowerCase());
-    if (idx === -1) return text;
-    return (
-      <>
-        {text.slice(0, idx)}
-        <mark className="bg-amber-200 rounded px-0.5">{text.slice(idx, idx + searchQuery.length)}</mark>
-        {text.slice(idx + searchQuery.length)}
-      </>
-    );
-  };
+  // The list arrives open tasks first (starred on top), finished ones last —
+  // so the cap keeps what still needs doing in view.
+  const remaining = todos.filter((t) => !t.completed).length;
+  const shown = showAll ? todos : todos.slice(0, TASK_CAP);
+  const hidden = todos.length - shown.length;
 
   return (
-    <div className="card flex flex-col h-full">
-      <div className="flex items-center gap-2 px-5 py-4 border-b border-[var(--color-border)]">
-        <ListTodo size={18} className="text-teal-500" />
-        <h2 className="section-title mb-0 flex-1">Tasks</h2>
-        <span className="text-[10px] text-[var(--color-text-secondary)]">
-          {todos.filter((t) => !t.completed).length} remaining
-        </span>
+    <div className="card dash-card" data-dash="tasks">
+      <div className="dash-ch">
+        <h2>My tasks</h2>
+        <span className="dash-ct">{remaining}</span>
+        <span className="sub">your own list</span>
       </div>
-      <div className="flex-1 p-4 flex flex-col gap-2 overflow-hidden">
-        {/* Add input */}
-        <div className="flex items-center gap-2">
-          <input
-            type="text"
-            className="input flex-1 text-sm"
-            placeholder="Add a task..."
-            value={newText}
-            onChange={(e) => setNewText(e.target.value)}
-            onKeyDown={handleKeyDown}
-          />
-          <button
-            type="button"
-            className="btn-primary px-2 py-1.5 text-xs"
-            onClick={addTodo}
-            disabled={!newText.trim()}
-          >
-            <Plus size={14} />
-          </button>
-        </div>
 
-        {/* Todo list */}
-        <div className="flex-1 overflow-y-auto space-y-0.5 mt-1" style={{ minHeight: '160px' }}>
-          {filtered.length === 0 && (
-            <div className="text-center text-[var(--color-text-secondary)] text-sm py-8">
-              {searchQuery ? 'No matching tasks.' : 'No tasks yet. Add one above!'}
-            </div>
-          )}
-          {filtered.map((todo) => (
-            <div
-              key={todo.id}
-              className={`group flex items-center gap-2 px-2 py-1.5 rounded hover:bg-gray-50 transition-colors ${
-                dragId === todo.id ? 'opacity-50' : ''
-              }`}
-              draggable={editingId !== todo.id}
-              onDragStart={(e) => handleDragStart(e, todo.id)}
-              onDragOver={handleDragOver}
-              onDrop={(e) => handleDrop(e, todo.id)}
-            >
-              {/* Drag handle */}
-              <GripVertical
-                size={12}
-                className="shrink-0 text-[var(--color-text-secondary)] opacity-0 group-hover:opacity-60 cursor-grab"
-              />
-              {/* Checkbox */}
-              <button
-                type="button"
-                className={`shrink-0 w-4 h-4 rounded border flex items-center justify-center transition-colors ${
-                  todo.completed
-                    ? 'bg-emerald-500 border-emerald-500 text-white'
-                    : 'border-gray-300 hover:border-teal-400'
-                }`}
-                onClick={() => toggleComplete(todo)}
-              >
-                {todo.completed ? <Check size={10} /> : null}
-              </button>
-              {/* Text (or edit field) */}
-              {editingId === todo.id ? (
-                <input
-                  type="text"
-                  autoFocus
-                  className="input flex-1 text-sm py-1"
-                  value={editText}
-                  onChange={(e) => setEditText(e.target.value)}
-                  onKeyDown={(e) => handleEditKeyDown(e, todo.id)}
-                  onBlur={() => saveEdit(todo.id)}
-                />
-              ) : (
-                <span
-                  className={`flex-1 text-sm leading-tight cursor-text ${
-                    todo.completed
-                      ? 'line-through text-[var(--color-text-secondary)]'
-                      : 'text-[var(--color-text)]'
-                  }`}
-                  onDoubleClick={() => startEdit(todo)}
-                  title="Double-click to edit"
-                >
-                  {highlightMatch(todo.text)}
-                </span>
-              )}
-              {editingId !== todo.id && (
-                <>
-                  {/* Edit */}
-                  <button
-                    type="button"
-                    className="shrink-0 opacity-0 group-hover:opacity-100 text-[var(--color-text-secondary)] hover:text-teal-500 transition-all"
-                    onClick={() => startEdit(todo)}
-                    title="Edit task"
-                  >
-                    <Pencil size={13} />
-                  </button>
-                  {/* Priority star */}
-                  <button
-                    type="button"
-                    className={`shrink-0 transition-all ${
-                      todo.priority
-                        ? 'text-amber-400 hover:text-amber-500'
-                        : 'opacity-0 group-hover:opacity-60 text-[var(--color-text-secondary)] hover:text-amber-400'
-                    }`}
-                    onClick={() => togglePriority(todo)}
-                    title={todo.priority ? 'Remove priority' : 'Mark as priority'}
-                  >
-                    <Star size={14} fill={todo.priority ? 'currentColor' : 'none'} />
-                  </button>
-                  {/* Delete */}
-                  <button
-                    type="button"
-                    className="shrink-0 opacity-0 group-hover:opacity-100 text-[var(--color-text-secondary)] hover:text-red-500 transition-all"
-                    onClick={() => deleteTodo(todo.id)}
-                  >
-                    <X size={14} />
-                  </button>
-                </>
-              )}
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ── Main Workspace ──
-
-export default function DashboardWorkspace() {
-  const [searchQuery, setSearchQuery] = useState('');
-
-  return (
-    <div className="mt-6">
-      {/* Search bar */}
-      <div className="relative mb-4">
-        <Search
-          size={16}
-          className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--color-text-secondary)]"
-        />
+      <div className="dash-addtask">
         <input
           type="text"
-          className="input w-full pl-9 text-sm"
-          placeholder="Search scratchpad & tasks..."
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
+          className="input flex-1 text-sm"
+          placeholder="Add a task…"
+          value={newText}
+          onChange={(e) => setNewText(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addTodo(); } }}
         />
-        {searchQuery && (
-          <button
-            type="button"
-            className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-text-secondary)] hover:text-[var(--color-text)]"
-            onClick={() => setSearchQuery('')}
-          >
-            <X size={14} />
-          </button>
-        )}
+        <button type="button" className="btn-primary px-2 py-1.5 text-xs" onClick={addTodo} disabled={!newText.trim()} aria-label="Add task">
+          <Plus size={14} />
+        </button>
       </div>
 
-      {/* Two-column layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <ScratchpadPanel searchQuery={searchQuery} />
-        <TodoPanel searchQuery={searchQuery} />
-      </div>
+      {todos.length === 0 && <div className="dash-empty">No tasks yet. Add one above.</div>}
+
+      {shown.map((todo) => (
+        <div
+          key={todo.id}
+          className={`group dash-task ${todo.priority ? 'star' : ''} ${todo.completed ? 'done' : ''} ${dragId === todo.id ? 'opacity-50' : ''}`}
+          draggable={editingId !== todo.id}
+          onDragStart={(e) => handleDragStart(e, todo.id)}
+          onDragOver={handleDragOver}
+          onDrop={(e) => handleDrop(e, todo.id)}
+        >
+          <GripVertical size={12} className="shrink-0 text-[var(--color-text-secondary)] opacity-0 group-hover:opacity-60 cursor-grab" />
+          <button
+            type="button"
+            className={`shrink-0 w-4 h-4 rounded border flex items-center justify-center transition-colors ${
+              todo.completed ? 'bg-emerald-500 border-emerald-500 text-white' : 'border-gray-400 hover:border-teal-500'
+            }`}
+            onClick={() => toggleComplete(todo)}
+            aria-label={todo.completed ? 'Mark not done' : 'Mark done'}
+          >
+            {todo.completed ? <Check size={10} /> : null}
+          </button>
+          {editingId === todo.id ? (
+            <input
+              type="text"
+              autoFocus
+              className="input flex-1 text-sm py-1"
+              value={editText}
+              onChange={(e) => setEditText(e.target.value)}
+              onKeyDown={(e) => handleEditKeyDown(e, todo.id)}
+              onBlur={() => saveEdit(todo.id)}
+            />
+          ) : (
+            <span className="txt cursor-text" onDoubleClick={() => startEdit(todo)} title="Double-click to edit">{todo.text}</span>
+          )}
+          {editingId !== todo.id && (
+            <>
+              <button
+                type="button"
+                className="shrink-0 opacity-0 group-hover:opacity-100 text-[var(--color-text-secondary)] hover:text-teal-500 transition-all"
+                onClick={() => startEdit(todo)}
+                title="Edit task"
+              >
+                <Pencil size={13} />
+              </button>
+              <button
+                type="button"
+                className={`shrink-0 transition-all ${
+                  todo.priority
+                    ? 'text-amber-400 hover:text-amber-500'
+                    : 'opacity-0 group-hover:opacity-60 text-[var(--color-text-secondary)] hover:text-amber-400'
+                }`}
+                onClick={() => togglePriority(todo)}
+                title={todo.priority ? 'Remove priority' : 'Mark as priority'}
+              >
+                <Star size={14} fill={todo.priority ? 'currentColor' : 'none'} />
+              </button>
+              <button
+                type="button"
+                className="shrink-0 opacity-0 group-hover:opacity-100 text-[var(--color-text-secondary)] hover:text-red-500 transition-all"
+                onClick={() => deleteTodo(todo.id)}
+                title="Delete task"
+              >
+                <X size={14} />
+              </button>
+            </>
+          )}
+        </div>
+      ))}
+
+      {hidden > 0 && (
+        <button type="button" className="dash-more wide" onClick={() => setShowAll(true)}>See {hidden} more</button>
+      )}
+      {showAll && todos.length > TASK_CAP && (
+        <button type="button" className="dash-more wide" onClick={() => setShowAll(false)}>Show fewer</button>
+      )}
     </div>
   );
 }
