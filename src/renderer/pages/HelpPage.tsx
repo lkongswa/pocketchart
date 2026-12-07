@@ -167,18 +167,13 @@ const allSections: HelpSectionData[] = [
           </li>
         </ul>
 
-        <p className="font-medium text-[var(--color-text)] mt-3">Plan types</p>
-        <ul className="list-disc list-inside space-y-1.5 ml-1">
-          <li>
-            <B>Basic</B> — Core documentation features: client management, clinical notes,
-            evaluations, goals, calendar, and data export.
-          </li>
-          <li>
-            <B>Pro</B> — Everything in Basic plus billing & invoices, contracted entities,
-            compliance tracking, professional vault, mileage tracking, communication log,
-            and year-end summary.
-          </li>
-        </ul>
+        <p className="font-medium text-[var(--color-text)] mt-3">One version, everything included</p>
+        <p>
+          PocketChart comes as a single version. Your license — and the 30-day free trial —
+          includes every feature: documentation, calendar, billing & invoices, contracted
+          entities, compliance tracking, professional vault, mileage tracking, communication
+          log, and year-end summary.
+        </p>
 
         <p className="font-medium text-[var(--color-text)] mt-3">Uninstalling without deactivating</p>
         <p>
@@ -935,7 +930,6 @@ const allSections: HelpSectionData[] = [
     keywords: ['billing', 'invoice', 'payment', 'stripe', 'fee schedule', 'charge', 'receipt', 'outstanding'],
     content: (
       <div className="space-y-3">
-        <p className="text-xs text-purple-600 font-medium mb-2">This feature is available in PocketChart Pro.</p>
         <p>
           The <B>Billing & Invoices</B> module lets you manage your entire invoicing workflow
           without leaving PocketChart.
@@ -982,7 +976,6 @@ const allSections: HelpSectionData[] = [
     keywords: ['contractor', 'entity', 'agency', 'home health', 'hospice', 'contract', 'batch invoice'],
     content: (
       <div className="space-y-3">
-        <p className="text-xs text-purple-600 font-medium mb-2">This feature is available in PocketChart Pro.</p>
         <p>
           <B>Contracted Entities</B> lets you manage the companies and agencies you contract with
           (e.g., home health agencies, hospice providers, skilled nursing facilities).
@@ -1029,7 +1022,6 @@ const allSections: HelpSectionData[] = [
     keywords: ['vault', 'credential', 'license', 'certification', 'expiration', 'credentialing', 'packet', 'baa'],
     content: (
       <div className="space-y-3">
-        <p className="text-xs text-purple-600 font-medium mb-2">This feature is available in PocketChart Pro.</p>
         <p>
           The <B>Professional Vault</B> is your central repository for licenses, certifications,
           insurance policies, and other professional documents.
@@ -1073,7 +1065,6 @@ const allSections: HelpSectionData[] = [
     keywords: ['compliance', 'medicare', 'progress report', 'recertification', 'authorization', 'visits', 'threshold'],
     content: (
       <div className="space-y-3">
-        <p className="text-xs text-purple-600 font-medium mb-2">This feature is available in PocketChart Pro.</p>
         <p>
           <B>Compliance Tracking</B> helps you stay on top of visit limits, recertification
           deadlines, and documentation requirements for each client.
@@ -1136,7 +1127,6 @@ const allSections: HelpSectionData[] = [
     keywords: ['mileage', 'miles', 'drive', 'travel', 'reimbursement', 'irs', 'deductible', 'tax'],
     content: (
       <div className="space-y-3">
-        <p className="text-xs text-purple-600 font-medium mb-2">This feature is available in PocketChart Pro.</p>
         <p>
           <B>Mileage Tracking</B> records your travel for client visits so you can claim
           reimbursements or tax deductions accurately.
@@ -1179,7 +1169,6 @@ const allSections: HelpSectionData[] = [
     keywords: ['year end', 'tax', 'summary', 'revenue', 'annual', 'report', 'csv', 'pdf'],
     content: (
       <div className="space-y-3">
-        <p className="text-xs text-purple-600 font-medium mb-2">This feature is available in PocketChart Pro.</p>
         <p>
           The <B>Year-End Summary</B> compiles your annual practice data into a comprehensive report
           for tax preparation and business review.
@@ -1218,7 +1207,6 @@ const allSections: HelpSectionData[] = [
     keywords: ['communication', 'phone', 'email', 'fax', 'call', 'message', 'log', 'contact'],
     content: (
       <div className="space-y-3">
-        <p className="text-xs text-purple-600 font-medium mb-2">This feature is available in PocketChart Pro.</p>
         <p>
           The <B>Communication Log</B> provides a timestamped record of all communications related
           to a client's care. This is not a messaging tool — it is a documentation log for liability

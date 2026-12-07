@@ -3475,16 +3475,19 @@ function registerIpcHandlers() {
 
   /**
    * Calculates the effective tier considering trial status.
-   * - If user has a real license (basic/pro), return that tier directly.
-   * - If unlicensed and within 30-day trial window, return 'basic'.
-   * - If unlicensed and trial expired, return 'unlicensed'.
+   * PocketChart is ONE version with everything (the Basic / Pro split ended with v1.9.1),
+   * so the answer is only ever 'pro' (full access) or 'unlicensed':
+   * - Any stored license — including an old 'basic' one — gets everything.
+   * - Unlicensed and within the 30-day trial window gets everything.
+   * - Unlicensed and trial expired, return 'unlicensed'.
+   * 'basic' stays in AppTier only because older installs have it stored.
    */
   function getEffectiveTier(): { effectiveTier: AppTier; trialActive: boolean; trialExpired: boolean; trialDaysRemaining: number } {
     const storedTier = (getSetting('app_tier') || 'unlicensed') as AppTier;
 
-    // If user has a real license, no trial logic needed
+    // If user has a real license, no trial logic needed — every license is the full version
     if (storedTier !== 'unlicensed') {
-      return { effectiveTier: storedTier, trialActive: false, trialExpired: false, trialDaysRemaining: 0 };
+      return { effectiveTier: 'pro', trialActive: false, trialExpired: false, trialDaysRemaining: 0 };
     }
 
     // Calculate trial status
@@ -3500,8 +3503,8 @@ function registerIpcHandlers() {
     const daysRemaining = Math.max(0, TRIAL_DAYS - daysSinceInstall);
 
     if (daysRemaining > 0) {
-      // Active trial — grant basic tier
-      return { effectiveTier: 'basic', trialActive: true, trialExpired: false, trialDaysRemaining: daysRemaining };
+      // Active trial — the whole app, same as a license
+      return { effectiveTier: 'pro', trialActive: true, trialExpired: false, trialDaysRemaining: daysRemaining };
     } else {
       // Trial expired
       return { effectiveTier: 'unlicensed', trialActive: false, trialExpired: true, trialDaysRemaining: 0 };
@@ -3544,7 +3547,7 @@ function registerIpcHandlers() {
             subscriptionStatus: keyStatus === 'expired' ? 'expired' : 'cancelled',
             subscriptionExpiresAt: data.license_key?.expires_at || null,
             error: wasPro
-              ? `Pro subscription ${keyStatus === 'expired' ? 'expired' : 'cancelled'} — reverting to Basic`
+              ? `Subscription ${keyStatus === 'expired' ? 'expired' : 'cancelled'}`
               : data.error || 'License expired',
           };
         }
@@ -3948,7 +3951,7 @@ function registerIpcHandlers() {
     const { effectiveTier } = getEffectiveTier();
     const tierRank = { unlicensed: 0, basic: 1, pro: 2 };
     if (tierRank[effectiveTier] < tierRank[requiredTier]) {
-      throw new Error(`This feature requires PocketChart ${requiredTier === 'pro' ? 'Pro' : 'Basic'}. Please upgrade to access this feature.`);
+      throw new Error('This feature needs an active PocketChart license. Activate one in Settings to use it.');
     }
   }
 

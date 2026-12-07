@@ -669,6 +669,12 @@ export interface QuickLink {
 
 export type AppTier = 'unlicensed' | 'basic' | 'pro';
 
+/**
+ * Where "Buy PocketChart" buttons send people. The website, not a checkout link: the site's
+ * buy button can be re-pointed at any time without shipping an app update.
+ */
+export const PURCHASE_URL = 'https://pocketchart.app';
+
 export interface LicenseStatus {
   tier: AppTier;
   licenseKey: string | null;

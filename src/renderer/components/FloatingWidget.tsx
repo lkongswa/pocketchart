@@ -460,7 +460,7 @@ export default function FloatingWidget() {
               ) : (
                 <div className="flex flex-col items-center justify-center h-full px-6 text-center">
                   <Lock size={24} className="text-gray-300 mb-2" />
-                  <p className="text-sm font-medium text-[var(--color-text)] mb-1">Waitlist is a Pro feature</p>
+                  <p className="text-sm font-medium text-[var(--color-text)] mb-1">Waitlist needs an active license</p>
                   <p className="text-xs text-[var(--color-text-secondary)] mb-3">
                     Track prospective clients and convert them to charts with one click.
                   </p>
@@ -468,7 +468,7 @@ export default function FloatingWidget() {
                     className="text-xs text-teal-600 hover:text-teal-700 font-medium"
                     onClick={() => window.location.hash = '#/settings'}
                   >
-                    Upgrade to Pro
+                    Activate PocketChart
                   </button>
                 </div>
               )

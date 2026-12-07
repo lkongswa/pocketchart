@@ -413,12 +413,12 @@ const ClientsPage: React.FC = () => {
         !canAccessContracts ? (
           <div className="card p-12 text-center">
             <Building2 size={48} className="mx-auto text-[var(--color-text-secondary)] mb-4 opacity-40" />
-            <h3 className="text-lg font-semibold text-[var(--color-text)] mb-2">Contract Patients is a Pro feature</h3>
+            <h3 className="text-lg font-semibold text-[var(--color-text)] mb-2">Contract Patients needs an active license</h3>
             <p className="text-sm text-[var(--color-text-secondary)] mb-6">
               Manage patient rosters for SNFs, home health agencies, and other contracted entities.
             </p>
             <button className="btn-primary" onClick={() => navigate('/settings')}>
-              Upgrade to Pro
+              Activate PocketChart
             </button>
           </div>
         ) : loading ? (

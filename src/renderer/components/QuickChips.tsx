@@ -27,7 +27,7 @@ const EMPTY_CATEGORIES: string[] = [];
 /**
  * QuickChips - Displays favorite/frequent phrases as clickable chips
  * for one-click insertion into SOAP note sections.
- * Pro-only feature: Basic users see nothing (component returns null).
+ * Needs a license or an active trial: without one the component returns null.
  */
 
 export default function QuickChips({

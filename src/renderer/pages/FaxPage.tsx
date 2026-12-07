@@ -34,7 +34,7 @@ export default function FaxPage() {
   ];
 
   return (
-    <ProFeatureGate feature="fax" lockedMessage="Upgrade to Pro to send and receive faxes, manage your fax inbox, and fax documents directly from patient charts.">
+    <ProFeatureGate feature="fax" lockedMessage="Activate PocketChart to send and receive faxes, manage your fax inbox, and fax documents directly from patient charts.">
     <div className="page-container">
       {/* Header */}
       <div className="flex items-center justify-between mb-6">

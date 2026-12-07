@@ -873,7 +873,7 @@ export default function BillingPage() {
             {tab.icon}
             {tab.label}
             {tab.pro && !isPro && (
-              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-violet-100 text-violet-600 font-semibold">PRO</span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-violet-100 text-violet-600 font-semibold">Locked</span>
             )}
           </button>
         ))}
@@ -1559,14 +1559,14 @@ export default function BillingPage() {
 
       {/* Insurance Tab (Pro) */}
       {activeTab === 'insurance' && (
-        <ProFeatureGate feature="insurance_billing" lockedMessage="Upgrade to Pro to unlock electronic insurance claim submission, 837P generation, and clearinghouse integration.">
+        <ProFeatureGate feature="insurance_billing" lockedMessage="Activate PocketChart to unlock electronic insurance claim submission, 837P generation, and clearinghouse integration.">
           <InsuranceTab onToast={(msg) => setToast(msg)} />
         </ProFeatureGate>
       )}
 
       {/* Analytics Tab (Pro) */}
       {activeTab === 'analytics' && (
-        <ProFeatureGate feature="caseload_dashboard" lockedMessage="Upgrade to Pro to unlock revenue analytics, client growth tracking, and practice insights.">
+        <ProFeatureGate feature="caseload_dashboard" lockedMessage="Activate PocketChart to unlock revenue analytics, client growth tracking, and practice insights.">
           <div className="space-y-6">
             {/* Timeframe Selector */}
             <div className="flex items-center gap-3 flex-wrap">
@@ -1759,7 +1759,7 @@ export default function BillingPage() {
 
       {/* Stripe Payments Tab (Pro) */}
       {activeTab === 'stripe' && (
-        <ProFeatureGate feature="stripe_billing" lockedMessage="Upgrade to Pro to accept credit card payments through Stripe.">
+        <ProFeatureGate feature="stripe_billing" lockedMessage="Activate PocketChart to accept credit card payments through Stripe.">
           <div className="space-y-6 max-w-2xl">
             {/* Stripe Integration Setup */}
             <div className="card p-6">

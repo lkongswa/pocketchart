@@ -1,6 +1,7 @@
 import React from 'react';
 import { Lock } from 'lucide-react';
 import { useTier } from '../hooks/useTier';
+import { PURCHASE_URL } from '../../shared/types';
 
 interface ProFeatureGateProps {
   feature: string;
@@ -10,9 +11,9 @@ interface ProFeatureGateProps {
 }
 
 /**
- * Wraps content that requires a specific tier.
- * If the user doesn't have access, shows a locked overlay with upgrade prompt.
- * Pro features are visible but locked for Basic users (progressive disclosure).
+ * Wraps content that needs a license or an active trial.
+ * PocketChart is one version with everything, so this only locks once the free trial
+ * has ended without a license: the content stays visible but dimmed, with a buy prompt.
  */
 export default function ProFeatureGate({ feature, children, lockedMessage }: ProFeatureGateProps) {
   const { hasFeature, tier } = useTier();
@@ -34,18 +35,18 @@ export default function ProFeatureGate({ feature, children, lockedMessage }: Pro
             <Lock className="w-6 h-6 text-[var(--color-primary)]" />
           </div>
           <h3 className="text-sm font-semibold text-[var(--color-text)] mb-1">
-            Pro Feature
+            License needed
           </h3>
           <p className="text-xs text-[var(--color-text-secondary)] mb-4">
-            {lockedMessage || 'Upgrade to PocketChart Pro to unlock this feature.'}
+            {lockedMessage || 'Activate PocketChart to unlock this feature.'}
           </p>
           <button
             className="btn-primary btn-sm"
             onClick={() => {
-              window.api.shell.openExternal('https://pocketchart.lemonsqueezy.com/checkout/buy/2bf13837-fcfc-4ae4-b4cd-56cf4802f739');
+              window.api.shell.openExternal(PURCHASE_URL);
             }}
           >
-            Upgrade to Pro
+            Buy PocketChart
           </button>
           <button
             className="block mx-auto mt-3 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text)] hover:underline"

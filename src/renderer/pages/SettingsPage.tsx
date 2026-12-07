@@ -3,7 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { Settings, Building2, User, Stethoscope, Info, Save, CheckCircle, Database, Download, FileSpreadsheet, HardDrive, FolderOpen, RotateCcw, Upload, Trash2, Image, Clock, AlertTriangle, AlertCircle, Shield, Lock, PenLine, BookOpen, ChevronDown, ShieldCheck, Key, Monitor, Loader2, DollarSign, Plus, Eye, EyeOff, KeyRound, Printer, Mail, MessageSquare, Bell, Receipt, RefreshCw, Sun, Moon, Palette, Type, Contrast } from 'lucide-react';
 import type { Practice, Discipline, NoteFormat, CloudDetectionResult, AppTier, FeeScheduleEntry, DiscountTemplate, DiscountType } from '../../shared/types';
 import FeeScheduleTable from '../components/FeeScheduleTable';
-import { NOTE_FORMAT_LABELS, DISCIPLINE_DEFAULT_FORMAT } from '../../shared/types';
+import { NOTE_FORMAT_LABELS, DISCIPLINE_DEFAULT_FORMAT, PURCHASE_URL } from '../../shared/types';
 import SignaturePad from '../components/SignaturePad';
 import GoalPatternSettingsPage from './GoalPatternSettingsPage';
 import NoteBankPage from './NoteBankPage';
@@ -2532,7 +2532,7 @@ export default function SettingsPage() {
           trialActive ? `Free trial — ${trialDaysRemaining} day${trialDaysRemaining === 1 ? '' : 's'} remaining`
           : trialExpired ? 'Trial expired'
           : tier === 'unlicensed' ? 'No active license'
-          : `${tier.charAt(0).toUpperCase() + tier.slice(1)} plan active`
+          : 'License active'
         }
         sectionId="settings-license"
         isOpen={openSectionId === 'license'}
@@ -2545,7 +2545,7 @@ export default function SettingsPage() {
               <div className="flex items-center gap-2">
                 <CheckCircle className="w-4 h-4 text-green-500" />
                 <span className="text-sm font-medium text-[var(--color-text)]">
-                  PocketChart {tier === 'pro' ? 'Pro' : 'Basic'} — Active
+                  PocketChart — Active
                 </span>
               </div>
 
@@ -2580,16 +2580,6 @@ export default function SettingsPage() {
                     <> — Renews {new Date(licenseStatus.subscriptionExpiresAt).toLocaleDateString()}</>
                   )}
                 </p>
-              )}
-
-              {/* Upgrade CTA — only shown for Basic licensees */}
-              {tier === 'basic' && (
-                <button
-                  className="btn-primary btn-sm gap-1.5 w-full mt-2"
-                  onClick={() => window.api.shell.openExternal('https://pocketchart.lemonsqueezy.com/checkout/buy/2bf13837-fcfc-4ae4-b4cd-56cf4802f739')}
-                >
-                  Upgrade to Pro
-                </button>
               )}
 
               {/* Deactivate this device */}
@@ -2638,7 +2628,7 @@ export default function SettingsPage() {
                     Free Trial — {trialDaysRemaining} day{trialDaysRemaining === 1 ? '' : 's'} remaining
                   </p>
                   <p className="text-xs text-sky-700 mt-1">
-                    You have full Basic access during your trial. Enter a license key anytime to keep all your data and unlock permanent access.
+                    Your trial includes every feature. Enter a license key anytime to keep all your data and unlock permanent access.
                   </p>
                 </div>
               </div>
@@ -2671,7 +2661,7 @@ export default function SettingsPage() {
 
               <button
                 className="btn-secondary btn-sm gap-1.5 w-full"
-                onClick={() => window.api.shell.openExternal('https://pocketchart.lemonsqueezy.com/checkout/buy/2bf13837-fcfc-4ae4-b4cd-56cf4802f739')}
+                onClick={() => window.api.shell.openExternal(PURCHASE_URL)}
               >
                 Buy PocketChart
               </button>
@@ -2716,7 +2706,7 @@ export default function SettingsPage() {
 
               <button
                 className="btn-secondary btn-sm gap-1.5 w-full"
-                onClick={() => window.api.shell.openExternal('https://pocketchart.lemonsqueezy.com/checkout/buy/2bf13837-fcfc-4ae4-b4cd-56cf4802f739')}
+                onClick={() => window.api.shell.openExternal(PURCHASE_URL)}
               >
                 Buy PocketChart
               </button>

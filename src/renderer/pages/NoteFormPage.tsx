@@ -3299,7 +3299,7 @@ export default function NoteFormPage() {
             {showProNudge && (
               <div className="flex items-center justify-between px-4 py-2.5 mb-8 rounded-lg bg-[var(--color-primary)]/5 border border-[var(--color-primary)]/20">
                 <p className="text-xs text-[var(--color-text-secondary)]">
-                  Pro tip: PocketChart Pro can auto-generate skilled documentation from quick taps.
+                  Tip: PocketChart can auto-generate skilled documentation from quick taps.
                 </p>
                 <button
                   className="text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text)] ml-4 flex-shrink-0"

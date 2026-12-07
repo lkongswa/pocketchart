@@ -1,5 +1,6 @@
 import React from 'react';
 import { Clock, Key, ExternalLink, X } from 'lucide-react';
+import { PURCHASE_URL } from '../../shared/types';
 
 interface TrialExpiredModalProps {
   onClose: () => void;
@@ -60,7 +61,7 @@ export default function TrialExpiredModal({ onClose }: TrialExpiredModalProps) {
           <button
             className="btn-secondary w-full gap-2"
             onClick={() => {
-              window.api.shell.openExternal('https://pocketchart.lemonsqueezy.com/checkout/buy/2bf13837-fcfc-4ae4-b4cd-56cf4802f739');
+              window.api.shell.openExternal(PURCHASE_URL);
             }}
           >
             <ExternalLink className="w-4 h-4" />
