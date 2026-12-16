@@ -38,6 +38,7 @@
       "dist/**/*",
       "build/icon.ico",
       "build/icon.png",
+      "build/forms/**",
       "node_modules/**/*",
       "!node_modules/**/*.{ts,tsx,map,md}",
       "!node_modules/**/test/**",

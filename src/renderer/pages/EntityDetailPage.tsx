@@ -1,9 +1,9 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft, Building2, Plus, Trash2, DollarSign, FileText, FolderOpen,
-  Upload, Eye, Edit, Phone, Mail, MapPin, Calendar, CheckSquare, Square,
-  FileCheck, RefreshCw, Receipt, ChevronDown, ChevronLeft, ChevronRight, Download, Send,
+  Upload, Eye, Edit, Mail, Calendar, CheckSquare, Square, Settings, X,
+  FileCheck, RefreshCw, Receipt, ChevronDown, ChevronRight, Download, Send,
   UserPlus, Pencil, Paperclip, ShieldAlert,
 } from 'lucide-react';
 import type { ContractedEntity, EntityFeeSchedule, EntityDocument, EntityDocumentCategory, Appointment, AppointmentStatus, Invoice, InvoiceItem, InvoiceStatus, ContractorPatient } from '@shared/types';
@@ -11,9 +11,10 @@ import EntityFormModal from '../components/EntityFormModal';
 import AppointmentModal from '../components/AppointmentModal';
 import ContractorPatientEditModal from '../components/ContractorPatientEditModal';
 import EmailComposeModal from '../components/EmailComposeModal';
+import ContractInvoiceViewModal from '../components/ContractInvoiceViewModal';
 import { useSectionColor } from '../hooks/useSectionColor';
 
-type Tab = 'overview' | 'appointments' | 'invoices';
+type Tab = 'appointments' | 'invoices';
 
 const formatCurrency = (amount: number) =>
   new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amount);
@@ -61,7 +62,7 @@ const EntityDetailPage: React.FC = () => {
   const entityId = Number(id);
 
   const [entity, setEntity] = useState<ContractedEntity | null>(null);
-  const [tab, setTab] = useState<Tab>('overview');
+  const [tab, setTab] = useState<Tab>('appointments');
   const [loading, setLoading] = useState(true);
   const [editModalOpen, setEditModalOpen] = useState(false);
 
@@ -84,7 +85,7 @@ const EntityDetailPage: React.FC = () => {
   const [selectedApptIds, setSelectedApptIds] = useState<Set<number>>(new Set());
   const [bulkStatus, setBulkStatus] = useState<AppointmentStatus | ''>('');
   const [applyingBulk, setApplyingBulk] = useState(false);
-  const [apptFilter, setApptFilter] = useState<'unbilled' | 'all' | 'invoiced'>('unbilled');
+  const [apptFilter, setApptFilter] = useState<'unbilled' | 'all'>('unbilled');
   const [apptTimeFilter, setApptTimeFilter] = useState<ApptTimeFilter>('all');
   const [apptRangeStart, setApptRangeStart] = useState('');
   const [apptRangeEnd, setApptRangeEnd] = useState('');
@@ -124,11 +125,15 @@ const EntityDetailPage: React.FC = () => {
   const [emailLoading, setEmailLoading] = useState(false);
   const [emailSending, setEmailSending] = useState(false);
 
-  // Overview pipeline stats (all appts, loaded on mount)
+  // Every visit for this agency (loaded on mount) — finds patients with nothing scheduled.
   const [overviewAppts, setOverviewAppts] = useState<Appointment[]>([]);
-  const [overviewMonth, setOverviewMonth] = useState<string>(() => new Date().toISOString().slice(0, 7)); // 'YYYY-MM'
-  const [showScheduledList, setShowScheduledList] = useState(true);
-  const [showCompletedList, setShowCompletedList] = useState(true);
+  // The invoice just created from the visit list — offered for sending right there.
+  const [createdInvoice, setCreatedInvoice] = useState<Invoice | null>(null);
+  // The invoice being looked at (read-only pop-up listing its visits).
+  const [viewingInvoiceId, setViewingInvoiceId] = useState<number | null>(null);
+  // Month to bring into view on arrival (Contracts page → a "Not invoiced" cell).
+  const [searchParams] = useSearchParams();
+  const focusMonth = searchParams.get('month') || '';
   const [showUnscheduled, setShowUnscheduled] = useState(false);
 
   // Modal state
@@ -180,10 +185,7 @@ const EntityDetailPage: React.FC = () => {
   const loadAppointments = useCallback(async () => {
     setApptLoading(true);
     try {
-      const filterArg =
-        apptFilter === 'unbilled' ? { invoiced: false } :
-        apptFilter === 'invoiced' ? { invoiced: true } :
-        undefined;
+      const filterArg = apptFilter === 'unbilled' ? { invoiced: false } : undefined;
       const data = await window.api.contractedEntities.listAppointments(entityId, filterArg);
       setAppointments(data);
       setSelectedApptIds(new Set());
@@ -222,20 +224,14 @@ const EntityDetailPage: React.FC = () => {
     } catch { /* non-critical */ }
   }, [entityId]);
 
-  const handleQuickStatusChange = useCallback(async (appt: Appointment, newStatus: 'scheduled' | 'completed') => {
-    try {
-      await window.api.appointments.update(appt.id, { ...appt, status: newStatus });
-      setOverviewAppts(prev => prev.map(a => a.id === appt.id ? { ...a, status: newStatus } : a));
-    } catch (err) { console.error('Status update failed:', err); }
-  }, []);
-
   useEffect(() => {
     loadEntity();
     loadFeeSchedule();
     loadDocuments();
     loadOverviewAppts();
+    loadInvoices();
     window.api.practice.get().then((p: any) => setPracticeName(p?.name || '')).catch(() => {});
-  }, [loadEntity, loadFeeSchedule, loadDocuments, loadOverviewAppts]);
+  }, [loadEntity, loadFeeSchedule, loadDocuments, loadOverviewAppts, loadInvoices]);
 
   useEffect(() => {
     if (tab === 'appointments') {
@@ -260,6 +256,17 @@ const EntityDetailPage: React.FC = () => {
       return () => clearTimeout(t);
     }
   }, [toast]);
+
+  // Arriving from a "Not invoiced" month on the Contracts page: bring that month into view (once).
+  const scrolledToMonth = useRef(false);
+  useEffect(() => {
+    if (!focusMonth || scrolledToMonth.current || apptLoading || appointments.length === 0) return;
+    const row = document.querySelector(`[data-month="${focusMonth.replace(/[^0-9-]/g, '')}"]`);
+    if (row) {
+      scrolledToMonth.current = true;
+      row.scrollIntoView({ block: 'center' });
+    }
+  }, [focusMonth, apptLoading, appointments]);
 
   const handleAddFeeEntry = async () => {
     if (!feeServiceType.trim() || !feeRate) return;
@@ -327,8 +334,8 @@ const EntityDetailPage: React.FC = () => {
   };
 
   const toggleAllAppts = () => {
-    const uninvoiced = filterApptsByTime(appointments, apptTimeFilter, apptRangeStart, apptRangeEnd)
-      .filter((a) => !a.contract_invoice_id);
+    // Only rows that are on screen — never roll a hidden visit into an invoice.
+    const uninvoiced = visibleAppointments.filter((a) => !a.contract_invoice_id);
     if (selectedApptIds.size === uninvoiced.length) {
       setSelectedApptIds(new Set());
     } else {
@@ -614,10 +621,10 @@ const EntityDetailPage: React.FC = () => {
   const handleFinalizeInvoice = async (inv: Invoice) => {
     try {
       await window.api.invoices.update(inv.id, { ...inv, status: 'sent' });
-      setToast(`Invoice ${inv.invoice_number} finalized`);
+      setToast(`Invoice ${inv.invoice_number} marked as sent — nothing was emailed`);
       loadInvoices();
     } catch (err: any) {
-      setToast(err?.message || 'Failed to finalize invoice');
+      setToast(err?.message || 'Failed to mark the invoice as sent');
     }
   };
 
@@ -686,6 +693,8 @@ const EntityDetailPage: React.FC = () => {
     try {
       await window.api.invoices.delete(invoiceId);
       setDeletingInvoiceId(null);
+      setCreatedInvoice((c) => (c?.id === invoiceId ? null : c));
+      loadOverviewAppts();
       loadInvoices();
       // Refresh appointments so they show as uninvoiced again
       loadAppointments();
@@ -695,22 +704,25 @@ const EntityDetailPage: React.FC = () => {
     }
   };
 
-  const handleGenerateInvoice = async () => {
-    if (!selectedApptIds.size) return;
+  const createInvoiceFor = async (apptIds: number[]) => {
+    if (!apptIds.length) return;
     setGeneratingInvoice(true);
     try {
-      await window.api.contractedEntities.createInvoiceFromAppointments(
-        entityId, Array.from(selectedApptIds), invoiceDate
+      const inv = await window.api.contractedEntities.createInvoiceFromAppointments(
+        entityId, apptIds, invoiceDate
       );
-      setToast(`Invoice created for ${selectedApptIds.size} appointment${selectedApptIds.size > 1 ? 's' : ''}`);
+      setToast(`Invoice created for ${apptIds.length} visit${apptIds.length > 1 ? 's' : ''}`);
+      setCreatedInvoice((inv as Invoice) || null);
       loadAppointments();
-      if (tab === 'invoices') loadInvoices();
+      loadInvoices();
+      loadOverviewAppts();
     } catch (err: any) {
       setToast(err?.message || 'Failed to create invoice');
     } finally {
       setGeneratingInvoice(false);
     }
   };
+  const handleGenerateInvoice = () => createInvoiceFor(Array.from(selectedApptIds));
 
   if (loading) {
     return (
@@ -732,7 +744,6 @@ const EntityDetailPage: React.FC = () => {
   }
 
   const tabs: { key: Tab; label: string; icon: React.ElementType }[] = [
-    { key: 'overview',     label: 'Overview',      icon: Building2 },
     { key: 'appointments', label: 'Appointments',  icon: Calendar },
     { key: 'invoices',     label: 'Invoices',      icon: Receipt },
   ];
@@ -744,11 +755,144 @@ const EntityDetailPage: React.FC = () => {
     return a.entity_rate || 0;
   };
 
-  const visibleAppointments = filterApptsByTime(appointments, apptTimeFilter, apptRangeStart, apptRangeEnd);
+  // "Not invoiced" is the to-do list for billing, so visits that haven't happened yet stay out of it
+  // (they're under "All visits"), and neither do cancelled / no-show visits this contract doesn't
+  // charge for. A past visit still marked scheduled stays in — it needs a status.
+  const todayIso = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
+  const isUpcoming = (a: Appointment): boolean => a.status === 'scheduled' && (a.scheduled_date || '') > todayIso;
+  const isNoCharge = (a: Appointment): boolean =>
+    (a.status === 'cancelled' || a.status === 'no-show') && effectiveRate(a) === 0;
+  const inDateRange = filterApptsByTime(appointments, apptTimeFilter, apptRangeStart, apptRangeEnd);
+  const visibleAppointments = inDateRange
+    .filter((a) => apptFilter !== 'unbilled' || !(isUpcoming(a) || isNoCharge(a)));
   const uninvoicedAppts = visibleAppointments.filter((a) => !a.contract_invoice_id);
   const selectedTotal = visibleAppointments
     .filter((a) => selectedApptIds.has(a.id))
     .reduce((sum, a) => sum + effectiveRate(a), 0);
+
+  // A visit that can go on an invoice now: done (or a cancelled / no-show visit this
+  // contract charges a fee for) and not on an invoice yet. Scheduled visits are not.
+  const isBillable = (a: Appointment): boolean =>
+    !a.contract_invoice_id &&
+    (a.status === 'completed' || ((a.status === 'cancelled' || a.status === 'no-show') && effectiveRate(a) > 0));
+
+  // Which invoices already cover visits in each month — shown on the month's heading so the
+  // visits left over can be compared with what was billed. month → invoice id → visits on it.
+  const invoicesByMonth = (() => {
+    const map = new Map<string, Map<number, number>>();
+    const bump = (month: string, invId: number, n: number) => {
+      if (!month) return;
+      const inner = map.get(month) || new Map<number, number>();
+      inner.set(invId, (inner.get(invId) || 0) + n);
+      map.set(month, inner);
+    };
+    const linked = new Set<number>();
+    for (const a of overviewAppts) {
+      if (!a.contract_invoice_id) continue;
+      linked.add(a.contract_invoice_id);
+      bump((a.scheduled_date || '').slice(0, 7), a.contract_invoice_id, 1);
+    }
+    // Invoices with no visit linked to them: place them by the dates on their lines.
+    for (const inv of invoices) {
+      if (linked.has(inv.id)) continue;
+      const first = (inv.first_service_date || inv.invoice_date || '').slice(0, 7);
+      const last = (inv.last_service_date || inv.first_service_date || inv.invoice_date || '').slice(0, 7);
+      let cur = first;
+      for (let i = 0; cur && cur <= last && i < 24; i++) {
+        bump(cur, inv.id, 0);
+        const [y, m] = cur.split('-').map(Number);
+        cur = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
+      }
+    }
+    return map;
+  })();
+
+  // The visit list, grouped by month: newest month first, visits in date order inside it.
+  const monthGroups = (() => {
+    const byMonth = new Map<string, Appointment[]>();
+    for (const a of visibleAppointments) {
+      const key = (a.scheduled_date || '').slice(0, 7) || 'undated';
+      const list = byMonth.get(key);
+      if (list) list.push(a); else byMonth.set(key, [a]);
+    }
+    return Array.from(byMonth.entries())
+      .sort((x, y) => y[0].localeCompare(x[0]))
+      .map(([key, list]) => {
+        const appts = list.slice().sort((x, y) =>
+          `${x.scheduled_date} ${x.scheduled_time || ''}`.localeCompare(`${y.scheduled_date} ${y.scheduled_time || ''}`));
+        const [y, m] = key.split('-').map(Number);
+        const first = y && m ? new Date(y, m - 1, 1) : null;
+        const billable = appts.filter(isBillable);
+        const parts: string[] = [];
+        const invoicedCount = appts.filter((a) => a.contract_invoice_id).length;
+        const upcomingCount = appts.filter(isUpcoming).length;
+        const notMarkedCount = appts.filter((a) => a.status === 'scheduled' && !isUpcoming(a)).length;
+        const skippedCount = appts.filter((a) =>
+          !a.contract_invoice_id && (a.status === 'cancelled' || a.status === 'no-show') && effectiveRate(a) === 0).length;
+        if (billable.length) parts.push(`${billable.length} to invoice`);
+        if (invoicedCount) parts.push(`${invoicedCount} invoiced`);
+        if (notMarkedCount) parts.push(`${notMarkedCount} not marked done yet`);
+        if (upcomingCount) parts.push(`${upcomingCount} upcoming`);
+        if (skippedCount) parts.push(`${skippedCount} cancelled or no-show`);
+        return {
+          key,
+          appts,
+          billable,
+          // Past visits still marked scheduled — they need a status before they can be invoiced.
+          notMarked: appts.filter((a) => a.status === 'scheduled' && !isUpcoming(a)),
+          // Invoices that already hold visits from this month.
+          invoicesHere: Array.from((invoicesByMonth.get(key) || new Map<number, number>()).entries())
+            .map(([invId, count]) => ({ inv: invoices.find((i) => i.id === invId), count }))
+            .filter((x): x is { inv: Invoice; count: number } => Boolean(x.inv))
+            .sort((x, y) => (x.inv.invoice_date || '').localeCompare(y.inv.invoice_date || '')),
+          label: first ? first.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) : 'No date',
+          monthName: first ? first.toLocaleDateString('en-US', { month: 'long' }) : 'these',
+          billableTotal: billable.reduce((sum, a) => sum + effectiveRate(a), 0),
+          summary: parts.join(' · '),
+        };
+      });
+  })();
+
+  // Mark a month's past, still-scheduled visits as completed in one go, so the month can be invoiced.
+  const markVisitsDone = async (list: Appointment[], monthName: string) => {
+    if (!list.length) return;
+    setApplyingBulk(true);
+    try {
+      for (const appt of list) {
+        await window.api.appointments.update(appt.id, { ...appt, status: 'completed' });
+      }
+      setToast(`Marked ${list.length} ${monthName} visit${list.length === 1 ? '' : 's'} as completed`);
+      await loadAppointments();
+      loadOverviewAppts();
+    } catch (err) {
+      console.error('Marking visits completed failed:', err);
+      setToast('Could not mark some visits as completed');
+      loadAppointments();
+    } finally {
+      setApplyingBulk(false);
+    }
+  };
+
+  const toggleMonth = (ids: number[]) => {
+    setSelectedApptIds((prev) => {
+      const next = new Set(prev);
+      const allIn = ids.every((id) => next.has(id));
+      for (const id of ids) { if (allIn) next.delete(id); else next.add(id); }
+      return next;
+    });
+  };
+
+  const invoiceNumberById = new Map(invoices.map((i) => [i.id, i.invoice_number]));
+  // The invoice just created, with whatever has happened to it since (emailed, status).
+  const bannerInvoice = createdInvoice
+    ? (invoices.find((i) => i.id === createdInvoice.id) || createdInvoice)
+    : null;
+
+  const formatVisitDate = (iso: string): string => {
+    const [y, m, d] = (iso || '').split('-').map(Number);
+    if (!y || !m || !d) return iso || '—';
+    return new Date(y, m - 1, d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  };
 
   return (
     <div className="p-6">
@@ -806,8 +950,13 @@ const EntityDetailPage: React.FC = () => {
           <button className="btn-ghost btn-sm" onClick={() => setShowDocsModal(true)} title="Documents">
             <FolderOpen size={16} />
           </button>
-          <button className="btn-secondary btn-sm gap-1.5" onClick={() => setEditModalOpen(true)}>
-            <Edit size={14} /> Edit
+          <button
+            className="btn-secondary btn-sm gap-1.5"
+            onClick={() => setEditModalOpen(true)}
+            title="Agency settings: contact, billing address, invoice cycle, documentation"
+            aria-label="Agency settings"
+          >
+            <Settings size={14} /> Settings
           </button>
           <button className="btn-danger btn-sm gap-1.5" onClick={handleDeleteEntity}>
             <Trash2 size={14} /> Archive
@@ -835,289 +984,6 @@ const EntityDetailPage: React.FC = () => {
           );
         })}
       </div>
-
-      {/* ── Overview Tab ── */}
-      {tab === 'overview' && (() => {
-        // Compute pipeline stats for the selected month
-        const monthAppts = overviewAppts.filter((a) => a.scheduled_date.startsWith(overviewMonth));
-        const scheduled  = monthAppts.filter((a) => a.status === 'scheduled');
-        const completed  = monthAppts.filter((a) => a.status === 'completed');
-        const invoiced   = completed.filter((a) => Boolean(a.contract_invoice_id));
-        const unbilled   = completed.filter((a) => !a.contract_invoice_id);
-        const noShow     = monthAppts.filter((a) => a.status === 'no-show');
-
-        const totalRevenue  = completed.reduce((s, a) => s + (a.entity_rate || 0), 0);
-        const invoicedVal   = invoiced.reduce((s, a) => s + (a.entity_rate || 0), 0);
-        const unbilledVal   = unbilled.reduce((s, a) => s + (a.entity_rate || 0), 0);
-        const scheduledVal  = scheduled.reduce((s, a) => s + (a.entity_rate || 0), 0);
-        const totalVisits   = monthAppts.filter((a) => a.status !== 'cancelled').length;
-        const completionPct = totalVisits > 0 ? Math.round((completed.length / totalVisits) * 100) : 0;
-        const invoicedPct   = completed.length > 0 ? Math.round((invoiced.length / completed.length) * 100) : 0;
-
-        // Month display helpers
-        const [yr, mo] = overviewMonth.split('-').map(Number);
-        const monthLabel = new Date(yr, mo - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-        const prevMonth = mo === 1 ? `${yr - 1}-12` : `${yr}-${String(mo - 1).padStart(2, '0')}`;
-        const nextMonth = mo === 12 ? `${yr + 1}-01` : `${yr}-${String(mo + 1).padStart(2, '0')}`;
-        const isCurrentMonth = overviewMonth === new Date().toISOString().slice(0, 7);
-
-        return (
-          <div className="space-y-5">
-            {/* Month navigator */}
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-[var(--color-text)]">Revenue Pipeline</h3>
-              <div className="flex items-center gap-0.5 rounded-lg border border-[var(--color-border)] p-0.5">
-                <button
-                  type="button"
-                  className="flex items-center justify-center w-8 h-8 rounded-md text-[var(--color-text-secondary)] hover:bg-[var(--color-bg)] hover:text-[var(--color-text)] transition-colors"
-                  onClick={() => setOverviewMonth(prevMonth)}
-                  title="Previous month"
-                  aria-label="Previous month"
-                >
-                  <ChevronLeft size={18} />
-                </button>
-                <span className="text-sm font-semibold text-[var(--color-text)] min-w-[130px] text-center tabular-nums">{monthLabel}</span>
-                <button
-                  type="button"
-                  className="flex items-center justify-center w-8 h-8 rounded-md text-[var(--color-text-secondary)] hover:bg-[var(--color-bg)] hover:text-[var(--color-text)] transition-colors disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--color-text-secondary)] disabled:cursor-not-allowed"
-                  onClick={() => setOverviewMonth(nextMonth)}
-                  disabled={isCurrentMonth}
-                  title={isCurrentMonth ? 'Already at current month' : 'Next month'}
-                  aria-label="Next month"
-                >
-                  <ChevronRight size={18} />
-                </button>
-              </div>
-            </div>
-
-            {/* Two-card pipeline layout */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-
-              {/* Visits card */}
-              <div className="card overflow-hidden">
-                <div className="px-5 py-4 flex items-center gap-2 border-b border-[var(--color-border)]">
-                  <Calendar size={15} className="text-[var(--color-text-secondary)]" />
-                  <span className="text-sm font-semibold text-[var(--color-text)]">Visits</span>
-                </div>
-                <div className="grid grid-cols-2 divide-x divide-[var(--color-border)]">
-                  {/* Scheduled column */}
-                  <div className="flex flex-col">
-                    <div className="px-5 py-4 border-l-2 border-l-blue-400">
-                      <p className="text-xs font-medium text-blue-600 mb-1">Scheduled</p>
-                      <p className="text-xl font-bold text-[var(--color-text)]">
-                        {scheduledVal > 0 ? formatCurrency(scheduledVal) : '—'}
-                      </p>
-                      <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">
-                        {scheduled.length} {scheduled.length === 1 ? 'visit' : 'visits'}
-                      </p>
-                    </div>
-                    {scheduled.length > 0 && (
-                      <>
-                        <button
-                          className="px-5 py-2.5 flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] border-t border-[var(--color-border)] hover:bg-[var(--color-bg)]/60 transition-colors text-left"
-                          onClick={() => setShowScheduledList(v => !v)}
-                        >
-                          {showScheduledList
-                            ? <ChevronDown size={13} />
-                            : <ChevronRight size={13} />}
-                          {scheduled.length} scheduled
-                        </button>
-                        {showScheduledList && scheduled.map((appt) => (
-                          <div key={appt.id} className="flex items-center justify-between px-5 py-2.5 border-t border-[var(--color-border)] hover:bg-[var(--color-bg)]/50 transition-colors">
-                            <div className="min-w-0">
-                              <p className="text-sm font-medium text-[var(--color-text)] truncate">
-                                {appt.contractor_patient_name || appt.patient_name || '—'}
-                              </p>
-                              <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">
-                                {appt.scheduled_date}{appt.entity_rate ? ` · ${formatCurrency(appt.entity_rate)}` : ''}
-                              </p>
-                            </div>
-                            <button
-                              onClick={() => handleQuickStatusChange(appt, 'completed')}
-                              className="flex-shrink-0 ml-3 text-[var(--color-text-secondary)] hover:text-emerald-500 transition-colors"
-                              title="Mark as completed"
-                            >
-                              <Square size={15} />
-                            </button>
-                          </div>
-                        ))}
-                      </>
-                    )}
-                  </div>
-
-                  {/* Completed column */}
-                  <div className="flex flex-col">
-                    <div className="px-5 py-4 border-l-2 border-l-emerald-400">
-                      <p className="text-xs font-medium text-emerald-600 mb-1">Completed</p>
-                      <p className="text-xl font-bold text-[var(--color-text)]">
-                        {totalRevenue > 0 ? formatCurrency(totalRevenue) : '—'}
-                      </p>
-                      <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">
-                        {completed.length > 0
-                          ? `${completed.length} ${completed.length === 1 ? 'visit' : 'visits'}${completionPct < 100 ? `, ${completionPct}%` : ''}`
-                          : 'none yet'}
-                      </p>
-                    </div>
-                    {completed.length > 0 && (
-                      <>
-                        <button
-                          className="px-5 py-2.5 flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] border-t border-[var(--color-border)] hover:bg-[var(--color-bg)]/60 transition-colors text-left"
-                          onClick={() => setShowCompletedList(v => !v)}
-                        >
-                          {showCompletedList
-                            ? <ChevronDown size={13} />
-                            : <ChevronRight size={13} />}
-                          {completed.length} completed
-                        </button>
-                        {showCompletedList && completed.map((appt) => (
-                          <div key={appt.id} className="flex items-center justify-between px-5 py-2.5 border-t border-[var(--color-border)] hover:bg-[var(--color-bg)]/50 transition-colors">
-                            <div className="min-w-0">
-                              <p className="text-sm font-medium text-[var(--color-text)] truncate">
-                                {appt.contractor_patient_name || appt.patient_name || '—'}
-                              </p>
-                              <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">
-                                {appt.scheduled_date}
-                                {appt.contract_invoice_id
-                                  ? ' · Invoiced'
-                                  : appt.entity_rate ? ` · ${formatCurrency(appt.entity_rate)}` : ''}
-                              </p>
-                            </div>
-                            <button
-                              onClick={() => handleQuickStatusChange(appt, 'scheduled')}
-                              className="flex-shrink-0 ml-3 text-emerald-500 hover:text-[var(--color-text-secondary)] transition-colors"
-                              title="Move back to scheduled"
-                            >
-                              <CheckSquare size={15} />
-                            </button>
-                          </div>
-                        ))}
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                {totalVisits === 0 && (
-                  <p className="px-5 py-4 text-sm text-[var(--color-text-secondary)] border-t border-[var(--color-border)]">
-                    No appointments in {monthLabel}.
-                  </p>
-                )}
-              </div>
-
-              {/* Billing card */}
-              <div className="card overflow-hidden">
-                <div className="px-5 py-4 flex items-center gap-2 border-b border-[var(--color-border)]">
-                  <DollarSign size={15} className="text-[var(--color-text-secondary)]" />
-                  <span className="text-sm font-semibold text-[var(--color-text)]">Billing</span>
-                </div>
-                <div className="grid grid-cols-2 divide-x divide-[var(--color-border)]">
-                  <div className="px-5 py-4 border-l-2 border-l-amber-400">
-                    <p className="text-xs font-medium text-amber-600 mb-1">Unbilled</p>
-                    <p className="text-xl font-bold text-[var(--color-text)]">
-                      {unbilledVal > 0 ? formatCurrency(unbilledVal) : '—'}
-                    </p>
-                    <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">
-                      {unbilled.length} ready
-                    </p>
-                  </div>
-                  <div className="px-5 py-4 border-l-2 border-l-purple-400">
-                    <p className="text-xs font-medium text-purple-600 mb-1">Invoiced</p>
-                    <p className="text-xl font-bold text-[var(--color-text)]">
-                      {invoicedVal > 0 ? formatCurrency(invoicedVal) : '—'}
-                    </p>
-                    <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">
-                      {invoiced.length} sent
-                    </p>
-                  </div>
-                </div>
-                <div className="px-5 py-4 border-t border-[var(--color-border)]">
-                  {unbilled.length === 0 && invoiced.length === 0 ? (
-                    <p className="text-sm text-[var(--color-text-secondary)] text-center py-2">Nothing ready to bill yet</p>
-                  ) : (
-                    <div className="space-y-2">
-                      {unbilled.length > 0 && (
-                        <div>
-                          <div className="flex justify-between text-xs text-[var(--color-text-secondary)] mb-1">
-                            <span>Revenue invoiced</span>
-                            <span>{formatCurrency(invoicedVal)} / {formatCurrency(totalRevenue)}</span>
-                          </div>
-                          <div className="h-1.5 bg-[var(--color-bg)] rounded-full overflow-hidden">
-                            <div className="h-full bg-purple-400 rounded-full transition-all"
-                              style={{ width: totalRevenue > 0 ? `${Math.round((invoicedVal / totalRevenue) * 100)}%` : '0%' }} />
-                          </div>
-                        </div>
-                      )}
-                      {noShow.length > 0 && (
-                        <p className="text-xs text-[var(--color-text-secondary)]">
-                          {noShow.length} no-show{noShow.length > 1 ? 's' : ''} this month
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Contact + billing details row */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <div className="card p-5 space-y-3">
-                <h3 className="section-title">Contact</h3>
-                {entity.contact_phone && (
-                  <div className="flex items-center gap-2 text-sm">
-                    <Phone size={14} className="text-[var(--color-text-secondary)]" />
-                    {entity.contact_phone}
-                  </div>
-                )}
-                {entity.contact_email && (
-                  <div className="flex items-center gap-2 text-sm">
-                    <Mail size={14} className="text-[var(--color-text-secondary)]" />
-                    {entity.contact_email}
-                  </div>
-                )}
-                {(entity.billing_address_street || entity.billing_address_city) && (
-                  <div className="flex items-start gap-2 text-sm">
-                    <MapPin size={14} className="text-[var(--color-text-secondary)] mt-0.5" />
-                    <div>
-                      {entity.billing_address_street && <p>{entity.billing_address_street}</p>}
-                      <p>{[entity.billing_address_city, entity.billing_address_state, entity.billing_address_zip].filter(Boolean).join(', ')}</p>
-                    </div>
-                  </div>
-                )}
-                {entity.notes && (
-                  <div className="border-t border-[var(--color-border)] pt-3">
-                    <p className="text-xs font-medium text-[var(--color-text-secondary)] mb-1">Notes</p>
-                    <p className="text-sm text-[var(--color-text)]">{entity.notes}</p>
-                  </div>
-                )}
-              </div>
-              <div className="card p-5 space-y-3">
-                <h3 className="section-title">Billing Settings</h3>
-                <div className="flex items-center justify-between">
-                  <span className="text-sm text-[var(--color-text-secondary)]">Invoice Cycle</span>
-                  <span className="text-sm font-medium text-[var(--color-text)]">
-                    {BILLING_CYCLE_LABELS[entity.billing_cycle] || 'Monthly'}
-                    {entity.billing_cycle === 'monthly' && ` (day ${entity.billing_day})`}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-sm text-[var(--color-text-secondary)]">Documentation</span>
-                  <span className={`text-sm font-medium ${entity.requires_notes ? 'text-blue-600' : 'text-[var(--color-text)]'}`}>
-                    {entity.requires_notes ? 'In PocketChart' : 'External system'}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-sm text-[var(--color-text-secondary)]">Fee Entries</span>
-                  <span className="text-sm font-medium text-[var(--color-text)]">{feeSchedule.length}</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-sm text-[var(--color-text-secondary)]">Documents</span>
-                  <span className="text-sm font-medium text-[var(--color-text)]">{documents.length}</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-
 
       {/* ── Appointments Tab ── */}
       {tab === 'appointments' && (() => {
@@ -1148,27 +1014,26 @@ const EntityDetailPage: React.FC = () => {
             <div className="flex items-center gap-3">
               <h3 className="section-title">Appointments</h3>
               <div className="inline-flex items-center rounded-full border border-[var(--color-border)] bg-[var(--color-bg)] p-0.5">
-                {(['unbilled', 'all', 'invoiced'] as const).map((opt) => (
+                {(['unbilled', 'all'] as const).map((opt) => (
                   <button
                     key={opt}
                     className={`text-xs px-2.5 py-1 rounded-full transition-colors capitalize ${
                       apptFilter === opt
-                        ? opt === 'invoiced'
-                          ? 'bg-purple-100 text-purple-700'
-                          : opt === 'all'
+                        ? opt === 'all'
                           ? 'bg-white text-[var(--color-text)] shadow-sm'
                           : 'bg-amber-100 text-amber-700'
                         : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text)]'
                     }`}
                     onClick={() => setApptFilter(opt)}
+                    title={opt === 'unbilled' ? 'Visits that have happened and are not on an invoice yet' : 'Every visit, including upcoming and already invoiced'}
                   >
-                    {opt === 'unbilled' ? 'Unbilled only' : opt === 'invoiced' ? 'Invoiced only' : 'All'}
+                    {opt === 'unbilled' ? 'Not invoiced' : 'All visits'}
                   </button>
                 ))}
               </div>
               {/* Time-range filter — narrow to a month (e.g. last month, to invoice it) or a custom range */}
               <div className="inline-flex items-center rounded-full border border-[var(--color-border)] bg-[var(--color-bg)] p-0.5">
-                {([['this_month', 'This month'], ['last_month', 'Last month'], ['all', 'All time'], ['custom', 'Custom']] as const).map(([key, label]) => (
+                {([['all', 'All time'], ['this_month', 'This month'], ['last_month', 'Last month'], ['custom', 'Custom']] as const).map(([key, label]) => (
                   <button
                     key={key}
                     className={`text-xs px-2.5 py-1 rounded-full transition-colors ${
@@ -1262,16 +1127,46 @@ const EntityDetailPage: React.FC = () => {
             })()}
           </div>
 
+          {bannerInvoice && (() => {
+            const emailedAt = (bannerInvoice as any).emailed_at as string | undefined;
+            const emailedTo = (bannerInvoice as any).emailed_to as string | undefined;
+            return (
+              <div className="card mb-4 px-4 py-3 flex items-center gap-3 flex-wrap border-emerald-200 bg-emerald-50/60" data-entity="invoice-created">
+                <FileCheck size={16} className="text-emerald-600 flex-shrink-0" />
+                <div className="text-sm text-[var(--color-text)]">
+                  <span className="font-semibold">Invoice {bannerInvoice.invoice_number} created</span>
+                  {' · '}{formatCurrency(bannerInvoice.total_amount)}
+                  {' · '}
+                  {emailedAt
+                    ? <span className="text-emerald-700">Emailed{emailedTo ? ` to ${emailedTo}` : ''}</span>
+                    : <span className="text-[var(--color-text-secondary)]">Not sent yet</span>}
+                </div>
+                <div className="ml-auto flex items-center gap-2">
+                  <button className={`${emailedAt ? 'btn-secondary' : 'btn-primary'} btn-sm gap-1.5`} onClick={() => openEmailInvoice(bannerInvoice)}>
+                    <Mail size={13} /> {emailedAt ? 'Email again' : 'Email to agency'}
+                  </button>
+                  <button className="btn-secondary btn-sm gap-1.5" onClick={() => handleDownloadInvoice(bannerInvoice.id)}>
+                    <Download size={13} /> PDF
+                  </button>
+                  <button className="btn-ghost btn-sm" onClick={() => setViewingInvoiceId(bannerInvoice.id)}>View</button>
+                  <button className="btn-ghost btn-sm" onClick={() => setTab('invoices')}>See in Invoices</button>
+                  <button className="btn-ghost btn-sm p-1" onClick={() => setCreatedInvoice(null)} aria-label="Dismiss" title="Dismiss">
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
           {apptLoading ? (
             <div className="card p-8 text-center text-[var(--color-text-secondary)]">Loading appointments…</div>
           ) : visibleAppointments.length === 0 ? (
             <div className="card p-8 text-center">
               <Calendar size={32} className="mx-auto text-[var(--color-text-secondary)] mb-3 opacity-40" />
               <p className="text-sm text-[var(--color-text-secondary)]">
-                {appointments.length > 0
+                {appointments.length > 0 && inDateRange.length === 0
                   ? 'No appointments in this date range. Try a different month or "All time".'
-                  : apptFilter === 'unbilled' ? 'No unbilled appointments. All caught up!'
-                  : apptFilter === 'invoiced' ? 'No invoiced appointments yet.'
+                  : apptFilter === 'unbilled' ? 'Nothing waiting to be invoiced. All caught up! Upcoming and no-charge visits are under "All visits".'
                   : 'No appointments found.'}
               </p>
             </div>
@@ -1297,7 +1192,77 @@ const EntityDetailPage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {visibleAppointments.map((appt) => {
+                  {monthGroups.map((group) => {
+                    const billableIds = group.billable.map((a) => a.id);
+                    const monthChecked = billableIds.length > 0 && billableIds.every((bid) => selectedApptIds.has(bid));
+                    return (
+                    <React.Fragment key={group.key}>
+                      <tr
+                        data-month={group.key}
+                        className={`border-b border-[var(--color-border)] bg-[var(--color-bg)] ${focusMonth === group.key ? 'outline outline-2 -outline-offset-2 outline-purple-300' : ''}`}
+                      >
+                        <td className="table-cell">
+                          {billableIds.length > 0 && (
+                            <button
+                              onClick={() => toggleMonth(billableIds)}
+                              title={monthChecked ? `Uncheck ${group.monthName}'s visits` : `Check every visit in ${group.monthName} that's ready to invoice`}
+                              aria-label={`Select ${group.label} visits that are ready to invoice`}
+                            >
+                              {monthChecked
+                                ? <CheckSquare size={15} className="text-[var(--color-primary)]" />
+                                : <Square size={15} className="text-[var(--color-text-secondary)]" />}
+                            </button>
+                          )}
+                        </td>
+                        <td className="table-cell" colSpan={7}>
+                          <div className="flex items-center gap-3 flex-wrap">
+                            <span className="text-sm font-semibold text-[var(--color-text)]">{group.label}</span>
+                            <span className="text-xs text-[var(--color-text-secondary)]">{group.summary}</span>
+                            {group.invoicesHere.length > 0 && (
+                              <span className="inline-flex items-center gap-1.5 flex-wrap text-xs text-[var(--color-text-secondary)]" data-entity="month-invoices">
+                                Already invoiced:
+                                {group.invoicesHere.map(({ inv, count }) => (
+                                  <button
+                                    key={inv.id}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] text-xs font-medium text-[var(--color-primary)] hover:underline"
+                                    onClick={() => setViewingInvoiceId(inv.id)}
+                                    title={`See every visit on invoice ${inv.invoice_number}`}
+                                  >
+                                    {inv.invoice_number}
+                                    {count > 0 ? ` · ${count} visit${count === 1 ? '' : 's'}` : ''}
+                                    <span className="capitalize font-normal text-[var(--color-text-secondary)]">· {inv.status}</span>
+                                  </button>
+                                ))}
+                              </span>
+                            )}
+                            {group.notMarked.length > 0 && (
+                              <button
+                                className="btn-secondary btn-sm gap-1.5 ml-auto whitespace-nowrap"
+                                onClick={() => markVisitsDone(group.notMarked, group.monthName)}
+                                disabled={applyingBulk}
+                                title={`Mark the ${group.notMarked.length} past visit${group.notMarked.length === 1 ? '' : 's'} in ${group.monthName} still showing "scheduled" as completed. For a cancelled or no-show visit, check its box and use Set status instead.`}
+                              >
+                                <FileCheck size={13} />
+                                {applyingBulk ? 'Marking…' : `Mark ${group.notMarked.length} as completed`}
+                              </button>
+                            )}
+                            {billableIds.length > 0 ? (
+                              <button
+                                className={`btn-primary btn-sm gap-1.5 whitespace-nowrap ${group.notMarked.length > 0 ? '' : 'ml-auto'}`}
+                                onClick={() => createInvoiceFor(billableIds)}
+                                disabled={generatingInvoice}
+                                title={`Create one invoice for the ${billableIds.length} visit${billableIds.length === 1 ? '' : 's'} in ${group.monthName} that ${billableIds.length === 1 ? 'is' : 'are'} done and not invoiced yet`}
+                              >
+                                <Receipt size={13} />
+                                Invoice {group.monthName} · {formatCurrency(group.billableTotal)}
+                              </button>
+                            ) : group.appts.some((a) => a.contract_invoice_id) && !group.appts.some((a) => a.status === 'scheduled') ? (
+                              <span className="ml-auto text-xs font-medium text-emerald-600">All invoiced</span>
+                            ) : null}
+                          </div>
+                        </td>
+                      </tr>
+                  {group.appts.map((appt) => {
                     const isInvoiced = Boolean(appt.contract_invoice_id);
                     const isSelected = selectedApptIds.has(appt.id);
                     return (
@@ -1318,7 +1283,7 @@ const EntityDetailPage: React.FC = () => {
                             </button>
                           )}
                         </td>
-                        <td className="table-cell font-medium">{appt.scheduled_date}</td>
+                        <td className="table-cell font-medium whitespace-nowrap" title={appt.scheduled_date}>{formatVisitDate(appt.scheduled_date)}</td>
                         <td className="table-cell text-[var(--color-text-secondary)] text-sm">
                           {(() => {
                             const [h, m] = appt.scheduled_time.split(':').map(Number);
@@ -1356,9 +1321,15 @@ const EntityDetailPage: React.FC = () => {
                         </td>
                         <td className="table-cell">
                           {isInvoiced ? (
-                            <span className="text-xs text-emerald-600 font-medium">Invoiced</span>
+                            <button
+                              className="text-xs text-emerald-600 font-medium hover:underline"
+                              onClick={(e) => { e.stopPropagation(); setViewingInvoiceId(appt.contract_invoice_id as number); }}
+                              title="See every visit on this invoice"
+                            >
+                              {invoiceNumberById.get(appt.contract_invoice_id as number) || 'Invoiced'}
+                            </button>
                           ) : (
-                            <span className="text-xs text-[var(--color-text-secondary)]">Unbilled</span>
+                            <span className="text-xs text-[var(--color-text-secondary)]">Not invoiced</span>
                           )}
                         </td>
                         <td className="table-cell text-center" onClick={(e) => e.stopPropagation()}>
@@ -1406,6 +1377,9 @@ const EntityDetailPage: React.FC = () => {
                           </div>
                         </td>
                       </tr>
+                    );
+                  })}
+                    </React.Fragment>
                     );
                   })}
                 </tbody>
@@ -1529,13 +1503,19 @@ const EntityDetailPage: React.FC = () => {
                   {invoices.map((inv) => {
                     const sc = STATUS_COLORS[inv.status] || STATUS_COLORS.draft;
                     return (
-                      <tr key={inv.id} className="border-b border-[var(--color-border)] last:border-b-0 hover:bg-[var(--color-bg)]/50">
+                      <tr
+                        key={inv.id}
+                        className="border-b border-[var(--color-border)] last:border-b-0 hover:bg-[var(--color-bg)]/50 cursor-pointer"
+                        onClick={() => setViewingInvoiceId(inv.id)}
+                        title="Click to see what's on this invoice"
+                      >
                         <td className="table-cell font-mono text-sm font-medium">{inv.invoice_number}</td>
                         <td className="table-cell text-[var(--color-text-secondary)]">{inv.invoice_date}</td>
                         <td className="table-cell">
                           <select
                             value={inv.status}
                             onChange={(e) => handleInlineStatusChange(inv, e.target.value as InvoiceStatus)}
+                            onClick={(e) => e.stopPropagation()}
                             disabled={statusUpdatingId === inv.id}
                             className={`inline-flex items-center pl-2 pr-6 py-0.5 rounded-full text-xs font-medium capitalize border-0 cursor-pointer focus:outline-none focus:ring-1 focus:ring-[var(--color-primary)] ${sc.bg} ${sc.text} appearance-none bg-no-repeat bg-right`}
                             style={{
@@ -1552,19 +1532,39 @@ const EntityDetailPage: React.FC = () => {
                             <option value="void">Void</option>
                             <option value="overdue">Overdue</option>
                           </select>
+                          {inv.status !== 'draft' && inv.status !== 'void' && (
+                            <div
+                              className={`text-[10px] mt-0.5 ${(inv as any).emailed_at ? 'text-[var(--color-text-secondary)]' : 'text-amber-700'}`}
+                              data-entity="invoice-emailed-note"
+                            >
+                              {(inv as any).emailed_at
+                                ? `Emailed ${new Date((inv as any).emailed_at).toLocaleDateString()}`
+                                : 'Not emailed from here'}
+                            </div>
+                          )}
                         </td>
                         <td className="table-cell text-right font-medium">{formatCurrency(inv.total_amount)}</td>
-                        <td className="table-cell">
+                        <td className="table-cell" onClick={(e) => e.stopPropagation()}>
                           <div className="flex items-center gap-0.5 justify-end">
                             {inv.status === 'draft' && (
-                              <button
-                                className="btn-primary btn-sm gap-1 mr-1"
-                                onClick={() => handleFinalizeInvoice(inv)}
-                                title="Finalize invoice (mark as sent)"
-                              >
-                                <Send size={12} />
-                                Finalize
-                              </button>
+                              <>
+                                <button
+                                  className="btn-primary btn-sm gap-1 mr-1"
+                                  onClick={() => openEmailInvoice(inv)}
+                                  title="Opens the email to the agency with this invoice attached. Sending it also marks the invoice as sent."
+                                >
+                                  <Send size={12} />
+                                  Email to agency
+                                </button>
+                                <button
+                                  className="btn-ghost btn-sm gap-1 mr-1 text-[var(--color-text-secondary)]"
+                                  onClick={() => handleFinalizeInvoice(inv)}
+                                  title="Only changes the status to Sent — it does not email anything. Use this if you sent the invoice some other way."
+                                >
+                                  <FileCheck size={12} />
+                                  Mark as sent
+                                </button>
+                              </>
                             )}
                             <button
                               className={`btn-ghost btn-sm hover:text-[var(--color-primary)] ${(inv as any).emailed_at ? 'text-emerald-600' : 'text-[var(--color-text-secondary)]'}`}
@@ -1606,6 +1606,17 @@ const EntityDetailPage: React.FC = () => {
             </div>
           )}
         </div>
+      )}
+
+      {/* ── View Invoice (read-only: what's on it) ── */}
+      {viewingInvoiceId !== null && (
+        <ContractInvoiceViewModal
+          invoiceId={viewingInvoiceId}
+          agencyName={entity.name}
+          onClose={() => setViewingInvoiceId(null)}
+          onEmail={(inv) => { setViewingInvoiceId(null); openEmailInvoice(inv); }}
+          onEdit={(inv) => { setViewingInvoiceId(null); openEditInvoice(inv); }}
+        />
       )}
 
       {/* ── Edit Invoice Modal ── */}

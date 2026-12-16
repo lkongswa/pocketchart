@@ -449,8 +449,20 @@ const ContractorNotePage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cpIdForGoals, existingNoteId, noteType, goalsEveryNote]);
 
-  // Contract requires a specific CPT → fill it in on any unsigned note that doesn't have one yet.
-  const agencyCpt = (entity?.default_cpt_code || '').trim();
+  // A required CPT → fill it in on any unsigned note that doesn't have one yet.
+  // The patient's own code (set on their contract chart) wins over the agency's.
+  const [patientCpt, setPatientCpt] = useState('');
+  useEffect(() => {
+    let cancelled = false;
+    setPatientCpt('');
+    if (cpIdForGoals) {
+      window.api.contractorPatients.get(cpIdForGoals)
+        .then((p) => { if (!cancelled) setPatientCpt((p?.default_cpt_code || '').trim()); })
+        .catch(() => { /* fall back to the agency's code */ });
+    }
+    return () => { cancelled = true; };
+  }, [cpIdForGoals]);
+  const agencyCpt = patientCpt || (entity?.default_cpt_code || '').trim();
   useEffect(() => {
     if (!agencyCpt || signed || loading || note.cpt_code) return;
     const next = { ...note, cpt_code: agencyCpt };

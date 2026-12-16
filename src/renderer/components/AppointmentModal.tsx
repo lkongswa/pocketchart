@@ -4,6 +4,9 @@ import { addDays, addWeeks, addMonths, format } from 'date-fns';
 import type { Appointment, AppointmentStatus, Client, ContractedEntity, ContractorPatient, EntityFeeSchedule, VisitType, SessionType } from '../../shared/types';
 import { VISIT_TYPE_LABELS, SESSION_TYPE_LABELS, APPOINTMENT_SERVICE_MODALITIES } from '../../shared/types';
 import FancySelect from './FancySelect';
+import WhoPaysField from './WhoPaysField';
+import AbnSheetModal from './AbnSheetModal';
+import { effectivePayer, hasInsuranceOnFile, type PayerChoice } from '../../shared/billingOptions';
 import { isNewToPractice } from '../utils/appointmentDoc';
 
 // Unified search result item
@@ -37,6 +40,24 @@ const DURATION_OPTIONS = [
   { value: 105, label: '1h 45m' },
   { value: 120, label: '2 hours' },
 ];
+
+/** "10:00" + 45 → "10:45". Returns '' when the result would run past midnight. */
+function addMinutesToTime(hhmm: string, minutes: number): string {
+  const [h, m] = (hhmm || '').split(':').map((n) => parseInt(n, 10));
+  if (Number.isNaN(h) || Number.isNaN(m)) return '';
+  const total = h * 60 + m + minutes;
+  if (total >= 24 * 60) return '';
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
+/** "13:05" → "1:05 PM". */
+function time12(hhmm: string): string {
+  const [h, m] = (hhmm || '').split(':').map((n) => parseInt(n, 10));
+  if (Number.isNaN(h) || Number.isNaN(m)) return hhmm;
+  return `${h % 12 === 0 ? 12 : h % 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+}
+
+const PRIVATE_AFTER_LENGTHS = [30, 45, 60, 90];
 
 /** "Jane Doe" → { first: "Jane", last: "Doe" }; "Jane" → { first: "Jane", last: "" }. */
 function splitName(raw: string): { first: string; last: string } {
@@ -104,6 +125,15 @@ export default function AppointmentModal({
 
   // Location note (city and/or zip) — shown on the calendar so same-area visits group at a glance.
   // A new visit starts from wherever this person was last seen, until the field is typed in.
+  // Who pays for this visit. Only asked for a client with insurance on file; null = not chosen,
+  // so the visit follows the patient (insurance).
+  const [payerChoice, setPayerChoice] = useState<PayerChoice | null>(null);
+  const [abnOnFile, setAbnOnFile] = useState(false);
+  const [abnDate, setAbnDate] = useState('');
+  const [abnCarriedOver, setAbnCarriedOver] = useState(false);
+  const [showAbnSheet, setShowAbnSheet] = useState(false);
+  // "Add a private-pay session right after this one": 0 = no, otherwise its length in minutes.
+  const [privateAfterMinutes, setPrivateAfterMinutes] = useState(0);
   const [locationNote, setLocationNote] = useState('');
   const [locationOptions, setLocationOptions] = useState<string[]>([]);
   const locationTouched = useRef(false);
@@ -149,6 +179,12 @@ export default function AppointmentModal({
       setCreateClientError('');
       setQueryTouched(false);
       sessionTypeTouched.current = false;
+      setPayerChoice(appointment?.payer_type === 'insurance' || appointment?.payer_type === 'private' ? appointment.payer_type : null);
+      setAbnOnFile(!!appointment?.abn_on_file);
+      setAbnDate(appointment?.abn_date || '');
+      setAbnCarriedOver(false);
+      setShowAbnSheet(false);
+      setPrivateAfterMinutes(0);
 
       if (appointment) {
         setFormData({
@@ -492,6 +528,25 @@ export default function AppointmentModal({
     ? ((selectedItem.data.city || '').trim() || (selectedItem.data.zip || '').trim()).slice(0, 40)
     : '';
 
+  // ── Who pays ──
+  const payerClient: Client | null = selectedItem?.type === 'client' ? (selectedItem.data as Client) : null;
+  const payerInsured = hasInsuranceOnFile(payerClient);
+  const payerShown: PayerChoice = effectivePayer(payerChoice, payerInsured);
+
+  const handlePayerChange = async (next: PayerChoice) => {
+    setPayerChoice(next);
+    if (next === 'private') setPrivateAfterMinutes(0);
+    // A new private-pay visit starts with the ABN already on record for this patient, if there is one.
+    if (next === 'private' && !abnOnFile && payerClient) {
+      try {
+        const last = await window.api.appointments.lastAbn(payerClient.id);
+        if (last?.abn_date) { setAbnOnFile(true); setAbnDate(last.abn_date); setAbnCarriedOver(true); }
+      } catch { /* leave it unticked */ }
+    }
+  };
+
+  const privateAfterStart = addMinutesToTime(formData.scheduled_time, formData.duration_minutes);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedItem && !isChartlessAppt && !willCreateClient) return;
@@ -561,6 +616,32 @@ export default function AppointmentModal({
         service_modality: resolvedModality,
         location_note: locationNote.trim(),
       };
+      // Who pays is only sent for a client with insurance on file; otherwise the saved value is left alone.
+      const itemClient = item?.type === 'client' ? (item.data as Client) : null;
+      if (itemClient && hasInsuranceOnFile(itemClient)) {
+        baseData.payer_type = payerChoice;
+        baseData.abn_on_file = payerChoice === 'private' && abnOnFile ? 1 : 0;
+        baseData.abn_date = payerChoice === 'private' && abnOnFile && abnDate ? abnDate : null;
+      }
+
+      // "Add a private-pay session right after this one": a second visit for the same patient,
+      // starting when this one ends, already marked private pay.
+      let privateAfter: Partial<Appointment> | null = null;
+      if (privateAfterMinutes > 0 && itemClient && hasInsuranceOnFile(itemClient) && payerChoice !== 'private'
+        && privateAfterStart && onSaveBatch) {
+        let carried: { abn_date: string } | null = null;
+        try { carried = await window.api.appointments.lastAbn(itemClient.id); } catch { /* none on record */ }
+        privateAfter = {
+          ...baseData,
+          scheduled_time: privateAfterStart,
+          duration_minutes: privateAfterMinutes,
+          status: 'scheduled',
+          session_type: 'visit',
+          payer_type: 'private',
+          abn_on_file: carried?.abn_date ? 1 : 0,
+          abn_date: carried?.abn_date || null,
+        };
+      }
 
       const wantsRecurring = repeatFrequency !== 'none' && !!effectiveEndDate && !!onSaveBatch;
       if (wantsRecurring && !appointment) {
@@ -583,6 +664,7 @@ export default function AppointmentModal({
       } else {
         await onSave(baseData);
       }
+      if (privateAfter) await onSaveBatch!([privateAfter]);
       onClose();
     } catch (err) {
       console.error('Failed to save appointment:', err);
@@ -1057,6 +1139,57 @@ export default function AppointmentModal({
             </div>
           )}
 
+          {/* Who pays — only for a client with insurance on file (anyone else is private pay already) */}
+          {payerClient && payerInsured && (
+            <WhoPaysField
+              payerName={(payerClient.insurance_payer || '').trim()}
+              firstName={payerClient.first_name}
+              value={payerShown}
+              onChange={handlePayerChange}
+              abnOnFile={abnOnFile}
+              abnDate={abnDate}
+              onAbnChange={(on, date) => { setAbnOnFile(on); setAbnDate(date); setAbnCarriedOver(false); }}
+              abnCarriedOver={abnCarriedOver}
+              context="appointment"
+              onPrintAbnSheet={() => setShowAbnSheet(true)}
+              insuranceExtra={privateAfterStart && onSaveBatch && repeatFrequency === 'none' ? (
+                <div className="mt-1.5" data-testid="private-after">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-indigo-700 font-medium">
+                    <input
+                      type="checkbox"
+                      className="rounded border-[var(--color-border)]"
+                      checked={privateAfterMinutes > 0}
+                      onChange={(e) => setPrivateAfterMinutes(e.target.checked ? 45 : 0)}
+                    />
+                    Add a private-pay session right after this one
+                  </label>
+                  {privateAfterMinutes > 0 && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                      {PRIVATE_AFTER_LENGTHS.map((len) => (
+                        <button
+                          key={len}
+                          type="button"
+                          aria-pressed={privateAfterMinutes === len}
+                          onClick={() => setPrivateAfterMinutes(len)}
+                          className={`px-2 py-0.5 rounded text-xs font-medium border transition-colors ${
+                            privateAfterMinutes === len
+                              ? 'bg-indigo-600 text-white border-indigo-600'
+                              : 'bg-white text-indigo-700 border-indigo-200 hover:border-indigo-400'
+                          }`}
+                        >
+                          {len} min
+                        </button>
+                      ))}
+                      <span className="text-[var(--color-text-tertiary)]">
+                        Starts at {time12(privateAfterStart)}, saved as its own visit.
+                      </span>
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            />
+          )}
+
           {/* Service Type for contractor appointments (Treatment vs Eval) */}
           {selectedItem?.type === 'contract' && (
             <div>
@@ -1247,6 +1380,17 @@ export default function AppointmentModal({
           </div>
         </form>
       </div>
+      {showAbnSheet && payerClient && (
+        // Clicks inside the sheet must not reach the backdrop, which closes this form.
+        <div onClick={(e) => e.stopPropagation()}>
+          <AbnSheetModal
+            isOpen
+            onClose={() => setShowAbnSheet(false)}
+            client={payerClient}
+            minutes={formData.duration_minutes}
+          />
+        </div>
+      )}
     </div>
   );
 }

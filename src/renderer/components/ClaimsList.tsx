@@ -112,8 +112,8 @@ export default function ClaimsList({
     }
     setLoadingNotes(true);
     window.api.notes.listByClient(selectedClientId).then((notes) => {
-      // Only show signed, unbilled notes
-      const signed = notes.filter((n) => n.signed_at && !n.cms1500_generated_at);
+      // Only show signed, unbilled notes that belong on an insurance claim (never a private-pay visit)
+      const signed = notes.filter((n) => n.signed_at && !n.cms1500_generated_at && n.payer_type !== 'private');
       setClientNotes(signed);
       setSelectedNoteIds(new Set());
     }).catch(console.error).finally(() => setLoadingNotes(false));

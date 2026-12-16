@@ -1,5 +1,5 @@
 import React from 'react';
-import { MODIFIER_OPTIONS } from '../../shared/billingOptions';
+import { MODIFIER_OPTIONS, MODIFIER_CONFLICTS, toggleModifier } from '../../shared/billingOptions';
 
 interface ModifierChipsProps {
   value: string[];
@@ -26,7 +26,8 @@ export default function ModifierChips({ value, onChange, hint = true }: Modifier
               type="button"
               aria-pressed={on}
               title={`${opt.label} — ${opt.tooltip}`}
-              onClick={() => onChange(on ? selected.filter((m) => m !== opt.value) : [...selected, opt.value])}
+              // Picking a modifier un-picks one it cannot share a claim line with (KX and GA).
+              onClick={() => onChange(toggleModifier(selected, opt.value))}
               className={`px-2.5 py-1 rounded-md text-xs font-semibold border transition-colors ${
                 on
                   ? 'bg-[var(--color-primary)] text-white border-[var(--color-primary)]'
@@ -39,6 +40,9 @@ export default function ModifierChips({ value, onChange, hint = true }: Modifier
         })}
       </div>
       {hint && <p className="text-xs text-[var(--color-text-tertiary)] mt-1">Click to toggle · hover for meaning</p>}
+      {selected.some((m) => MODIFIER_CONFLICTS[m]) && (
+        <p className="text-xs text-[var(--color-text-tertiary)] mt-0.5">KX and GA cannot go on the same claim line, so picking one un-picks the other.</p>
+      )}
     </div>
   );
 }

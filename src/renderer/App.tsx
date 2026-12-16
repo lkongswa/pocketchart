@@ -42,6 +42,7 @@ import HelpPage from './pages/HelpPage';
 import BillingPage from './pages/BillingPage';
 import ContractedEntitiesPage from './pages/ContractedEntitiesPage';
 import EntityDetailPage from './pages/EntityDetailPage';
+import ContractPatientChartPage from './pages/ContractPatientChartPage';
 import ContractorNotePage from './pages/ContractorNotePage';
 import CommandPalette from './components/CommandPalette';
 import VaultPage from './pages/VaultPage';
@@ -601,6 +602,7 @@ const router = createHashRouter([
       { path: '/billing', element: <BillingPage /> },
       { path: '/entities', element: <ContractedEntitiesPage /> },
       { path: '/entities/:id', element: <EntityDetailPage /> },
+      { path: '/contract-patients/:id', element: <ContractPatientChartPage /> },
       { path: '/contractor-note/new', element: <ContractorNotePage /> },
       { path: '/contractor-note/:noteId', element: <ContractorNotePage /> },
       { path: '/vault', element: <VaultPage /> },

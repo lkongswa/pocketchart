@@ -9,6 +9,8 @@ import {
   entityInvoiceColumns,
 } from '../../shared/types';
 import ClientDiscountBadge from './ClientDiscountBadge';
+import { PrivatePayTag } from './WhoPaysField';
+import { effectivePayer, hasInsuranceOnFile } from '../../shared/billingOptions';
 
 interface InvoiceModalProps {
   isOpen: boolean;
@@ -55,6 +57,7 @@ export default function InvoiceModal({
 }: InvoiceModalProps) {
   const [billToType, setBillToType] = useState<BillToType>('client');
   const [clientId, setClientId] = useState<number | ''>(invoice?.client_id || preSelectedClientId || '');
+  const [showInsuranceSessions, setShowInsuranceSessions] = useState(false);
   const [entityId, setEntityId] = useState<number | ''>(invoice?.entity_id || '');
   const [invoiceDate, setInvoiceDate] = useState(
     invoice?.invoice_date || new Date().toISOString().slice(0, 10)
@@ -192,6 +195,8 @@ export default function InvoiceModal({
       setSessLines({});
       return;
     }
+    setShowInsuranceSessions(false);
+    const insured = hasInsuranceOnFile(clients.find((c) => c.id === clientId));
     window.api.billing.unbilledSessions(clientId as number).then(({ sessions: list, suggestedCpt }) => {
       setSessions(list || []);
       setBulkCpt(suggestedCpt || '');
@@ -200,7 +205,8 @@ export default function InvoiceModal({
         const first = s.cpt_lines[0];
         const cpt = first?.code || suggestedCpt || '';
         lines[s.key] = {
-          selected: true,
+          // Sessions headed for the insurance claim start unticked.
+          selected: !(insured && effectivePayer(s.payer_type, true) === 'insurance'),
           cpt,
           units: first?.units || feeFor(cpt)?.default_units || 1,
           extra: s.cpt_lines.slice(1),
@@ -214,9 +220,16 @@ export default function InvoiceModal({
   // Sessions already pulled into the line items drop out of the panel (and come back if removed).
   const noteIdsOnInvoice = new Set(items.map((it) => it.note_id).filter((x): x is number => typeof x === 'number'));
   const apptIdsOnInvoice = new Set(items.map((it) => it.appointment_id).filter((x): x is number => typeof x === 'number'));
-  const visibleSessions = sessions.filter((s) =>
+  const openSessions = sessions.filter((s) =>
     !(s.note_id && noteIdsOnInvoice.has(s.note_id)) && !(s.appointment_id && apptIdsOnInvoice.has(s.appointment_id))
   );
+  // A patient with insurance on file: sessions that go on the insurance claim are left off the
+  // invoice (hidden, unticked) unless asked for. A patient without insurance sees every session as before.
+  const invoiceClient = clients.find((c) => c.id === clientId) || null;
+  const invoiceClientInsured = hasInsuranceOnFile(invoiceClient);
+  const isInsuranceSession = (s: UnbilledSession) => invoiceClientInsured && effectivePayer(s.payer_type, true) === 'insurance';
+  const insuranceSessions = openSessions.filter(isInsuranceSession);
+  const visibleSessions = showInsuranceSessions ? openSessions : openSessions.filter((s) => !isInsuranceSession(s));
   const selectedSessions = visibleSessions.filter((s) => sessLines[s.key]?.selected);
   const selectedMissingCpt = selectedSessions.some((s) => !sessLines[s.key]?.cpt);
 
@@ -607,7 +620,7 @@ export default function InvoiceModal({
           )}
 
           {/* Sessions to bill — signed notes, draft notes and calendar-only visits in one list */}
-          {!invoice && billToType === 'client' && !!clientId && visibleSessions.length > 0 && (
+          {!invoice && billToType === 'client' && !!clientId && openSessions.length > 0 && (
             <div className="p-4 bg-teal-50 rounded-lg">
               <div className="flex items-start justify-between gap-3 mb-3">
                 <div>
@@ -678,6 +691,9 @@ export default function InvoiceModal({
                         <span className="font-medium truncate">{formatApptDate(s.date)}</span>
                         {s.time && <span className="text-xs opacity-75">{formatApptTime(s.time)}</span>}
                         <span className={`text-[10px] px-1.5 py-0.5 rounded whitespace-nowrap ${tag.cls}`} title={tag.title}>{tag.label}</span>
+                        {invoiceClientInsured && (isInsuranceSession(s)
+                          ? <span className="text-[10px] px-1.5 py-0.5 rounded whitespace-nowrap bg-slate-100 text-slate-600" title="This session goes on the insurance claim">Insurance claim</span>
+                          : <PrivatePayTag />)}
                         {s.appt_status === 'scheduled' && (
                           <span
                             className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 whitespace-nowrap"
@@ -717,6 +733,20 @@ export default function InvoiceModal({
                   );
                 })}
               </div>
+              {insuranceSessions.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-teal-800" data-testid="insurance-sessions-note">
+                  <span>
+                    {insuranceSessions.length} session{insuranceSessions.length !== 1 ? 's' : ''} billed to{' '}
+                    {(invoiceClient?.insurance_payer || 'insurance').trim()} {insuranceSessions.length !== 1 ? 'are' : 'is'} left off this invoice.
+                  </span>
+                  <button type="button" className="font-medium underline" onClick={() => setShowInsuranceSessions((v) => !v)}>
+                    {showInsuranceSessions ? 'Hide' : `Show ${insuranceSessions.length}`}
+                  </button>
+                  {showInsuranceSessions && (
+                    <span className="text-teal-600">Tick one only to bill a copay or deductible by hand.</span>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

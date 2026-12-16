@@ -217,7 +217,14 @@ export type CPTModifier =
   | 'GN' // Speech-language pathology services
   | 'KX' // Requirements met
   | 'CO' // Concurrent outpatient rehab
+  | 'GA' // Signed ABN on file; Medicare is expected to deny the service as not medically necessary
   | '';
+
+/**
+ * Who pays for one visit. NULL / undefined = not chosen: the visit follows the patient
+ * (insurance when a payer is on file, otherwise private pay). See shared/billingOptions.
+ */
+export type PayerType = 'insurance' | 'private';
 
 // Invoice status
 export type InvoiceStatus = 'draft' | 'sent' | 'paid' | 'partial' | 'void' | 'overdue';
@@ -325,6 +332,7 @@ export interface Client {
   referring_physician_qualifier: ReferringQualifier; // CMS-1500 Box 17a
   referral_source: string;                   // V2/V3: Tracking
   referring_fax: string;                     // V4: Physician fax number
+  fax?: string;                              // The client's own fax number (e.g. to fax them an intake packet)
   referring_physician_id: number | null;     // V4: FK to physicians table
   stripe_customer_id: string;                // V2: Stripe integration
   // CMS-1500 claim fields
@@ -388,6 +396,25 @@ export interface GoalProgressEntry {
   instrument: string;
   source_type: 'eval' | 'progress_report' | 'recert' | 'discharge' | 'session';
   source_document_id: number;
+}
+
+/** A skill or task tracked over time beside the goals (e.g. an app exercise). */
+export interface ProgressTask {
+  id: number;
+  client_id: number;
+  name: string;
+  position: number;
+  entries: ProgressTaskEntry[];
+}
+
+/** What was done on a skill / task on one date. */
+export interface ProgressTaskEntry {
+  id: number;
+  task_id: number;
+  recorded_date: string;
+  level: string;             // free text: "3", "Lvl 2", "Mod cues"
+  accuracy: number | null;   // percent 0-100
+  note: string;
 }
 
 /** A single goal's measured performance captured on a session note. */
@@ -462,6 +489,10 @@ export interface Note {
   updated_at: string;
   deleted_at: string | null;
   cms1500_generated_at: string | null;
+  // Who pays for this visit (v86). Private-pay notes are never offered for the insurance claim.
+  payer_type?: PayerType | null;
+  abn_on_file?: number | boolean;            // Signed ABN (CMS-R-131) on file for this private-pay visit
+  abn_date?: string | null;                  // Date the patient signed it (YYYY-MM-DD)
   // Joined fields
   entity_name?: string;
 }
@@ -512,6 +543,11 @@ export interface Appointment {
   service_modality: string;                  // e.g. "Speech/Language", "Swallow" — appears on contract invoices
   location_note?: string;                    // Short "where" note (city and/or zip) shown on the calendar
   location_color?: number | null;            // Joined from location_tags: this place's colour slot on the calendar
+  // Who pays for this visit (v86); the note written from it starts with the same answer.
+  payer_type?: PayerType | null;
+  abn_on_file?: number | boolean;
+  abn_date?: string | null;
+  client_insurance_payer?: string | null;    // Joined from clients: lets the calendar tag a private-pay visit of an insured patient
   evaluation_id: number | null;
   contract_invoice_id: number | null;
   created_at: string;
@@ -714,6 +750,8 @@ export interface ContractorPatient {
   dob: string;
   mrn: string;        // Medical record number (external)
   notes: string;
+  /** This patient's own CPT code: pre-fills their notes and wins over the agency's code. */
+  default_cpt_code?: string;
   created_at: string;
   deleted_at: string | null;
 }
@@ -1198,6 +1236,9 @@ export interface CMS1500UnbilledNote {
   cpt_codes: string;
   charge_amount: number;
   signed_at: string;
+  time_in?: string | null;
+  abn_on_file?: number | boolean;
+  abn_date?: string | null;
 }
 
 export interface CMS1500UnbilledClient {
@@ -1209,6 +1250,8 @@ export interface CMS1500UnbilledClient {
   primary_dx_code: string;
   unbilledNoteCount: number;
   unbilledNotes: CMS1500UnbilledNote[];
+  /** Signed private-pay notes of this patient: shown for reference, never offered for the claim. */
+  privatePayNotes?: CMS1500UnbilledNote[];
 }
 
 export interface CMS1500BulkRequest {
@@ -1357,6 +1400,46 @@ export interface InboundFaxCandidate {
 }
 
 /** An unfiled inbound fax plus the outbound sends it plausibly answers. */
+/** What the practice fills in on Medicare's ABN (CMS-R-131). Options and signature stay blank. */
+export interface AbnInput {
+  service: string;
+  reason: string;
+  cost: string;
+  /** Optional chart number. Never the Medicare or Social Security number. */
+  idNumber?: string;
+  additionalInfo?: string;
+}
+
+/** One outbound fax as the dashboard's "Faxes out" card shows it. */
+export interface TrackedFax {
+  id: number;
+  client_id: number | null;
+  physician_id: number | null;
+  fax_number: string;
+  status: string;
+  pages: number;
+  error_message: string;
+  sent_at: string | null;
+  created_at: string;
+  eval_id: number | null;
+  note_id: number | null;
+  document_id: number | null;
+  return_expected: number;
+  returned_at: string | null;
+  return_note: string;
+  sent_label: string;
+  abn_included: number;
+  client_name: string;
+  physician_name: string | null;
+  document_name: string | null;
+  eval_type: string | null;
+  note_type: string | null;
+  /** When a returned fax was filed to the chart and linked to this send. */
+  received_back_at: string | null;
+  /** How many times this same document was sent again to the same number afterwards. */
+  resent: number;
+}
+
 export interface InboundFaxSuggestion {
   faxLogId: number;
   providerFaxId: string;
@@ -1397,6 +1480,9 @@ export interface IntakeFormTemplate {
   sort_order: number;
   created_at: string;
   updated_at: string;
+  /** Set for a practice's own uploaded blank PDF (sent as is, no sections). Empty for built-in text forms. */
+  pdf_filename?: string;
+  pdf_page_count?: number;
 }
 
 export type IntakeTemplateSlug =
@@ -1405,7 +1491,8 @@ export type IntakeTemplateSlug =
   | 'hipaa_notice'
   | 'financial_agreement'
   | 'release_of_information'
-  | 'assignment_of_benefits';
+  | 'assignment_of_benefits'
+  | 'policies_procedures';
 
 // ── Waitlist Types ──
 
@@ -1519,6 +1606,8 @@ export interface UnbilledSession {
   appt_status: string | null;
   note_type: string | null;
   cpt_lines: Array<{ code: string; units: number }>;
+  /** Who pays, as stored on the note (or the appointment when there is no note). NULL = follows the patient. */
+  payer_type?: PayerType | null;
 }
 
 export interface FeeScheduleEntry {
@@ -2071,6 +2160,13 @@ export interface PocketChartAPI {
     getProgressHistoryBatch: (goalIds: number[]) => Promise<Record<number, GoalProgressEntry[]>>;
     addProgressEntry: (data: Omit<GoalProgressEntry, 'id'>) => Promise<{ id: number }>;
   };
+  progressTasks: {
+    listByClient: (clientId: number) => Promise<ProgressTask[]>;
+    create: (data: { client_id: number; name: string }) => Promise<ProgressTask>;
+    rename: (id: number, name: string) => Promise<{ id: number; name: string }>;
+    delete: (id: number) => Promise<{ success: boolean }>;
+    saveEntry: (data: { task_id: number; recorded_date: string; level?: string; accuracy?: number | null; note?: string }) => Promise<ProgressTaskEntry | null>;
+  };
   stagedGoals: {
     listByClient: (clientId: number) => Promise<StagedGoal[]>;
     listAllByClient: (clientId: number) => Promise<StagedGoal[]>;
@@ -2087,6 +2183,8 @@ export interface PocketChartAPI {
   notes: {
     list: (filters?: { clientId?: number; entityId?: number; signed?: boolean }) => Promise<Note[]>;
     listByClient: (clientId: number) => Promise<Note[]>;
+    /** Change who pays on a saved note (signed or not). Refused for private pay once a claim form exists. */
+    setPayer: (noteId: number, data: { payer_type: PayerType | null; abn_on_file?: boolean; abn_date?: string | null }) => Promise<Note>;
     /** Unified list of ALL notes (client + contractor) with joined subject names and source_type. */
     listAll: () => Promise<UnifiedNote[]>;
     get: (id: number) => Promise<Note>;
@@ -2111,6 +2209,10 @@ export interface PocketChartAPI {
     update: (id: number, data: Partial<Evaluation>) => Promise<Evaluation>;
     delete: (id: number) => Promise<boolean>;
     createReassessment: (clientId: number) => Promise<{ priorContent: string; activeGoals: any[] } | null>;
+    /** Correct the date of a SIGNED evaluation / recert (reason required; kept on the document and in the audit log). */
+    correctDate: (id: number, newDate: string, reason: string) => Promise<Evaluation>;
+    /** Amend a SIGNED evaluation / recert: edited and signed again; the earlier version and the reason are kept. */
+    amend: (id: number, data: Partial<Evaluation> & { eval_type?: string }, reason: string) => Promise<Evaluation>;
     countIncomplete: () => Promise<number>;
     listIncomplete: () => Promise<any[]>;
     listAll: () => Promise<any[]>;
@@ -2128,6 +2230,8 @@ export interface PocketChartAPI {
     linkEval: (appointmentId: number, evaluationId: number) => Promise<boolean>;
     linkNote: (appointmentId: number, noteId: number) => Promise<boolean>;
     locationHints: (who?: { clientId?: number | null; contractorPatientId?: number | null }) => Promise<{ last: string; all: string[] }>;
+    /** The patient's most recent signed ABN on record, if any (a new private-pay visit starts with it). */
+    lastAbn: (clientId: number) => Promise<{ abn_date: string } | null>;
   };
   customPatterns: {
     list: () => Promise<CustomPattern[]>;
@@ -2724,10 +2828,13 @@ export interface PocketChartAPI {
   };
   // ── Fax ──
   fax: {
-    send: (data: { documentId?: number; docType?: 'eval' | 'note' | 'document'; documents?: Array<{ id: number; type: 'eval' | 'note' | 'document' }>; physicianId?: number; faxNumber: string; clientId?: number; requestSignature?: boolean; recipientName?: string }) => Promise<FaxLogEntry>;
+    send: (data: { documentId?: number; docType?: 'eval' | 'note' | 'document'; documents?: Array<{ id: number; type: 'eval' | 'note' | 'document' }>; physicianId?: number; faxNumber: string; clientId?: number; requestSignature?: boolean; recipientName?: string; coverNote?: string }) => Promise<FaxLogEntry>;
     getStatus: (faxLogId: number) => Promise<FaxLogEntry>;
     listInbox: () => Promise<FaxLogEntry[]>;
     listOutbox: () => Promise<FaxLogEntry[]>;
+    listTracked: (opts?: { days?: number }) => Promise<TrackedFax[]>;
+    markReturned: (args: { faxLogId: number; returned: boolean; note?: string }) => Promise<any>;
+    retry: (faxLogId: number) => Promise<any>;
     retrieveFax: (providerFaxId: string) => Promise<{ base64Pdf: string; filename: string }>;
     matchToClient: (faxLogId: number, clientId: number) => Promise<FaxLogEntry>;
     getOutboundByClient: (clientId: number) => Promise<FaxTrackingEntry[]>;
@@ -2788,6 +2895,15 @@ export interface PocketChartAPI {
       error?: string;
     }>;
     reorderTemplates: (ids: number[]) => Promise<boolean>;
+    /** Upload the practice's own blank intake PDF (file picked in a dialog). null if the picker was closed. */
+    uploadPdf: (opts?: { name?: string; active?: boolean }) => Promise<IntakeFormTemplate | null>;
+    replacePdf: (id: number) => Promise<IntakeFormTemplate | null>;
+    deleteOwnPdf: (id: number) => Promise<boolean>;
+    openPdf: (id: number) => Promise<boolean>;
+    /** Fax the intake packet (pre-filled) to a client. Returns the fax_log row. */
+    fax: (data: { templateIds: number[]; clientId: number; faxNumber: string; recipientName?: string; coverNote?: string; saveFaxToClient?: boolean; abn?: AbnInput | null }) => Promise<any>;
+    previewAbn: (data: { clientId: number; abn: AbnInput }) => Promise<boolean>;
+    checkAbn: (abn: AbnInput) => Promise<string[]>;
   };
   // ── Intake Email template (Pro) ──
   intakeEmail: {

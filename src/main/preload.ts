@@ -72,6 +72,13 @@ const api = {
     getProgressHistoryBatch: (goalIds: number[]) => ipcRenderer.invoke('goals:getProgressHistoryBatch', goalIds),
     addProgressEntry: (data: any) => ipcRenderer.invoke('goals:addProgressEntry', data),
   },
+  progressTasks: {
+    listByClient: (clientId: number) => ipcRenderer.invoke('progressTasks:listByClient', clientId),
+    create: (data: { client_id: number; name: string }) => ipcRenderer.invoke('progressTasks:create', data),
+    rename: (id: number, name: string) => ipcRenderer.invoke('progressTasks:rename', id, name),
+    delete: (id: number) => ipcRenderer.invoke('progressTasks:delete', id),
+    saveEntry: (data: { task_id: number; recorded_date: string; level?: string; accuracy?: number | null; note?: string }) => ipcRenderer.invoke('progressTasks:saveEntry', data),
+  },
 
   // Staged Goals
   stagedGoals: {
@@ -92,6 +99,7 @@ const api = {
 
   // Notes
   notes: {
+    setPayer: (noteId: number, data: any) => ipcRenderer.invoke('notes:setPayer', noteId, data),
     list: (filters?: any) => ipcRenderer.invoke('notes:list', filters),
     listByClient: (clientId: number) => ipcRenderer.invoke('notes:listByClient', clientId),
     listAll: () => ipcRenderer.invoke('notes:listAll'),
@@ -115,6 +123,8 @@ const api = {
     update: (id: number, data: any) => ipcRenderer.invoke('evaluations:update', id, data),
     delete: (id: number) => ipcRenderer.invoke('evaluations:delete', id),
     createReassessment: (clientId: number) => ipcRenderer.invoke('evaluations:createReassessment', clientId),
+    correctDate: (id: number, newDate: string, reason: string) => ipcRenderer.invoke('evaluations:correctDate', id, newDate, reason),
+    amend: (id: number, data: any, reason: string) => ipcRenderer.invoke('evaluations:amend', id, data, reason),
     countIncomplete: () => ipcRenderer.invoke('evaluations:countIncomplete'),
     listIncomplete: () => ipcRenderer.invoke('evaluations:listIncomplete'),
     listAll: () => ipcRenderer.invoke('evaluations:listAll'),
@@ -134,6 +144,7 @@ const api = {
     linkEval: (appointmentId: number, evaluationId: number) => ipcRenderer.invoke('appointments:linkEval', appointmentId, evaluationId),
     linkNote: (appointmentId: number, noteId: number) => ipcRenderer.invoke('appointments:linkNote', appointmentId, noteId),
     locationHints: (who?: any) => ipcRenderer.invoke('appointments:locationHints', who),
+    lastAbn: (clientId: number) => ipcRenderer.invoke('appointments:lastAbn', clientId),
   },
 
   // Note Bank
@@ -649,6 +660,13 @@ const api = {
     prepareEmail: (data: { templateIds: number[]; clientId?: number; fillable?: boolean }) => ipcRenderer.invoke('intakeForms:prepareEmail', data),
     email: (data: { templateIds: number[]; clientId?: number; fillable?: boolean; to: string; subject: string; bodyText: string }) => ipcRenderer.invoke('intakeForms:email', data),
     reorderTemplates: (ids: number[]) => ipcRenderer.invoke('intakeForms:reorderTemplates', ids),
+    uploadPdf: (opts?: { name?: string; active?: boolean }) => ipcRenderer.invoke('intakeForms:uploadPdf', opts),
+    replacePdf: (id: number) => ipcRenderer.invoke('intakeForms:replacePdf', id),
+    deleteOwnPdf: (id: number) => ipcRenderer.invoke('intakeForms:deleteOwnPdf', id),
+    openPdf: (id: number) => ipcRenderer.invoke('intakeForms:openPdf', id),
+    fax: (data: { templateIds: number[]; clientId: number; faxNumber: string; recipientName?: string; coverNote?: string; saveFaxToClient?: boolean; abn?: { service: string; reason: string; cost: string; idNumber?: string; additionalInfo?: string } | null }) => ipcRenderer.invoke('intakeForms:fax', data),
+    previewAbn: (data: { clientId: number; abn: { service: string; reason: string; cost: string; idNumber?: string; additionalInfo?: string } }) => ipcRenderer.invoke('intakeForms:previewAbn', data),
+    checkAbn: (abn: { service: string; reason: string; cost: string; idNumber?: string }) => ipcRenderer.invoke('intakeForms:checkAbn', abn),
   },
   // ── Intake Email template (Pro) ──
   intakeEmail: {
@@ -666,10 +684,13 @@ const api = {
 
   // ── Fax ──
   fax: {
-    send: (data: { documentId?: number; docType?: 'eval' | 'note' | 'document'; documents?: Array<{ id: number; type: 'eval' | 'note' | 'document' }>; physicianId?: number; faxNumber: string; clientId?: number; requestSignature?: boolean; recipientName?: string }) => ipcRenderer.invoke('fax:send', data),
+    send: (data: { documentId?: number; docType?: 'eval' | 'note' | 'document'; documents?: Array<{ id: number; type: 'eval' | 'note' | 'document' }>; physicianId?: number; faxNumber: string; clientId?: number; requestSignature?: boolean; recipientName?: string; coverNote?: string }) => ipcRenderer.invoke('fax:send', data),
     getStatus: (faxLogId: number) => ipcRenderer.invoke('fax:getStatus', faxLogId),
     listInbox: () => ipcRenderer.invoke('fax:listInbox'),
     listOutbox: () => ipcRenderer.invoke('fax:listOutbox'),
+    listTracked: (opts?: { days?: number }) => ipcRenderer.invoke('fax:listTracked', opts),
+    markReturned: (args: { faxLogId: number; returned: boolean; note?: string }) => ipcRenderer.invoke('fax:markReturned', args),
+    retry: (faxLogId: number) => ipcRenderer.invoke('fax:retry', faxLogId),
     retrieveFax: (providerFaxId: string) => ipcRenderer.invoke('fax:retrieveFax', providerFaxId),
     matchToClient: (faxLogId: number, clientId: number) => ipcRenderer.invoke('fax:matchToClient', faxLogId, clientId),
     getOutboundByClient: (clientId: number) => ipcRenderer.invoke('faxLog:getOutboundByClient', clientId),

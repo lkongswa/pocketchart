@@ -9,6 +9,7 @@ import {
 import type { ContractedEntity, Appointment, Invoice, InvoiceStatus } from '@shared/types';
 import { useLocalPreference } from '../hooks/useLocalPreference';
 import EntityFormModal from '../components/EntityFormModal';
+import ContractInvoiceViewModal from '../components/ContractInvoiceViewModal';
 import ProFeatureGate from '../components/ProFeatureGate';
 import BulkInvoiceSendModal, { BulkSendResult } from '../components/BulkInvoiceSendModal';
 
@@ -31,6 +32,8 @@ interface MonthCell {
   unbilledCount: number;
   completedCount: number;
   scheduledCount: number;
+  notMarkedCount: number; // past visits still marked "scheduled" and on no invoice (never ticked done)
+  notMarkedValue: number;
   invoiced: number;       // sum of invoice totals attributed to this month
   invoices: Invoice[];    // invoices attributed to this month
   status: CellStatus;
@@ -103,18 +106,29 @@ function deriveCellStatus(cell: MonthCell): CellStatus {
     if (st.some((s) => s === 'void')) return 'void';
     return 'sent';
   }
-  if (cell.unbilledCount > 0) return 'unbilled';
+  if (cell.unbilledCount > 0 || cell.notMarkedCount > 0) return 'unbilled';
   if (cell.scheduledCount > 0) return 'planned';
   return 'none';
 }
 
+/** Past visits in this month that are on no invoice: done-but-not-invoiced plus never-ticked-done.
+ *  A month can show "Paid" (its invoice is paid) and still have these — money not billed yet. */
+const leftoverCount = (cell: MonthCell) => cell.unbilledCount + cell.notMarkedCount;
+const leftoverValue = (cell: MonthCell) => cell.unbilledValue + cell.notMarkedValue;
+const leftoverDetail = (cell: MonthCell) => [
+  cell.unbilledCount ? `${cell.unbilledCount} done, not invoiced` : '',
+  cell.notMarkedCount ? `${cell.notMarkedCount} past visit${cell.notMarkedCount === 1 ? '' : 's'} still marked scheduled` : '',
+].filter(Boolean).join(' · ');
+
 function computeMonths(appts: Appointment[], invoices: Invoice[], keys: string[]): Record<string, MonthCell> {
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const invById = new Map(invoices.map((i) => [i.id, i]));
   const referenced = new Set<number>();
   const out: Record<string, MonthCell> = {};
   const cellInvoiceIds: Record<string, Set<number>> = {};
   for (const key of keys) {
-    out[key] = { earned: 0, planned: 0, unbilledValue: 0, unbilledCount: 0, completedCount: 0, scheduledCount: 0, invoiced: 0, invoices: [], status: 'none' };
+    out[key] = { earned: 0, planned: 0, unbilledValue: 0, unbilledCount: 0, completedCount: 0, scheduledCount: 0, notMarkedCount: 0, notMarkedValue: 0, invoiced: 0, invoices: [], status: 'none' };
     cellInvoiceIds[key] = new Set();
   }
 
@@ -126,6 +140,11 @@ function computeMonths(appts: Appointment[], invoices: Invoice[], keys: string[]
     if (a.status === 'scheduled') {
       cell.scheduledCount++;
       cell.planned += rate;
+      // Already happened but never ticked done, and not on an invoice: easy to lose.
+      if ((a.scheduled_date || '') <= today && !(a.contract_invoice_id && invById.has(a.contract_invoice_id))) {
+        cell.notMarkedCount++;
+        cell.notMarkedValue += rate;
+      }
     } else if (a.status === 'completed') {
       cell.completedCount++;
       cell.earned += rate;
@@ -208,7 +227,12 @@ const ContractedEntitiesPage: React.FC = () => {
   const [expandedId, setExpandedId] = useState<number | null>(null);       // card with open invoice dropdown
   const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<Set<number>>(new Set());
   const [sendQueue, setSendQueue] = useState<Invoice[] | null>(null);
-  const [statusPopover, setStatusPopover] = useState<{ invoices: Invoice[]; entityId: number; x: number; y: number } | null>(null);
+  const [statusPopover, setStatusPopover] = useState<{
+    invoices: Invoice[]; entityId: number; x: number; y: number;
+    monthKey?: string; leftover?: { count: number; value: number; detail: string };
+  } | null>(null);
+  // Invoice opened from a month cell (read-only pop-up listing its visits).
+  const [viewingInvoice, setViewingInvoice] = useState<{ id: number; entityId: number } | null>(null);
 
   const [dropTargetId, setDropTargetId] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -422,9 +446,9 @@ const ContractedEntitiesPage: React.FC = () => {
     try {
       await window.api.invoices.update(inv.id, { status: 'sent' });
       applyStatusLocally(inv, 'sent');
-      showToast(`Invoice ${inv.invoice_number} finalized`);
+      showToast(`Invoice ${inv.invoice_number} marked as sent — nothing was emailed`);
     } catch (err: any) {
-      showToast(err?.message || 'Failed to finalize invoice');
+      showToast(err?.message || 'Failed to mark the invoice as sent');
     }
   };
 
@@ -756,7 +780,11 @@ const ContractedEntitiesPage: React.FC = () => {
                   {CELL_STYLES[s].label}
                 </span>
               ))}
-              <span className="ml-auto text-[11px]">Tip: tap a cell to open the agency · check sendable invoices to send in bulk</span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="inline-block w-3 h-3 rounded-sm bg-emerald-100 ring-2 ring-amber-400" />
+                Invoiced, with visits left to bill
+              </span>
+              <span className="ml-auto text-[11px]">Tip: tap a "Not invoiced" month to invoice it · check sendable invoices to send in bulk</span>
             </div>
 
             <div className="card overflow-x-auto">
@@ -804,23 +832,34 @@ const ContractedEntitiesPage: React.FC = () => {
                           const style = CELL_STYLES[cell.status];
                           const amount =
                             cell.invoices.length ? cell.invoiced
-                            : cell.status === 'unbilled' ? cell.unbilledValue
+                            : cell.status === 'unbilled' ? leftoverValue(cell)
                             : cell.status === 'planned' ? cell.planned
                             : cell.earned;
                           const sendableIds = cell.invoices.filter(isSendable).map((i) => i.id);
+                          const left = leftoverCount(cell);
+                          // An invoiced month that still has past visits on no invoice.
+                          const hasLeftover = cell.invoices.length > 0 && left > 0;
                           const allSelected = sendableIds.length > 0 && sendableIds.every((id) => selectedInvoiceIds.has(id));
                           return (
                             <td key={key} className="px-2 py-2 align-top">
                               <div
-                                className={`relative rounded-md px-2 py-1.5 text-center cursor-pointer transition-shadow hover:shadow-sm ${style.cls}`}
+                                className={`relative rounded-md px-2 py-1.5 text-center cursor-pointer transition-shadow hover:shadow-sm ${style.cls} ${hasLeftover ? 'ring-2 ring-amber-400' : ''}`}
+                                data-leftover={hasLeftover ? left : undefined}
                                 onClick={(e) => {
                                   if (cell.invoices.length) {
-                                    setStatusPopover({ invoices: cell.invoices, entityId: entity.id, x: e.clientX, y: e.clientY });
+                                    setStatusPopover({
+                                      invoices: cell.invoices, entityId: entity.id, x: e.clientX, y: e.clientY, monthKey: key,
+                                      leftover: left > 0 ? { count: left, value: leftoverValue(cell), detail: leftoverDetail(cell) } : undefined,
+                                    });
                                   } else {
-                                    navigate(`/entities/${entity.id}`);
+                                    navigate(`/entities/${entity.id}?month=${key}`);
                                   }
                                 }}
-                                title={cell.invoices.length ? 'Click to change status' : `${cell.unbilledCount} completed visit${cell.unbilledCount === 1 ? '' : 's'} not yet invoiced`}
+                                title={hasLeftover
+                                  ? `Invoiced, but ${left} past visit${left === 1 ? ' is' : 's are'} on no invoice (${leftoverDetail(cell)}). Click to review.`
+                                  : cell.invoices.length ? 'Click to see the invoice or change its status'
+                                  : left > 0 ? `Not on any invoice: ${leftoverDetail(cell)}`
+                                  : 'Click to open the agency'}
                               >
                                 {sendableIds.length > 0 && (
                                   <button
@@ -835,17 +874,31 @@ const ContractedEntitiesPage: React.FC = () => {
                                 )}
                                 <div className="text-[11px] font-semibold leading-tight">{style.label}</div>
                                 <div className="text-xs font-bold leading-tight mt-0.5">{formatCurrency(amount)}</div>
+                                {hasLeftover && (
+                                  <div className="mt-1 -mx-1 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold leading-tight px-1 py-0.5">
+                                    + {formatCurrency(leftoverValue(cell))} not billed
+                                  </div>
+                                )}
                               </div>
                             </td>
                           );
                         })}
                         {(() => {
                           const earned = monthKeys.reduce((sum, key) => sum + (months[key]?.earned || 0), 0);
-                          const unbilled = monthKeys.reduce((sum, key) => sum + (months[key]?.unbilledValue || 0), 0);
+                          const unbilled = monthKeys.reduce((sum, key) => sum + (months[key] ? leftoverValue(months[key]) : 0), 0);
                           return (
                             <td className="text-right px-3 py-2.5 border-l border-[var(--color-border)] align-middle">
                               <div className="text-sm font-bold text-[var(--color-text)]">{earned ? formatCurrency(earned) : '·'}</div>
-                              {unbilled > 0 && <div className="text-[10px] text-amber-700">{formatCurrency(unbilled)} not invoiced</div>}
+                              {unbilled > 0 && (
+                                <button
+                                  className="text-[10px] text-amber-700 underline decoration-dotted hover:text-amber-900"
+                                  data-entity="row-not-invoiced"
+                                  onClick={(e) => { e.stopPropagation(); navigate(`/entities/${entity.id}`); }}
+                                  title="Past visits in these months that are on no invoice, including ones never marked done. Click to see them and invoice them."
+                                >
+                                  {formatCurrency(unbilled)} not invoiced
+                                </button>
+                              )}
                             </td>
                           );
                         })()}
@@ -1015,10 +1068,10 @@ const ContractedEntitiesPage: React.FC = () => {
                               <button
                                 className="btn-ghost btn-sm text-[11px] gap-1"
                                 onClick={() => handleFinalize(inv)}
-                                title="Mark as sent (finalize) — does not email"
+                                title="Only changes the status to Sent — it does not email anything. Use this if you sent the invoice some other way."
                               >
                                 <FileCheck size={12} />
-                                Finalize
+                                Mark as sent
                               </button>
                             )}
                             {isSendable(inv) && (
@@ -1084,7 +1137,7 @@ const ContractedEntitiesPage: React.FC = () => {
               className="fixed z-50 w-64 bg-[var(--color-surface)] rounded-xl shadow-xl border border-[var(--color-border)] p-3"
               style={{
                 left: Math.min(statusPopover.x, window.innerWidth - 272),
-                top: Math.min(statusPopover.y + 8, window.innerHeight - 40 - statusPopover.invoices.length * 64),
+                top: Math.min(statusPopover.y + 8, window.innerHeight - 40 - statusPopover.invoices.length * 64 - (statusPopover.leftover ? 96 : 0)),
               }}
               onClick={(e) => e.stopPropagation()}
             >
@@ -1094,25 +1147,51 @@ const ContractedEntitiesPage: React.FC = () => {
               <div className="space-y-2 max-h-72 overflow-y-auto">
                 {statusPopover.invoices.map((inv) => (
                   <div key={inv.id} className="flex items-center gap-2">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-medium text-[var(--color-text)] truncate">{inv.invoice_number}</p>
+                    <button
+                      className="min-w-0 flex-1 text-left rounded px-1 -mx-1 hover:bg-[var(--color-bg)]"
+                      onClick={() => { const entityId = statusPopover.entityId; setStatusPopover(null); setViewingInvoice({ id: inv.id, entityId }); }}
+                      title="Open this invoice and see every visit on it"
+                    >
+                      <p className="text-xs font-medium text-[var(--color-primary)] truncate">{inv.invoice_number} · View</p>
                       <p className="text-[10px] text-[var(--color-text-secondary)]">
                         {formatCurrency(inv.total_amount)}
                         {inv.emailed_at ? ` · emailed ${new Date(inv.emailed_at).toLocaleDateString()}` : ' · not emailed'}
                       </p>
-                    </div>
+                    </button>
                     <StatusSelect status={inv.status} size="md" onChange={(s) => handleStatusChange(inv, s)} />
                   </div>
                 ))}
               </div>
+              {statusPopover.leftover && (
+                <button
+                  className="w-full mt-3 rounded-lg bg-amber-50 border border-amber-300 px-2.5 py-2 text-left hover:bg-amber-100"
+                  data-entity="month-leftover"
+                  onClick={() => { const { entityId, monthKey } = statusPopover; setStatusPopover(null); navigate(`/entities/${entityId}?month=${monthKey}`); }}
+                >
+                  <p className="text-xs font-semibold text-amber-800">
+                    {statusPopover.leftover.count} visit{statusPopover.leftover.count === 1 ? '' : 's'} this month {statusPopover.leftover.count === 1 ? 'is' : 'are'} on no invoice · {formatCurrency(statusPopover.leftover.value)}
+                  </p>
+                  <p className="text-[10px] text-amber-800 mt-0.5">{statusPopover.leftover.detail}</p>
+                  <p className="text-[11px] font-medium text-amber-900 mt-1">Review and bill them →</p>
+                </button>
+              )}
               <button
                 className="w-full mt-3 pt-2 border-t border-[var(--color-border)] text-[11px] text-[var(--color-primary)] hover:underline text-left"
                 onClick={() => { const id = statusPopover.entityId; setStatusPopover(null); navigate(`/entities/${id}`); }}
               >
-                Open agency →
+                Open agency billing (visits and invoices) →
               </button>
             </div>
           </>
+        )}
+
+        {viewingInvoice && (
+          <ContractInvoiceViewModal
+            invoiceId={viewingInvoice.id}
+            agencyName={entities.find((e) => e.id === viewingInvoice.entityId)?.name}
+            onClose={() => setViewingInvoice(null)}
+            onOpenAgency={() => { const id = viewingInvoice.entityId; setViewingInvoice(null); navigate(`/entities/${id}`); }}
+          />
         )}
 
         {toast && (

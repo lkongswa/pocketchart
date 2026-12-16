@@ -105,6 +105,24 @@ function PracticeHeader({
   );
 }
 
+/** An uploaded form: the practice's own PDF, sent as is. Shown as a stand-in page. */
+function OwnPdfPage({ template }: { template: IntakeFormTemplate }) {
+  const pages = template.pdf_page_count || 0;
+  return (
+    <div className="bg-white shadow-md rounded-lg mx-auto flex flex-col items-center justify-center text-center" style={{ maxWidth: 612, minHeight: 260, padding: 40 }} data-testid="own-pdf-page">
+      <FileText size={36} className="text-violet-500 mb-3" />
+      <div className="text-sm font-semibold text-[#0d0d0d]">{template.name}</div>
+      <div className="text-xs text-gray-500 mt-1">Your own PDF{pages ? ` · ${pages} page${pages === 1 ? '' : 's'}` : ''}{template.pdf_filename ? ` · ${template.pdf_filename}` : ''}</div>
+      <p className="text-xs text-gray-500 mt-3 max-w-sm">
+        Goes into intake packets exactly as you uploaded it. For a client, their name and date of birth are printed in the top margin of each page.
+      </p>
+      <button type="button" className="btn-secondary btn-sm mt-4" onClick={() => window.api.intakeForms.openPdf(template.id).catch(() => {})}>
+        Open the PDF
+      </button>
+    </div>
+  );
+}
+
 /** Renders a single template "page" */
 function TemplatePage({
   template,
@@ -121,6 +139,7 @@ function TemplatePage({
   pageNumber?: number;
   totalPages?: number;
 }) {
+  if (template.pdf_filename) return <OwnPdfPage template={template} />;
   const activeSections = (overrideSections || template.sections)
     .filter(s => s.enabled)
     .sort((a, b) => a.sort_order - b.sort_order);
@@ -243,6 +262,7 @@ export default function IntakeFormPreview({
   logoBase64,
 }: IntakeFormPreviewProps) {
   // ── Single template editing mode ──
+  if (template?.pdf_filename) return <OwnPdfPage template={template} />;
   if (template) {
     return (
       <div className="space-y-4">
@@ -274,8 +294,8 @@ export default function IntakeFormPreview({
     );
   }
 
-  // Total pages: cover (if >1 template) + one page per template
-  const hasCover = activeTemplates.length > 1;
+  // Total pages: cover (if >1 built-in template; uploaded PDFs bring their own) + one page per template
+  const hasCover = activeTemplates.filter(t => !t.pdf_filename).length > 1;
   const totalPages = (hasCover ? 1 : 0) + activeTemplates.length;
 
   return (
@@ -292,7 +312,7 @@ export default function IntakeFormPreview({
       {/* Cover page (only if multiple templates) */}
       {hasCover && (
         <CoverPage
-          templates={activeTemplates}
+          templates={activeTemplates.filter(t => !t.pdf_filename)}
           practiceInfo={practiceInfo}
           logoBase64={logoBase64}
           totalPages={totalPages}

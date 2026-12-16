@@ -35,6 +35,8 @@ import { evalEntryToCardData, generateGoalFingerprint, groupGoalCards } from '..
 import CollapsedGoalCard from '../components/CollapsedGoalCard';
 import RecertGoalQuickRow from '../components/RecertGoalQuickRow';
 import { addDays, DEFAULT_RECERT_DAYS } from '../../shared/recert';
+import EvalDateCorrection, { EvalAmendStart } from '../components/EvalDateCorrection';
+import RecertDateGuide, { RecertGapPrompt, useRecertDateInfo } from '../components/RecertDateGuide';
 import ExpandedGoalCard from '../components/ExpandedGoalCard';
 import type { ValidationIssue, ValidationFixes } from '../../shared/types/validation';
 
@@ -133,6 +135,10 @@ interface EvalContent {
   treatment_plan: string;
   frequency_duration: string;
   session_note?: SessionNoteData;
+  /** Date corrections made after signing (kept on the document). */
+  date_corrections?: Array<{ from: string; to: string; reason: string; corrected_at: string }>;
+  /** Amendments signed after the first signature; each keeps the version it replaced. */
+  amendments?: Array<{ amended_at: string; reason: string; previous?: { eval_date?: string; signed_at?: string } }>;
   enabled_objective_fields?: string[];
 }
 
@@ -287,6 +293,15 @@ function isClosedOnRecert(entry: EvalGoalEntry | undefined): boolean {
 
 /** What the client's goal record should say for an entry: a carried or new goal stays
  *  active; one this recert marked met / D/C is closed (met on the document's date). */
+/** A complete, plausible date (not blank, not a half-typed year like 0002-11-06). */
+const isRealDate = (d: string | null | undefined): d is string => /^2\d{3}-\d{2}-\d{2}$/.test(d || '');
+
+/** The local day a timestamp fell on, e.g. "Dec 11, 2026" (not the UTC day its text starts with). */
+const stampDay = (stamp?: string | null): string => {
+  const d = stamp ? new Date(stamp) : null;
+  return d && !isNaN(d.getTime()) ? d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+};
+
 function goalRecordStatus(entry: EvalGoalEntry, evalDate: string): { status: 'active' | 'met' | 'discontinued'; met_date: string | undefined } {
   if (entry.recert_status === 'met') return { status: 'met', met_date: evalDate || new Date().toISOString().slice(0, 10) };
   if (entry.recert_status === 'discontinued') return { status: 'discontinued', met_date: undefined };
@@ -801,9 +816,33 @@ const RehabPotentialSection = React.memo(function RehabPotentialSection({
 
 // ── Component ──
 
-export default function EvalFormPage() {
-  const { id: clientId, evalId } = useParams<{ id: string; evalId?: string }>();
+/**
+ * When the form is shown as a popup over the client chart (instead of on its own route),
+ * the chart passes these in place of the route parameters, and `onClose` replaces
+ * "go back to the chart".
+ */
+export interface EvalFormEmbed {
+  clientId: number;
+  /** An existing evaluation to open (a draft to finish). Omit to start a new one. */
+  evalId?: number;
+  /** Start a new reassessment / recert, pre-filled from the last signed eval. */
+  reassessment?: boolean;
+  /** A new document's starting date (YYYY-MM-DD) — e.g. a recert started from a gap in the cert periods. */
+  date?: string;
+  onClose: () => void;
+}
+
+export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) {
+  const routeParams = useParams<{ id: string; evalId?: string }>();
+  const clientId = embed ? String(embed.clientId) : routeParams.id;
+  const evalId = embed ? (embed.evalId != null ? String(embed.evalId) : undefined) : routeParams.evalId;
   const navigate = useNavigate();
+  /** Leave the form: close the popup when embedded, otherwise go back to the chart. */
+  const amendGuard = useRef<() => boolean>(() => true);
+  const leave = () => {
+    if (!amendGuard.current()) return;
+    if (embed) embed.onClose(); else navigate(`/clients/${clientId}`);
+  };
   const location = useLocation();
   const sectionColor = useSectionColor();
   const isEditing = Boolean(evalId);
@@ -811,7 +850,7 @@ export default function EvalFormPage() {
   // Reassessment mode via route state or query param (?type=reassessment)
   const [searchParams] = useSearchParams();
   const queryEvalType = searchParams.get('type'); // 'reassessment' | 'discharge' | null
-  const isReassessment = Boolean((location.state as any)?.reassessment) || queryEvalType === 'reassessment';
+  const isReassessment = embed ? Boolean(embed.reassessment) : (Boolean((location.state as any)?.reassessment) || queryEvalType === 'reassessment');
   const [evalType, setEvalType] = useState<'initial' | 'reassessment' | 'discharge'>(
     isReassessment ? 'reassessment'
       : queryEvalType === 'discharge' ? 'discharge'
@@ -848,13 +887,21 @@ export default function EvalFormPage() {
   const [showFaxPrompt, setShowFaxPrompt] = useState(false);
   const [signDialogIssues, setSignDialogIssues] = useState<ValidationIssue[]>([]);
 
-  const [evalDate, setEvalDate] = useState(appointmentDate || todayISO());
+  const [evalDate, setEvalDate] = useState(embed?.date || appointmentDate || todayISO());
   // The client's longest recert period in days (90 unless changed on their chart).
   const [recertDays, setRecertDays] = useState(DEFAULT_RECERT_DAYS);
   const [content, setContent] = useState<EvalContent | null>(null);
   const [signatureImage, setSignatureImage] = useState('');
   const [signatureTyped, setSignatureTyped] = useState('');
   const [existingSignedAt, setExistingSignedAt] = useState('');
+  // Amending: a signed document opened for editing; nothing is saved until the amendment is signed.
+  const [amendReason, setAmendReason] = useState<string | null>(null);
+  const [askAmendReason, setAskAmendReason] = useState(false);
+  const amending = Boolean(existingSignedAt) && amendReason !== null;
+  amendGuard.current = () =>
+    !(amending && isDirty.current) || window.confirm('Leave without signing the amendment? Your changes will not be saved.');
+  /** Signed and not being amended: read-only. */
+  const locked = Boolean(existingSignedAt) && !amending;
   const [goalEntries, setGoalEntries] = useState<EvalGoalEntry[]>([]);
   const [goalHistories, setGoalHistories] = useState<Record<number, GoalProgressEntry[]>>({});
   const [goalsAlreadyCreated, setGoalsAlreadyCreated] = useState(false);
@@ -1219,7 +1266,9 @@ export default function EvalFormPage() {
 
             // Carried-over goals default to the end of the new certification period:
             // this recert's date + the client's longest recert period (90 days unless
-            // changed). A date already past that point is left alone.
+            // changed). A date already past that point is left alone — except on a recert started
+            // for an earlier gap (embed.date): there the later dates came from the recert that was
+            // dated after it, so every carried goal lines up with this recert's own period.
             let periodDays = DEFAULT_RECERT_DAYS;
             try {
               const comp: any = await window.api.compliance.getByClient(cid);
@@ -1229,7 +1278,7 @@ export default function EvalFormPage() {
             entries = entries.map((e) => ({
               ...e,
               prior_target_date: e.target_date || '',
-              target_date: !e.target_date || e.target_date < periodEnd ? periodEnd : e.target_date,
+              target_date: !e.target_date || e.target_date < periodEnd || embed?.date ? periodEnd : e.target_date,
             }));
 
             // Merge goal IDs into prePopulated content before setting state
@@ -1451,6 +1500,58 @@ export default function EvalFormPage() {
     return () => { cancelled = true; };
   }, [clientId, evalType]);
 
+  // A reopened draft needs the client's recert period too (a new recert sets it while pre-filling),
+  // or its goal due dates would be measured against the 90-day default.
+  useEffect(() => {
+    if (!clientId) return;
+    let cancelled = false;
+    window.api.compliance.getByClient(parseInt(clientId, 10))
+      .then((comp: any) => { if (!cancelled && comp?.recert_day_threshold > 0) setRecertDays(comp.recert_day_threshold); })
+      .catch(() => { /* keep the default */ });
+    return () => { cancelled = true; };
+  }, [clientId]);
+
+  // The last real date the carried-over goals' due dates were lined up with (see followEvalDate).
+  const dueAnchorDate = useRef('');
+  useEffect(() => { if (isRealDate(evalDate)) dueAnchorDate.current = evalDate; }, [evalDate]);
+
+  // Recerts: what this date does to cert coverage (the guide under the date, and the question before signing).
+  const recertDateInfo = useRecertDateInfo(
+    evalType === 'reassessment' && !locked && clientId ? parseInt(clientId, 10) : null,
+    evalDate, content?.frequency_duration, recertDays,
+    amending ? (savedEvalId ?? undefined) : undefined,
+  );
+  const [gapPromptOpen, setGapPromptOpen] = useState(false);
+
+  // A signed document is locked; its date alone can be corrected, with a reason (EvalDateCorrection).
+  const [correctingDate, setCorrectingDate] = useState(false);
+  const signedEvalId = existingSignedAt ? (savedEvalId ?? (evalId ? parseInt(evalId, 10) : null)) : null;
+  const applyDateCorrection = (row: any) => {
+    const newDate = String(row?.eval_date || '').slice(0, 10);
+    let saved: Partial<EvalContent> = {};
+    try { saved = JSON.parse(row?.content || '{}'); } catch { /* keep what is on screen */ }
+    // Same rule the backend applied: goal dates lined up with the old date move with it.
+    if (isRealDate(evalDate) && isRealDate(newDate)) {
+      const from = addDays(evalDate, recertDays);
+      const to = addDays(newDate, recertDays);
+      setGoalEntries(prev => prev.map(g => (g.target_date === from ? { ...g, target_date: to } : g)));
+    }
+    if (isRealDate(newDate)) setEvalDate(newDate);
+    setContent(prev => (prev ? { ...prev, date_corrections: saved.date_corrections } : prev));
+    isDirty.current = false;
+    setCorrectingDate(false);
+    setToast('Date corrected');
+  };
+  const signAfterDateChange = useRef(false);
+
+  // Recerts: a SOAP note is opt-in ("Add SOAP note"). Evals keep the section as it was.
+  const [soapChoice, setSoapChoice] = useState<boolean | null>(null);
+  const hasSoapContent = Boolean(
+    sessionNote.subjective?.trim() || sessionNote.objective?.trim() || sessionNote.assessment?.trim() || sessionNote.plan?.trim()
+    || sessionNote.time_in || sessionNote.time_out || sessionNote.cpt_codes.some(l => l.code?.trim())
+  );
+  const soapOn = evalType !== 'reassessment' || (soapChoice ?? hasSoapContent);
+
   // End of the certification period this document starts: its date + the client's recert period.
   const nextRecertDate = useMemo(
     () => (/^\d{4}-\d{2}-\d{2}/.test(evalDate || '') ? addDays(evalDate, recertDays) : ''),
@@ -1651,7 +1752,7 @@ export default function EvalFormPage() {
     <LookBack
       sources={evalSources(priorDocs, field, { onOrBefore: evalDate })}
       current={content?.[field] || ''}
-      disabled={!!existingSignedAt}
+      disabled={locked}
       onAdd={(text) => updateField(field, addPriorText(content?.[field] || '', text))}
     />
   );
@@ -1735,14 +1836,26 @@ export default function EvalFormPage() {
   /** When the recert's date changes, due dates still sitting on the old period end move with it.
    *  A date the clinician set by hand is left where it is. */
   const followEvalDate = useCallback((newDate: string) => {
-    if (evalType !== 'reassessment' || !newDate || !evalDate) return;
-    const from = addDays(evalDate, recertDays);
+    // Typing a date by hand passes through blanks and half-typed years (0002-11-06):
+    // ignore those, and measure the move from the last real date the goals were lined up with.
+    if (evalType !== 'reassessment' || !isRealDate(newDate)) return;
+    const anchor = dueAnchorDate.current;
+    dueAnchorDate.current = newDate;
+    if (!isRealDate(anchor)) return;
+    const from = addDays(anchor, recertDays);
     const to = addDays(newDate, recertDays);
     if (from === to) return;
     setGoalEntries(prev => prev.map(g =>
       g.is_carried_over && !isClosedOnRecert(g) && g.target_date === from ? { ...g, target_date: to } : g
     ));
-  }, [evalType, evalDate, recertDays]);
+  }, [evalType, recertDays]);
+
+  /** Change the document's date (the date field, the recert date guide, the gap question). */
+  const changeEvalDate = (newDate: string) => {
+    isDirty.current = true;
+    followEvalDate(newDate);
+    setEvalDate(newDate);
+  };
 
   /** Move the due date of every carried-over goal of one type that is still being carried. */
   const moveCarriedDueDates = useCallback((goalType: GoalType, date: string) => {
@@ -2239,11 +2352,30 @@ export default function EvalFormPage() {
     return issues;
   };
 
-  const handleSignClick = () => {
+  const openSignDialog = () => {
     const issues = runSignValidation();
     setSignDialogIssues(issues);
     setSignDialogOpen(true);
   };
+
+  const handleSignClick = () => {
+    // A recert whose date leaves days with no cert on file: ask before the signature.
+    if (recertDateInfo?.gap) { setGapPromptOpen(true); return; }
+    openSignDialog();
+  };
+
+  /** The gap question's answer was a new date: move the date (goal due dates follow), then go on to sign. */
+  const pickDateThenSign = (date: string) => {
+    setGapPromptOpen(false);
+    if (date === evalDate) { openSignDialog(); return; }
+    signAfterDateChange.current = true;
+    changeEvalDate(date);
+  };
+  useEffect(() => {
+    if (!signAfterDateChange.current) return;
+    signAfterDateChange.current = false;
+    openSignDialog();
+  }, [evalDate]);
 
   /** Handle fix-it sign: apply fixes from dialog, then save+sign */
   const handleSignWithFixes = (fixes: ValidationFixes) => {
@@ -2345,6 +2477,10 @@ export default function EvalFormPage() {
 
   const handleSave = async (sign: boolean, documentFixes?: Record<string, any>, goalFixes?: Record<number, any>, stayOnPage?: boolean) => {
     if (!clientId || !client || !content) return;
+    // Amending: the only save is the signed amendment (fixes from the sign dialog stay on screen).
+    if (amending && !sign) { setToast('Fixes applied — sign the amendment to save them'); return; }
+    const amendingNow = amending && sign && savedEvalId != null;
+    const goalIdsBefore = new Set<number>((content.created_goal_ids || []).filter(Boolean));
 
     // Cancel any pending auto-save to prevent it from overwriting signed_at
     if (autoSaveTimerRef.current) {
@@ -2431,7 +2567,14 @@ export default function EvalFormPage() {
       };
 
       let finalEvalId = savedEvalId;
-      if (savedEvalId) {
+      if (amendingNow && savedEvalId) {
+        // Signed again: the backend keeps the earlier version and the reason with the document.
+        const amended: any = await window.api.evaluations.amend(savedEvalId, evalData, amendReason || '');
+        try {
+          const kept = JSON.parse(amended?.content || '{}');
+          setContent(prev => (prev ? { ...prev, amendments: kept.amendments, date_corrections: kept.date_corrections } : prev));
+        } catch { /* the form keeps what it shows */ }
+      } else if (savedEvalId) {
         await window.api.evaluations.update(savedEvalId, evalData);
       } else {
         const created = await window.api.evaluations.create(evalData);
@@ -2455,6 +2598,7 @@ export default function EvalFormPage() {
           // Write baseline as first progress history entry
           const entry = goalEntries[i];
           if (entry && isClosedOnRecert(entry)) continue;
+          if (amendingNow && goalIdsBefore.has(gid)) continue; // already has its baseline from the first signature
           if (entry && (entry.baseline_value || entry.baseline)) {
             try {
               await window.api.goals.addProgressEntry({
@@ -2477,7 +2621,7 @@ export default function EvalFormPage() {
       // The notes:create handler will increment the compliance visit counter.
       // If no note is created, we explicitly increment below.
       let autoNoteCreated = false;
-      if (sign && (sessionNote.subjective?.trim() || sessionNote.objective?.trim() || sessionNote.assessment?.trim() || sessionNote.plan?.trim())) {
+      if (sign && soapOn && !amendingNow && (sessionNote.subjective?.trim() || sessionNote.objective?.trim() || sessionNote.assessment?.trim() || sessionNote.plan?.trim())) {
         try {
           const filteredCptLines = sessionNote.cpt_codes.filter(l => l.code.trim());
           await window.api.notes.create({
@@ -2509,7 +2653,7 @@ export default function EvalFormPage() {
 
       // If signed but no session note was auto-created, the eval itself is still
       // a billable visit — explicitly increment the compliance counter.
-      if (sign && !autoNoteCreated) {
+      if (sign && !autoNoteCreated && !amendingNow) {
         try {
           await window.api.compliance.incrementVisit(cid);
         } catch { /* compliance tracking may not exist */ }
@@ -2519,15 +2663,16 @@ export default function EvalFormPage() {
       isDirty.current = false;
       if (sign) {
         setExistingSignedAt(new Date().toISOString());
+        setAmendReason(null);
       }
       if (stayOnPage) {
         setToast('Fixes applied — continue editing or try signing again');
       } else if (sign && savedEvalId && client?.referring_fax?.trim()) {
-        setToast('Evaluation signed and saved');
+        setToast(amendingNow ? 'Amendment signed and saved' : 'Evaluation signed and saved');
         setShowFaxPrompt(true);
       } else {
-        setToast(sign ? 'Evaluation signed and saved' : 'Draft saved');
-        setTimeout(() => navigate(`/clients/${clientId}`), 500);
+        setToast(amendingNow ? 'Amendment signed and saved' : sign ? 'Evaluation signed and saved' : 'Draft saved');
+        setTimeout(leave, 500);
       }
     } catch (err) {
       console.error('Failed to save evaluation:', err);
@@ -2548,7 +2693,7 @@ export default function EvalFormPage() {
     try {
       await window.api.evaluations.delete(idToDelete);
       setToast('Evaluation deleted');
-      setTimeout(() => navigate(`/clients/${clientId}`), 500);
+      setTimeout(leave, 500);
     } catch (err) {
       console.error('Failed to delete evaluation:', err);
       setToast('Failed to delete evaluation.');
@@ -2605,11 +2750,11 @@ export default function EvalFormPage() {
                 if (!existingSignedAt && isDirty.current) {
                   await performAutoSave();
                 }
-                navigate(`/clients/${clientId}`);
+                leave();
               }}
-              title="Back to client"
+              title={embed ? 'Close' : 'Back to client'}
             >
-              <ArrowLeft className="w-5 h-5" />
+              {embed ? <X className="w-5 h-5" /> : <ArrowLeft className="w-5 h-5" />}
             </button>
             <div>
               <h1 className="page-title flex items-center gap-2">
@@ -2686,9 +2831,44 @@ export default function EvalFormPage() {
               type="date"
               className="input"
               value={evalDate}
-              onChange={(e) => { isDirty.current = true; followEvalDate(e.target.value); setEvalDate(e.target.value); }}
+              onChange={(e) => changeEvalDate(e.target.value)}
+              disabled={locked}
             />
           </div>
+          {/* Signed: locked. Only the date can be corrected, with a reason. */}
+          {existingSignedAt && signedEvalId != null && (
+            <div className="mt-3 max-w-xl text-xs space-y-1.5" data-signed-date>
+              {amending ? (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-800" data-amending>
+                  <div className="font-semibold">You are amending this signed {evalType === 'reassessment' ? 'recert' : 'evaluation'}.</div>
+                  <div>Nothing is saved until you click “Sign amendment” at the bottom. Reason: {amendReason}</div>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 flex-wrap text-[var(--color-text-secondary)]">
+                  <span>This document is signed, so it is locked.</span>
+                  <button type="button" className="btn-primary btn-sm" onClick={() => setAskAmendReason(true)}>
+                    Amend
+                  </button>
+                  <button type="button" className="btn-secondary btn-sm" onClick={() => setCorrectingDate(true)}>
+                    Correct date only
+                  </button>
+                </div>
+              )}
+              {(content?.amendments || []).map((a, i) => (
+                <div key={`a${i}`} className="text-amber-700" data-amendment>
+                  Amended {stampDay(a.amended_at)}
+                  {a.previous?.signed_at ? ` (previous version signed ${stampDay(a.previous.signed_at)})` : ''}. Reason: {a.reason}
+                </div>
+              ))}
+              {(content?.date_corrections || []).map((c, i) => (
+                <div key={i} className="text-amber-700" data-date-correction>
+                  Date corrected {stampDay(c.corrected_at)}: was {longDate(c.from)}. Reason: {c.reason}
+                </div>
+              ))}
+            </div>
+          )}
+          {/* Recerts: show the last cert period and what this date does to coverage */}
+          <RecertDateGuide info={recertDateInfo} onPickDate={changeEvalDate} />
         </EvalSectionWrapper>
 
         {/* Referral Source */}
@@ -3032,7 +3212,7 @@ export default function EvalFormPage() {
           isExpanded={expandedSections['goals'] ?? true}
           onToggle={() => toggleSection('goals')}
           sectionRef={(el) => { sectionRefs.current['goals'] = el; }} isActive={activeSectionId === 'goals'}
-          badge={!existingSignedAt ? (
+          badge={!locked ? (
             <div className="flex items-center gap-1 ml-auto">
               {content.treatment_plan?.trim() && (
                 <button
@@ -3097,7 +3277,7 @@ export default function EvalFormPage() {
             </div>
           ) : (
             <div className="space-y-3">
-              {carriedSummary.total > 0 && !existingSignedAt && (
+              {carriedSummary.total > 0 && !locked && (
                 <div className="flex items-center gap-x-4 gap-y-2 flex-wrap rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2" data-recert-bulk>
                   <span className="text-xs font-semibold text-[var(--color-text)]">Move due dates</span>
                   {(['STG', 'LTG'] as GoalType[]).map((t) => carriedSummary.open[t] > 0 && (
@@ -3160,11 +3340,11 @@ export default function EvalFormPage() {
                             discipline={discipline as Discipline}
                             patternOverrides={patternOverrides}
                             customPatterns={customGoalPatterns}
-                            disabled={!!existingSignedAt}
+                            disabled={locked}
                             onCollapse={handleGoalCollapse}
                             onFieldChange={(field) => updateGoalField(idx, field)}
                             onComponentChange={(key, value) => handleGoalComponentChange(idx, key, value)}
-                            onDelete={!existingSignedAt ? () => handleGoalDelete(idx) : undefined}
+                            onDelete={!locked ? () => handleGoalDelete(idx) : undefined}
                             onPatternSelect={(pattern) => handleGoalPatternSelect(idx, pattern)}
                             onPatternClear={() => handleGoalPatternClear(idx)}
                             onCustomPattern={() => handleGoalCustomPattern(idx)}
@@ -3176,7 +3356,7 @@ export default function EvalFormPage() {
                             fingerprint={generateGoalFingerprint(card.pattern_id, card.components, card.category)}
                             onClick={() => setExpandedGoalIdx(idx)}
                             tone={isClosedOnRecert(goalEntries[idx]) ? goalEntries[idx].recert_status as 'met' | 'discontinued' : undefined}
-                            quickRow={card.isCarriedOver && !existingSignedAt ? (
+                            quickRow={card.isCarriedOver && !locked ? (
                               <RecertGoalQuickRow
                                 status={goalEntries[idx]?.recert_status || 'carryover'}
                                 onStatus={(recert_status) => quickEditGoal(idx, { recert_status })}
@@ -3368,7 +3548,39 @@ export default function EvalFormPage() {
           />
         </EvalSectionWrapper>
 
-        {/* Session Note & Billing */}
+        {/* Session Note & Billing — on a recert it is opt-in */}
+        {amending ? (
+        <EvalSectionWrapper
+          id="sessionNote"
+          title="SOAP Note"
+          icon={<Receipt className="w-5 h-5" />}
+          status={getSectionStatus('sessionNote')}
+          isExpanded={expandedSections['sessionNote'] ?? true}
+          onToggle={() => toggleSection('sessionNote')}
+          sectionRef={(el) => { sectionRefs.current['sessionNote'] = el; }} isActive={activeSectionId === 'sessionNote'}
+        >
+          <p className="text-sm text-[var(--color-text-secondary)]" data-soap-amend>
+            A SOAP note created with this document is its own signed note. It is not changed by this amendment.
+          </p>
+        </EvalSectionWrapper>
+        ) : !soapOn ? (
+        <EvalSectionWrapper
+          id="sessionNote"
+          title="SOAP Note"
+          icon={<Receipt className="w-5 h-5" />}
+          status={getSectionStatus('sessionNote')}
+          isExpanded={expandedSections['sessionNote'] ?? true}
+          onToggle={() => toggleSection('sessionNote')}
+          sectionRef={(el) => { sectionRefs.current['sessionNote'] = el; }} isActive={activeSectionId === 'sessionNote'}
+        >
+          <div className="flex items-center gap-3 flex-wrap" data-soap-off>
+            <p className="text-sm text-[var(--color-text-secondary)]">No SOAP note will be created with this recert.</p>
+            <button type="button" className="btn-secondary btn-sm" onClick={() => setSoapChoice(true)}>
+              + Add SOAP note
+            </button>
+          </div>
+        </EvalSectionWrapper>
+        ) : (
         <EvalSectionWrapper
           id="sessionNote"
           title="Session Note & Billing"
@@ -3380,6 +3592,21 @@ export default function EvalFormPage() {
         >
           <p className="text-xs text-[var(--color-text-secondary)] mb-4 italic">
             Optional — fill this in to auto-create a billable session note when you sign the eval.
+            {evalType === 'reassessment' && !existingSignedAt && (
+              <button
+                type="button"
+                className="ml-2 not-italic font-semibold text-red-600 hover:underline"
+                onClick={() => {
+                  if (hasSoapContent && !window.confirm('Remove the SOAP note from this recert? What you entered in it will be cleared.')) return;
+                  isDirty.current = true;
+                  setSessionNote(prev => ({ ...EMPTY_SESSION_NOTE, place_of_service: prev.place_of_service }));
+                  setSnModifiers([]);
+                  setSoapChoice(false);
+                }}
+              >
+                Remove SOAP note
+              </button>
+            )}
           </p>
 
           {/* Date / Time row */}
@@ -3564,6 +3791,7 @@ export default function EvalFormPage() {
             ))}
           </div>
         </EvalSectionWrapper>
+        )}
 
         {/* Signature */}
         <EvalSectionWrapper
@@ -3584,7 +3812,7 @@ export default function EvalFormPage() {
               placeholder="e.g. Jane Smith, PT, DPT"
               value={signatureTyped}
               onChange={(e) => setSignatureTyped(e.target.value)}
-              disabled={Boolean(existingSignedAt)}
+              disabled={locked}
             />
           </div>
 
@@ -3638,7 +3866,7 @@ export default function EvalFormPage() {
           <div className="flex items-center gap-3">
           <button
             className="btn-ghost"
-            onClick={() => navigate(`/clients/${clientId}`)}
+            onClick={leave}
             disabled={saving}
           >
             Cancel
@@ -3670,17 +3898,65 @@ export default function EvalFormPage() {
             {saving ? 'Saving...' : 'Save Draft'}
           </button>
           )}
-          <button
-            className="flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border-2 border-amber-500 text-amber-700 bg-white hover:bg-amber-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            onClick={handleSignClick}
-            disabled={saving || Boolean(existingSignedAt)}
-          >
-            <CheckCircle className="w-4 h-4" />
-            {saving ? 'Saving...' : 'Sign & Finalize'}
-          </button>
+          {locked ? (
+            <>
+              {signedEvalId != null && (
+                <button type="button" className="btn-secondary" onClick={() => setAskAmendReason(true)}>
+                  Amend
+                </button>
+              )}
+              <span className="flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-emerald-700" data-signed-chip>
+                <CheckCircle className="w-4 h-4" /> Signed {new Date(existingSignedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+              </span>
+            </>
+          ) : (
+            <button
+              className="flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border-2 border-amber-500 text-amber-700 bg-white hover:bg-amber-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              onClick={handleSignClick}
+              disabled={saving}
+            >
+              <CheckCircle className="w-4 h-4" />
+              {saving ? 'Saving...' : amending ? 'Sign amendment' : 'Sign & Finalize'}
+            </button>
+          )}
           </div>
         </div>
       </div>
+
+      {/* Amend a signed document: the reason first, then it opens for editing */}
+      {askAmendReason && locked && (
+        <EvalAmendStart
+          isRecert={evalType === 'reassessment'}
+          signedAt={existingSignedAt}
+          onStart={(reason) => { setAskAmendReason(false); setAmendReason(reason); }}
+          onClose={() => setAskAmendReason(false)}
+        />
+      )}
+
+      {/* Date correction for a signed document */}
+      {correctingDate && existingSignedAt && signedEvalId != null && clientId && (
+        <EvalDateCorrection
+          evalId={signedEvalId}
+          clientId={parseInt(clientId, 10)}
+          isRecert={evalType === 'reassessment'}
+          currentDate={evalDate}
+          signedAt={existingSignedAt}
+          frequencyDuration={content?.frequency_duration}
+          recertDays={recertDays}
+          onDone={applyDateCorrection}
+          onClose={() => setCorrectingDate(false)}
+        />
+      )}
+
+      {/* Recert gap question — asked before the sign dialog */}
+      {gapPromptOpen && recertDateInfo?.gap && (
+        <RecertGapPrompt
+          info={recertDateInfo}
+          onPickDate={pickDateThenSign}
+          onKeep={() => { setGapPromptOpen(false); openSignDialog(); }}
+          onClose={() => setGapPromptOpen(false)}
+        />
+      )}
 
       {/* Sign Confirmation Dialog */}
       <SignConfirmDialog
@@ -3697,7 +3973,7 @@ export default function EvalFormPage() {
         isOpen={showFaxPrompt}
         onClose={() => {
           setShowFaxPrompt(false);
-          navigate(`/clients/${clientId}`);
+          leave();
         }}
         clientId={parseInt(clientId!, 10)}
         clientName={client ? `${client.first_name} ${client.last_name}`.trim() : ''}

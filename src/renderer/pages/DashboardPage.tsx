@@ -12,6 +12,7 @@ import SignatureLogModal from '../components/SignatureLogModal';
 import ReviewPromptCard from '../components/ReviewPromptCard';
 import OnboardingChecklist from '../components/OnboardingChecklist';
 import SentMessagesCard from '../components/SentMessagesCard';
+import FaxesOutCard from '../components/FaxesOutCard';
 
 /**
  * Dashboard — what you need when you sit down:
@@ -290,6 +291,9 @@ const DashboardPage: React.FC = () => {
         <TasksCard />
         <ScratchpadCard />
       </div>
+
+      {/* Faxes sent lately and signed copies still to come back (renders nothing when empty) */}
+      <FaxesOutCard className="mt-4 max-w-3xl" />
 
       {/* Receipt for reminders + invoice / intake emails (renders nothing when empty) */}
       {sentMessages.length > 0 && (

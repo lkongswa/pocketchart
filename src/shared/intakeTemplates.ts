@@ -6,6 +6,8 @@ export interface DefaultIntakeTemplate {
   slug: string;
   description: string;
   sort_order: number;
+  /** Seeded switched off: not pre-ticked in the intake packet until the practice has read and edited it. */
+  starts_off?: boolean;
   sections: Array<{
     id: string;
     title: string;
@@ -347,6 +349,70 @@ _________________________________________    ____________
 Witness Signature                             Date`,
         enabled: true,
         sort_order: 2,
+      },
+    ],
+  },
+  {
+    // Wording follows CMS guidance (Medicare Benefit Policy Manual ch. 15 §220.2; MLN006266 on the ABN).
+    // Keep two things true when editing: extra sessions are private pay because they go beyond what is
+    // medically necessary (never "because it is the same day"), and medically necessary therapy is
+    // always billed to Medicare. The ABN itself is Medicare's own form and is NOT part of this page.
+    name: 'Policies & Procedures',
+    slug: 'policies_procedures',
+    description: 'Session length, additional private-pay sessions, and how Medicare coverage works',
+    sort_order: 7,
+    starts_off: true,
+    sections: [
+      {
+        id: 'pp_session_length',
+        title: 'Session Length and Additional Sessions',
+        content: `Our regular therapy sessions last 30 to 45 minutes. How long and how often you come is set in your plan of care, based on what you need.
+
+If you have Medicare:
+Medicare Part B pays for therapy that is medically necessary. We bill Medicare for those sessions. You pay only your usual deductible and coinsurance.
+
+Additional sessions:
+Some people would like more therapy time than their plan of care calls for, such as a second session on the same day. We are glad to offer this when our schedule allows. Medicare does not pay for therapy beyond what is medically necessary, so additional sessions are paid out of pocket at our private rate of $________ per ________ minutes.
+
+It is always your choice:
+Saying no does not change your regular therapy. If your therapist finds that you need more therapy for medical reasons, we update your plan of care and bill Medicare. You are not asked to pay privately for it.`,
+        enabled: true,
+        sort_order: 1,
+      },
+      {
+        id: 'pp_medical_necessity',
+        title: 'How Medicare Decides What Is Medically Necessary',
+        content: `Medicare pays for therapy when it needs the skills of a therapist, follows a plan of care certified by your doctor, and when the amount, how often and how long fit your condition under accepted standards of practice.
+
+The company that handles Medicare claims in our area, called a Medicare Administrative Contractor, publishes coverage rules and reviews claims against them.
+
+Once a person's therapy for the year passes a set amount ($2,540 in 2027 for speech and physical therapy together), we must confirm on every claim that the therapy is still medically necessary. Above $3,000, Medicare may ask to see the records. Medicare also compares each practice's billing with similar practices and reviews those that differ from their peers.
+
+For these reasons we can bill Medicare only for the therapy your condition calls for, and not for extra time a person would simply like to have.`,
+        enabled: true,
+        sort_order: 2,
+      },
+      {
+        id: 'pp_abn',
+        title: 'The Medicare Notice (ABN)',
+        content: `Before an additional session, Medicare requires us to give you a form called an Advance Beneficiary Notice of Non-coverage. It lists the service, why Medicare is not expected to pay, and what it will cost.
+
+On the form you choose whether you want the session and whether you want us to bill Medicare for an official decision. We go over it with you and answer your questions before you sign.`,
+        enabled: true,
+        sort_order: 3,
+      },
+      {
+        id: 'pp_signature',
+        title: 'Acknowledgment',
+        content: `I have read this policy and had the chance to ask questions. Signing here means I have read it. It does not mean I have agreed to any additional session or charge.
+
+_________________________________________    ____________
+Patient/Guardian Signature                    Date
+
+_________________________________________
+Printed Name`,
+        enabled: true,
+        sort_order: 4,
       },
     ],
   },

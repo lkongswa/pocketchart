@@ -110,7 +110,7 @@ export default function ReceivedFaxPrompt({ suggestion, remaining, onFiled, onNo
           )}
 
           <p className="text-sm text-[var(--color-text)]">
-            The caller ID matches a number you faxed a document to that is still waiting on a physician signature.
+            The caller ID matches a number you faxed a document to that is still waiting to come back signed.
             {suggestion.candidates.length > 1 ? ' Which one might this be the signed copy of?' : ' It may be the signed copy.'}
           </p>
           <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
@@ -140,7 +140,7 @@ export default function ReceivedFaxPrompt({ suggestion, remaining, onFiled, onNo
 
           <p className="text-xs text-[var(--color-text-secondary)]">
             Filing saves the PDF to {chosen?.clientName || 'the client'}'s chart as <span className="font-medium">{chosen?.suggestedCategoryLabel}</span>,
-            links it to the original send, and marks the physician signature as received.
+            links it to the original send, and marks {chosen?.suggestedCategory === 'intake_form' ? 'it as back' : 'the physician signature as received'}.
           </p>
         </div>
 

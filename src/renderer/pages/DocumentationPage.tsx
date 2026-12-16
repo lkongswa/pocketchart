@@ -297,7 +297,9 @@ export default function DocumentationPage() {
                           <td>
                             {row.clientId
                               ? <button type="button" className="docv-name" title="Open chart" onClick={() => navigate(`/clients/${row.clientId}`)}>{row.name}</button>
-                              : <span className="docv-name" title={row.entityName ? `Contract · ${row.entityName}` : 'Contract patient'}>{row.name}</span>}
+                              : row.contractorPatientId
+                                ? <button type="button" className="docv-name" title={row.entityName ? `Open contract chart · ${row.entityName}` : 'Open contract chart'} onClick={() => navigate(`/contract-patients/${row.contractorPatientId}`)}>{row.name}</button>
+                                : <span className="docv-name" title={row.entityName ? `Contract · ${row.entityName}` : 'Contract patient'}>{row.name}</span>}
                           </td>
                           <td><DocBox cell={row.evalCell} onRun={run} /></td>
                           <td><DocBox cell={row.pocCell} onRun={run} /></td>

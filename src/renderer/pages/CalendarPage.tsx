@@ -48,6 +48,13 @@ interface ClipboardAppointment {
   location_note?: string | null;
 }
 
+// A copied calendar event (a non-client block). Pasting always makes a plain event —
+// a copy of a task-linked block does not link back to the task.
+interface ClipboardEvent {
+  title: string;
+  duration_minutes: number;
+}
+
 // Context menu state
 interface ContextMenu {
   x: number;
@@ -95,7 +102,11 @@ export default function CalendarPage() {
   const [paymentStatusMap, setPaymentStatusMap] = useState<Record<number, PaymentIndicator>>({});
 
   // Copy/paste state
+  // One clipboard: copying an appointment clears a copied event and vice versa.
+  // It stays filled after a paste so one copy can be pasted many times; the X on the
+  // "Copied" bar (or copying something else) clears it.
   const [clipboardAppt, setClipboardAppt] = useState<ClipboardAppointment | null>(null);
+  const [clipboardEvent, setClipboardEvent] = useState<ClipboardEvent | null>(null);
 
   // Context menu state
   const [contextMenu, setContextMenu] = useState<ContextMenu | null>(null);
@@ -670,6 +681,43 @@ export default function CalendarPage() {
     await loadAppointments();
   };
 
+  // A second, private-pay visit for the same patient, starting when this one ends. It is its own
+  // visit with its own note, so only the first one is offered for the insurance claim.
+  const handleAddPrivateAfter = async (appt: Appointment, minutes: number) => {
+    setContextMenu(null);
+    const [h, m] = (appt.scheduled_time || '').split(':').map((n) => parseInt(n, 10));
+    const start = h * 60 + m + (appt.duration_minutes || 0);
+    if (Number.isNaN(start) || start >= 24 * 60) {
+      setToast({ msg: 'That session would start after midnight.', kind: 'error' });
+      return;
+    }
+    try {
+      const last = await window.api.appointments.lastAbn(appt.client_id);
+      await window.api.appointments.create({
+        client_id: appt.client_id,
+        scheduled_date: appt.scheduled_date,
+        scheduled_time: `${String(Math.floor(start / 60)).padStart(2, '0')}:${String(start % 60).padStart(2, '0')}`,
+        duration_minutes: minutes,
+        status: 'scheduled',
+        visit_type: appt.visit_type,
+        session_type: 'visit',
+        location_note: appt.location_note || '',
+        payer_type: 'private',
+        abn_on_file: last?.abn_date ? 1 : 0,
+        abn_date: last?.abn_date || null,
+      });
+      await loadAppointments();
+      setToast({
+        msg: last?.abn_date
+          ? 'Private-pay session added.'
+          : 'Private-pay session added. No ABN is on file for this patient yet.',
+        kind: 'success',
+      });
+    } catch (err: any) {
+      setToast({ msg: err?.message || 'Could not add the session.', kind: 'error' });
+    }
+  };
+
   // Context menu for appointments
   const handleAppointmentContextMenu = useCallback((appt: Appointment, x: number, y: number) => {
     setContextMenu({ x, y, appointment: appt });
@@ -778,7 +826,28 @@ export default function CalendarPage() {
       service_modality: (appt as any).service_modality ?? null,
       location_note: (appt as any).location_note ?? null,
     });
+    setClipboardEvent(null);
     setContextMenu(null);
+  };
+
+  // Copy a calendar event (non-client block) to the clipboard
+  const handleCopyBlock = (block: CalendarBlock) => {
+    setClipboardEvent({ title: block.title, duration_minutes: block.duration_minutes });
+    setClipboardAppt(null);
+    setBlockContextMenu(null);
+  };
+
+  // Paste the copied event at the given slot. The clipboard is kept so it can be pasted again.
+  const handlePasteEvent = async (date: string, time: string) => {
+    if (!clipboardEvent) return;
+    setSlotContextMenu(null);
+    await window.api.calendarBlocks.create({
+      title: clipboardEvent.title,
+      scheduled_date: date,
+      scheduled_time: time,
+      duration_minutes: clipboardEvent.duration_minutes,
+    });
+    await loadCalendarBlocks();
   };
 
   // Edit appointment from context menu
@@ -864,6 +933,7 @@ export default function CalendarPage() {
   };
 
   // Paste the copied appointment at the given slot. Triggered from the slot context menu (not from a stray left-click).
+  // The clipboard is kept so the same copy can be pasted again.
   const handlePasteAppointment = async (date: string, time: string) => {
     if (!clipboardAppt) return;
     setSlotContextMenu(null);
@@ -884,7 +954,6 @@ export default function CalendarPage() {
     };
     await window.api.appointments.create(pasteData);
     await loadAppointments();
-    setClipboardAppt(null);
   };
 
   // Day click in month view
@@ -911,14 +980,17 @@ export default function CalendarPage() {
       />
 
       {/* Clipboard indicator */}
-      {clipboardAppt && (
+      {(clipboardAppt || clipboardEvent) && (
         <div className="flex items-center gap-2 mt-2 px-3 py-1.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-700">
           <Clipboard size={12} />
-          <span className="font-medium">Copied:</span> {clipboardAppt.clientName} ({clipboardAppt.duration_minutes}min)
-          <span className="text-blue-500">— Right-click a time slot and choose Paste</span>
+          <span className="font-medium">Copied:</span>{' '}
+          {clipboardAppt
+            ? `${clipboardAppt.clientName} (${clipboardAppt.duration_minutes}min)`
+            : `${clipboardEvent!.title} (${clipboardEvent!.duration_minutes}min)`}
+          <span className="text-blue-500">— Right-click a time slot and choose Paste. Paste as many times as you need.</span>
           <button
             className="ml-auto p-0.5 rounded hover:bg-blue-100 transition-colors"
-            onClick={() => setClipboardAppt(null)}
+            onClick={() => { setClipboardAppt(null); setClipboardEvent(null); }}
             title="Clear clipboard"
           >
             <X size={12} />
@@ -1333,6 +1405,17 @@ export default function CalendarPage() {
             onClick: () => { setContextMenu(null); handleNoteClick(appt); },
           },
         ];
+        // Split the day: an insured patient's visit can be followed by a private-pay one.
+        if (appt.client_id && !appt.entity_id && (appt.client_insurance_payer || '').trim()
+          && appt.payer_type !== 'private' && appt.status !== 'cancelled') {
+          items.push({
+            label: 'Add a private-pay session right after',
+            icon: <Plus size={14} />,
+            className: 'text-indigo-700',
+            onClick: () => {},
+            choices: [30, 45, 60, 90].map((len) => ({ label: `${len} min`, onClick: () => handleAddPrivateAfter(appt, len) })),
+          });
+        }
         // Resend reminder — only for client appointments (contractor appts have no client contact)
         if (appt.client_id && appt.status !== 'cancelled') {
           const remStatus = (appt as any).reminder_status;
@@ -1388,6 +1471,11 @@ export default function CalendarPage() {
             onClick: () => handleToggleBlockDone(block),
           },
           {
+            label: 'Copy Event',
+            icon: <Copy size={14} />,
+            onClick: () => handleCopyBlock(block),
+          },
+          {
             label: 'Edit',
             icon: <Edit3 size={14} />,
             onClick: () => handleStartEditBlock(block),
@@ -1441,6 +1529,15 @@ export default function CalendarPage() {
             className: 'hover:bg-blue-50 text-blue-700',
             dividerBefore: true,
             onClick: () => handlePasteAppointment(date, time),
+          });
+        }
+        if (clipboardEvent) {
+          items.push({
+            label: `Paste "${clipboardEvent.title}" here`,
+            icon: <Clipboard size={14} />,
+            className: 'hover:bg-blue-50 text-blue-700',
+            dividerBefore: true,
+            onClick: () => handlePasteEvent(date, time),
           });
         }
         return (

@@ -108,6 +108,9 @@ export default function SignConfirmDialog({
   const hasOnlyUnfixable = unfixableErrors.length > 0 && fixableErrors.length === 0;
   const allErrorsResolved = unresolvedErrors.length === 0;
   const isClean = issues.length === 0;
+  // Only reminders are showing: nothing here stops signing.
+  const onlyWarnings = errors.length === 0 && warnings.length > 0;
+  const anyFixable = issues.some(i => i.fixable);
   // Blocked: all errors are unfixable, or there are unfixable errors among unresolved
   const isBlocked = hasOnlyUnfixable || (unfixableErrors.length > 0 && unresolvedErrors.some(i => !i.fixable));
 
@@ -501,7 +504,9 @@ export default function SignConfirmDialog({
         {/* Header */}
         <div className="flex items-center justify-between px-6 pt-5 pb-2 shrink-0">
           <h2 className="text-lg font-semibold text-[var(--color-text)]">
-            {allErrorsResolved
+            {onlyWarnings
+              ? (clientName ? `Ready to Sign for ${clientName}` : 'Ready to Sign')
+              : allErrorsResolved
               ? (clientName ? `All Required Fields Complete for ${clientName}` : 'All Required Fields Complete')
               : (clientName ? `Almost Ready \u2014 Fix These to Sign for ${clientName}` : 'Almost Ready \u2014 Fix These to Sign')}
           </h2>
@@ -515,10 +520,15 @@ export default function SignConfirmDialog({
           {/* Errors first */}
           {errors.map(issue => renderIssueRow(issue))}
 
-          {/* Warnings second */}
+          {/* Warnings second — reminders only, they never stop signing */}
           {warnings.length > 0 && (
             <>
               {errors.length > 0 && <div className="border-t border-[var(--color-border)]/50 my-1" />}
+              <p className="text-xs text-[var(--color-text-secondary)]">
+                {onlyWarnings
+                  ? `Nothing is missing. ${warnings.length === 1 ? 'This is a reminder' : 'These are reminders'} only — you can sign as it is.`
+                  : 'Reminders only — these do not stop you from signing.'}
+              </p>
               {warnings.map(issue => renderIssueRow(issue))}
             </>
           )}
@@ -555,7 +565,7 @@ export default function SignConfirmDialog({
           </p>
           <div className="flex items-center gap-3">
             <button onClick={onClose} className="btn-secondary" disabled={processing}>Go Back</button>
-            {onSaveAndClose && (
+            {onSaveAndClose && anyFixable && (
               <button
                 onClick={handleSaveAndClose}
                 disabled={!hasAnyFixes || processing}
@@ -577,7 +587,7 @@ export default function SignConfirmDialog({
                   : 'border-gray-300 text-gray-400 bg-gray-50 cursor-not-allowed'
               }`}
             >
-              {processing ? 'Signing\u2026' : 'Fix & Sign'}
+              {processing ? 'Signing\u2026' : hasAnyFixes || errors.length > 0 ? 'Fix & Sign' : 'Sign Anyway'}
             </button>
           </div>
         </div>
