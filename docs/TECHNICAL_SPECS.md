@@ -22,11 +22,11 @@ PocketChart is a local-first desktop application for clinical documentation desi
 
 | Layer | Technology | Version |
 |-------|-----------|---------|
-| **Desktop Framework** | Electron | 40.9.3 |
+| **Desktop Framework** | Electron | 42.11.18 |
 | **UI Framework** | React | 19.2.4 |
 | **Language** | TypeScript | 5.9.3 |
 | **CSS Framework** | Tailwind CSS | 4.1.18 |
-| **Database** | SQLite (better-sqlite3) | 12.6.2 |
+| **Database** | SQLite (better-sqlite3) | 12.11.1 |
 | **Bundler** | Webpack | 5.104.1 |
 | **Router** | React Router | 7.13.0 |
 | **PDF Generation** | jsPDF | 4.2.1 |
