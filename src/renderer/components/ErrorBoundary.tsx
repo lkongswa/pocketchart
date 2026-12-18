@@ -21,6 +21,7 @@ class ErrorBoundary extends React.Component<
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
     console.error('[PocketChart] Uncaught error:', error, errorInfo);
+    try { window.api?.help?.recordPageError(error?.message || 'Page crashed').catch(() => {}); } catch { /* ignore */ }
   }
 
   handleReload = () => {

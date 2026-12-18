@@ -2142,6 +2142,11 @@ export interface PocketChartAPI {
   app: {
     getVersion: () => Promise<string>;
   };
+  help: {
+    getDiagnostics: () => Promise<import('./problemReport').ProblemDiagnostics>;
+    recordPageError: (message: string) => Promise<void>;
+    openReportEmail: (data: { subject: string; body: string }) => Promise<boolean>;
+  };
   practice: {
     get: () => Promise<Practice | null>;
     save: (data: Partial<Practice>) => Promise<Practice>;

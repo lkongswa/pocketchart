@@ -6,6 +6,13 @@ const api = {
     getVersion: () => ipcRenderer.invoke('app:getVersion'),
   },
 
+  // Help / Report a problem — technical context only, scrubbed in main
+  help: {
+    getDiagnostics: () => ipcRenderer.invoke('help:getDiagnostics'),
+    recordPageError: (message: string) => ipcRenderer.invoke('help:recordPageError', message),
+    openReportEmail: (data: { subject: string; body: string }) => ipcRenderer.invoke('help:openReportEmail', data),
+  },
+
   // Encryption (available before DB is open)
   encryption: {
     getStatus: () => ipcRenderer.invoke('encryption:getStatus') as Promise<{ needsSetup: boolean; needsPassphrase: boolean; needsMigration: boolean; decryptionNeeded?: boolean }>,
