@@ -159,7 +159,7 @@ flowchart LR
         SecurityWf["Security workflow<br/>(every PR + push to main + weekly)<br/>npm audit + gitleaks"]
         BuildWf["Build Windows workflow<br/>(on tag push v*)"]
         BuildWf -->|npm ci| InstallStep["Install deps<br/>(scripts disabled)"]
-        InstallStep -->|"npm run deps:setup"| Rebuild["Rebuild trusted natives<br/>(better-sqlite3, sqlcipher,<br/>electron, lzma-native)"]
+        InstallStep -->|"npm run deps:setup"| Rebuild["Rebuild trusted natives<br/>(better-sqlite3,<br/>electron, electron-winstaller)"]
         Rebuild -->|"npm run build"| TSC["tsc + webpack"]
         TSC -->|"electron-builder --win"| Sign["Sign installer<br/>(Azure Code Signing)"]
     end

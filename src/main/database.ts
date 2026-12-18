@@ -1,8 +1,10 @@
 import Database from 'better-sqlite3';
 import { DEFAULT_INTAKE_TEMPLATES } from '../shared/intakeTemplates';
 import { computeRecertDue } from '../shared/recert';
-// V2: Using better-sqlite3 for plaintext mode. @journeyapps/sqlcipher is kept as a dependency
-// for future encryption re-enablement but is not used in V2.
+// V2: Using better-sqlite3 for plaintext mode. The @journeyapps/sqlcipher package has been
+// removed: it was never loaded, and its installer blocked the tar security fixes. Turning
+// encryption back on would mean adding a cipher-capable SQLite build again (for example a
+// SQLCipher-enabled better-sqlite3 build); the encrypt/decrypt helpers below assume one.
 // Alias for compatibility with existing code that references SqlcipherDatabase
 const SqlcipherDatabase = Database;
 import path from 'path';
