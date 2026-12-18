@@ -2142,6 +2142,11 @@ export interface PocketChartAPI {
   app: {
     getVersion: () => Promise<string>;
   };
+  help: {
+    getDiagnostics: () => Promise<import('./problemReport').ProblemDiagnostics>;
+    recordPageError: (message: string) => Promise<void>;
+    openReportEmail: (data: { subject: string; body: string }) => Promise<boolean>;
+  };
   practice: {
     get: () => Promise<Practice | null>;
     save: (data: Partial<Practice>) => Promise<Practice>;
@@ -2780,17 +2785,6 @@ export interface PocketChartAPI {
     create: (data: { title: string; url: string }) => Promise<QuickLink>;
     update: (id: number, data: Partial<Pick<QuickLink, 'title' | 'url' | 'position'>>) => Promise<QuickLink>;
     delete: (id: number) => Promise<boolean>;
-  };
-  // ── Feedback ──
-  feedback: {
-    submit: (data: {
-      description: string;
-      category: string;
-      appVersion: string;
-      discipline: string;
-      practiceName: string;
-      os: string;
-    }) => Promise<{ success: boolean }>;
   };
   // ── Review Prompts ──
   reviewPrompts: {

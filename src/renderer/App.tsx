@@ -27,7 +27,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import FeedbackModal from './components/FeedbackModal';
+import ReportProblemModal from './components/ReportProblemModal';
 import FaxPage from './pages/FaxPage';
 import IntakeFormsPage from './pages/IntakeFormsPage';
 import DashboardPage from './pages/DashboardPage';
@@ -139,7 +139,6 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed, onToggle }) => {
   const navigate = useNavigate();
   const [appVersion, setAppVersion] = useState('');
   const [logoHover, setLogoHover] = useState(false);
-  const [showFeedback, setShowFeedback] = useState(false);
   const { tier } = useTier();
 
   // Gear menu
@@ -299,10 +298,10 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed, onToggle }) => {
                 <div className="border-t border-[var(--color-border)]" />
                 <button
                   className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-[var(--color-text)] hover:bg-gray-50 transition-colors"
-                  onClick={() => { setShowFeedback(true); setGearOpen(false); }}
+                  onClick={() => { openReportProblem(); setGearOpen(false); }}
                 >
                   <MessageSquare size={15} className="text-[var(--color-text-secondary)]" />
-                  Report Issue
+                  Report a problem
                 </button>
               </div>
             )}
@@ -313,7 +312,6 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed, onToggle }) => {
             </p>
           )}
         </div>
-        {showFeedback && <FeedbackModal onClose={() => setShowFeedback(false)} />}
       </aside>
     );
   }
@@ -465,10 +463,10 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed, onToggle }) => {
               <div className="border-t border-[var(--color-border)]" />
               <button
                 className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-[var(--color-text)] hover:bg-gray-50 transition-colors"
-                onClick={() => { setShowFeedback(true); setGearOpen(false); }}
+                onClick={() => { openReportProblem(); setGearOpen(false); }}
               >
                 <MessageSquare size={15} className="text-[var(--color-text-secondary)]" />
-                Report Issue
+                Report a problem
               </button>
             </div>
           )}
@@ -477,7 +475,6 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed, onToggle }) => {
           {appVersion ? `v${appVersion}` : ''}
         </p>
       </div>
-      {showFeedback && <FeedbackModal onClose={() => setShowFeedback(false)} />}
     </aside>
   );
 };
@@ -524,6 +521,21 @@ const ZoomControl: React.FC = () => {
   );
 };
 
+/** Open "Help / Report a problem" from anywhere (sidebar gear, top bar, etc.). */
+const REPORT_PROBLEM_EVENT = 'pocketchart:report-problem';
+const openReportProblem = () => window.dispatchEvent(new CustomEvent(REPORT_PROBLEM_EVENT));
+
+/** Renders the Report-a-problem panel when asked. Lives inside the router. */
+const ReportProblemHost: React.FC = () => {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const show = () => setOpen(true);
+    window.addEventListener(REPORT_PROBLEM_EVENT, show);
+    return () => window.removeEventListener(REPORT_PROBLEM_EVENT, show);
+  }, []);
+  return open ? <ReportProblemModal onClose={() => setOpen(false)} /> : null;
+};
+
 /** Top bar with colored accent + back/forward navigation */
 const TopNavBar: React.FC = () => {
   const location = useLocation();
@@ -552,6 +564,14 @@ const TopNavBar: React.FC = () => {
           <ChevronRight size={16} />
         </button>
         <ZoomControl />
+        <button
+          onClick={openReportProblem}
+          className="ml-1 flex items-center gap-1 px-2 py-0.5 rounded text-[12px] text-[var(--color-text-secondary)] hover:bg-gray-100 hover:text-[var(--color-text)] transition-colors"
+          title="Something not working? Tell us."
+        >
+          <HelpCircle size={14} />
+          Help
+        </button>
       </div>
     </div>
   );
@@ -562,6 +582,7 @@ const AppLayout: React.FC = () => {
   return (
     <div className="flex h-screen overflow-hidden">
       <CommandPalette />
+      <ReportProblemHost />
       <Sidebar collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} />
       {/* The content pane is the scroller: pages lay out at >=768px wide and the
           pane scrolls (both axes) when the window shrinks below that, instead of

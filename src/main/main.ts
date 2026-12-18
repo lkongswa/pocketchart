@@ -35,6 +35,7 @@ import { DEFAULT_INTAKE_TEMPLATES } from '../shared/intakeTemplates';
 import { SQL_NOTE_IS_CLAIMABLE } from '../shared/billingOptions';
 import { addDays, computeRecertDue, DEFAULT_RECERT_DAYS, evalStartsCertPeriod } from '../shared/recert';
 import { readSecondaryDx } from '../shared/dxCheck';
+import { scrubForReport, type ProblemErrorEntry, type ProblemDiagnostics } from '../shared/problemReport';
 import { FaxRouter, matchFaxToClient, normalizeFaxNumber, receivedFaxName, type FaxProviderType } from './fax';
 import { MessagingRouter, sendDueReminders, sendReminderForAppointment, DEFAULT_REMINDER_TEMPLATES, DEFAULT_INVOICE_EMAIL_TEMPLATE, mergeInvoiceTemplate, buildInvoiceEmailHtml, DEFAULT_INTAKE_EMAIL_TEMPLATE, mergeIntakeTemplate, buildIntakeEmailHtml, buildDocumentsEmailHtml, type EmailProviderType, type SmsProviderType } from './messaging';
 import { NOTE_FORMAT_SECTIONS, DISCHARGE_REASON_LABELS, DISCHARGE_GOAL_STATUS_LABELS, DISCHARGE_RECOMMENDATION_LABELS, INVOICE_COLUMNS, ENTITY_INVOICE_DEFAULT_COLUMNS, CLIENT_INVOICE_DEFAULT_COLUMNS, parseInvoiceColumns, entityInvoiceColumns, clientCcList, LOCATION_TAG_COLOR_COUNT } from '../shared/types';
@@ -148,6 +149,19 @@ if (process.env.PC_UPDATE_FEED) {
 // ── IPC Error Wrapper ──
 // Wraps every handler in try/catch so malformed args or DB errors
 // return a structured error instead of crashing the main process.
+// Recent errors for "Help / Report a problem". In memory only, never written
+// to disk, and every message is scrubbed of anything patient-like before it is
+// stored (see shared/problemReport.ts). Holds the last 10.
+const SUPPORT_EMAIL = 'support@pocketchart.app';
+const recentProblemErrors: ProblemErrorEntry[] = [];
+function recordProblemError(where: string, err: unknown): void {
+  try {
+    const raw = err instanceof Error ? err.message : String(err);
+    recentProblemErrors.push({ at: new Date().toISOString(), where: where.slice(0, 60), message: scrubForReport(raw) });
+    if (recentProblemErrors.length > 10) recentProblemErrors.shift();
+  } catch { /* never let error bookkeeping throw */ }
+}
+
 function safeHandle(
   channel: string,
   handler: (event: Electron.IpcMainInvokeEvent, ...args: any[]) => any
@@ -157,6 +171,7 @@ function safeHandle(
       return await handler(event, ...args);
     } catch (err: any) {
       console.error(`[IPC Error] ${channel}:`, err);
+      recordProblemError(channel, err);
       throw new Error(err?.message || 'An unexpected error occurred');
     }
   });
@@ -1094,6 +1109,36 @@ function registerIpcHandlers() {
   // ── App Info ──
   safeHandle('app:getVersion', () => {
     return app.getVersion();
+  });
+
+  // ── Help / Report a problem ──
+  // Only technical context: version, Windows version, and scrubbed recent errors.
+  safeHandle('help:getDiagnostics', (): ProblemDiagnostics => {
+    return {
+      appVersion: app.getVersion(),
+      os: `${os.type() === 'Windows_NT' ? 'Windows' : os.type()} ${os.release()}`,
+      recentErrors: recentProblemErrors.slice(-5),
+    };
+  });
+  // Errors the page itself hit (crashes, unhandled promise failures).
+  safeHandle('help:recordPageError', (_event, message: unknown) => {
+    recordProblemError('page', message);
+  });
+  // Opens the user's email app with the report filled in. The recipient is
+  // fixed here, so the page can't use this to email anyone else. Windows caps
+  // mailto links at roughly 2,000 characters, so a long report is cut short
+  // (the Copy button in the panel always has the full text).
+  safeHandle('help:openReportEmail', async (_event, data: { subject: string; body: string }) => {
+    const subject = String(data?.subject ?? '').slice(0, 150);
+    let body = String(data?.body ?? '');
+    const build = (b: string) => `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(b)}`;
+    const note = '\n\n(Cut short. Use Copy in PocketChart for the full report.)';
+    if (build(body).length > 1900) {
+      while (body.length > 0 && build(body + note).length > 1900) body = body.slice(0, -50);
+      body += note;
+    }
+    await shell.openExternal(build(body));
+    return true;
   });
 
   // ── Auto-Update IPC ──
@@ -3404,8 +3449,9 @@ function registerIpcHandlers() {
 
   // ── Shell (open external links in default system browser) ──
   safeHandle('shell:openExternal', async (_event, url: string) => {
-    // Only allow http/https URLs for security
-    if (url.startsWith('http://') || url.startsWith('https://')) {
+    // Only allow http/https URLs for security — plus a plain mailto to our own
+    // support address (the Help page's contact link).
+    if (url.startsWith('http://') || url.startsWith('https://') || url === `mailto:${SUPPORT_EMAIL}`) {
       await shell.openExternal(url);
       return true;
     }
@@ -3743,57 +3789,6 @@ function registerIpcHandlers() {
     }
 
     return { checked: pendingInvoices.length, paid: paidInvoices };
-  });
-
-  // ── Feedback (Airtable) ──
-  const AIRTABLE_FEEDBACK_PAT = process.env.AIRTABLE_FEEDBACK_PAT || '';
-  const AIRTABLE_FEEDBACK_BASE = 'appcWqWC6UTtB0T1O';
-  const AIRTABLE_FEEDBACK_TABLE = 'tblgF2plUJQvqDD6j';
-
-  safeHandle('feedback:submit', async (_event, data: {
-    description: string;
-    category: string;
-    appVersion: string;
-    discipline: string;
-    practiceName: string;
-    os: string;
-  }) => {
-    if (!AIRTABLE_FEEDBACK_PAT) {
-      throw new Error('Feedback submission is not configured. Please set AIRTABLE_FEEDBACK_PAT.');
-    }
-
-    const response = await fetch(
-      `https://api.airtable.com/v0/${AIRTABLE_FEEDBACK_BASE}/${AIRTABLE_FEEDBACK_TABLE}`,
-      {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${AIRTABLE_FEEDBACK_PAT}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          records: [{
-            fields: {
-              'Description': data.description,
-              'Category': data.category,
-              'App Version': data.appVersion,
-              'Discipline': data.discipline,
-              'Practice Name': data.practiceName,
-              'OS': data.os,
-              'Submitted At': new Date().toISOString(),
-              'Status': 'New',
-            },
-          }],
-        }),
-      }
-    );
-
-    if (!response.ok) {
-      const errText = await response.text().catch(() => 'Unknown error');
-      console.error('[Feedback] Airtable POST failed:', response.status, errText);
-      throw new Error('Failed to submit feedback. Please check your internet connection.');
-    }
-
-    return { success: true };
   });
 
   // ── License (Lemon Squeezy Integration) ──
