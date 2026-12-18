@@ -13,6 +13,7 @@ import ContractorPatientEditModal from '../components/ContractorPatientEditModal
 import EmailComposeModal from '../components/EmailComposeModal';
 import ContractInvoiceViewModal from '../components/ContractInvoiceViewModal';
 import { useSectionColor } from '../hooks/useSectionColor';
+import { openStoredFile } from '../components/pdf/openPdf';
 
 type Tab = 'appointments' | 'invoices';
 
@@ -306,7 +307,8 @@ const EntityDetailPage: React.FC = () => {
   };
 
   const handleOpenDocument = async (docId: number) => {
-    try { await window.api.entityDocuments.open(docId); } catch (err) { console.error(err); }
+    const doc = documents.find((d) => d.id === docId);
+    try { await openStoredFile({ kind: 'entity', id: docId }, doc?.original_name || doc?.filename, () => window.api.entityDocuments.open(docId), () => loadDocuments()); } catch (err) { console.error(err); }
   };
 
   const handleDeleteDocument = async (docId: number) => {
@@ -1359,7 +1361,7 @@ const EntityDetailPage: React.FC = () => {
                               return sheets.length > 0 ? (
                                 <button
                                   className="btn-ghost btn-sm p-1 text-teal-600 hover:text-teal-700"
-                                  onClick={() => window.api.entityDocuments.open(sheets[0].id)}
+                                  onClick={() => openStoredFile({ kind: 'entity', id: sheets[0].id }, sheets[0].original_name || sheets[0].filename, () => window.api.entityDocuments.open(sheets[0].id), () => loadDocuments())}
                                   title={`Route sheet attached (${sheets[0].original_name}) — click to open. It rides along when the note is emailed.`}
                                 >
                                   <Paperclip size={13} />

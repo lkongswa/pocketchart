@@ -6,6 +6,7 @@ import {
 import type { VaultDocument, VaultDocumentType } from '@shared/types';
 import ProFeatureGate from '../components/ProFeatureGate';
 import { useSectionColor } from '../hooks/useSectionColor';
+import { openStoredFile } from '../components/pdf/openPdf';
 
 const DOCUMENT_TYPE_LABELS: Record<VaultDocumentType, string> = {
   state_license: 'State License',
@@ -158,7 +159,8 @@ export default function VaultPage() {
 
   const handleOpen = async (id: number) => {
     try {
-      await window.api.vault.open(id);
+      const doc = documents.find((d) => d.id === id);
+      await openStoredFile({ kind: 'vault', id }, doc?.original_name || doc?.filename, () => window.api.vault.open(id), () => loadData());
     } catch (err: any) {
       console.error('Failed to open document:', err);
       setPageError(String(err?.message || '').replace(/^Error invoking remote method '[^']+': (Error: )?/, '') || 'Could not open the file.');

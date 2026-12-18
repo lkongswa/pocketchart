@@ -12,6 +12,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { X, Printer, FileText, AlertTriangle, CheckCircle, Eye } from 'lucide-react';
 import type { AbnInput, IntakeFormTemplate } from '../../shared/types';
+import { openPdf } from './pdf/openPdf';
 
 interface IntakeFaxModalProps {
   isOpen: boolean;
@@ -122,7 +123,8 @@ export default function IntakeFaxModal({ isOpen, onClose, clientId, clientName, 
     setPreviewing(true);
     setError(null);
     try {
-      await window.api.intakeForms.previewAbn({ clientId, abn });
+      const pdf = await window.api.intakeForms.buildAbnPdf({ clientId, abn });
+      openPdf({ base64: pdf.base64Pdf, name: 'Medicare ABN (preview).pdf' });
     } catch (err: any) {
       setError(cleanErr(err, 'Could not open the ABN'));
     } finally {

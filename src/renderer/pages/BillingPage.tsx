@@ -68,6 +68,7 @@ import PaymentModal from '../components/PaymentModal';
 import CSVPaymentImportModal from '../components/CSVPaymentImportModal';
 import RevenuePipeline from '../components/RevenuePipeline';
 import ContractInvoicingTab from '../components/ContractInvoicingTab';
+import { openPdf } from '../components/pdf/openPdf';
 
 type BillingTab = 'pipeline' | 'invoices' | 'payments' | 'cms1500' | 'insurance' | 'analytics' | 'stripe' | 'contracting';
 
@@ -746,8 +747,9 @@ export default function BillingPage() {
   const handlePreviewOpen = async () => {
     if (!cms1500Preview || cms1500Preview.pdfs.length === 0) return;
     try {
-      // Open the first (or combined) PDF in system viewer
-      await window.api.cms1500.openPreview(cms1500Preview.pdfs[0]);
+      // Show the first (or combined) PDF in the built-in viewer
+      const first = cms1500Preview.pdfs[0];
+      openPdf({ base64: first.base64Pdf, name: first.filename || 'CMS-1500.pdf' });
     } catch (err: any) {
       setToast(err.message || 'Failed to open preview');
     }

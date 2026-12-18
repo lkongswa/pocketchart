@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { X, Plus, Trash2, FileText, Download, AlertTriangle } from 'lucide-react';
 import type { Client, FeeScheduleEntry, GFELineItem, GoodFaithEstimate, Practice } from '../../shared/types';
+import { openPdf } from './pdf/openPdf';
 
 interface GoodFaithEstimateModalProps {
   isOpen: boolean;
@@ -367,7 +368,7 @@ export default function GoodFaithEstimateModal({
                     </div>
                     {gfe.document_id && (
                       <button
-                        onClick={() => window.api.documents.open({ documentId: gfe.document_id! })}
+                        onClick={() => openPdf({ ref: { kind: 'client', id: gfe.document_id! } })}
                         className="btn-ghost btn-sm gap-1"
                       >
                         <FileText size={14} /> View

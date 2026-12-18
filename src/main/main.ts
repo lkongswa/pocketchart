@@ -5547,6 +5547,195 @@ function registerIpcHandlers() {
   });
 
   // ══════════════════════════════════════════════════════════════════════════
+  // BUILT-IN PDF VIEWER / EDITOR
+  // Stored PDFs are handed to the viewer as bytes: no temp copies, no system PDF app.
+  // Edits are saved as a NEW document whose edited_from_id points at the original; the
+  // original (part of the medical record) is never changed.
+  // ══════════════════════════════════════════════════════════════════════════
+
+  type PdfDocRef = { kind: 'client' | 'entity' | 'vault' | 'intakeTemplate'; id: number };
+  const PDF_AUDIT_ENTITY: Record<PdfDocRef['kind'], string> = {
+    client: 'document', entity: 'entity_document', vault: 'vault_document', intakeTemplate: 'intake_form_template',
+  };
+
+  const resolvePdfDoc = (ref: PdfDocRef): {
+    row: any; name: string; filePath: string | null; bytes: Buffer | null; clientId: number | null; canEdit: boolean;
+  } => {
+    const id = Number(ref?.id);
+    switch (ref?.kind) {
+      case 'client': {
+        const row = db.prepare('SELECT * FROM client_documents WHERE id = ? AND deleted_at IS NULL').get(id) as any;
+        if (!row) throw new Error('Document not found');
+        const filePath = path.join(getDataPath(), 'documents', String(row.client_id), row.filename);
+        return { row, name: row.original_name || row.filename, filePath, bytes: null, clientId: row.client_id, canEdit: true };
+      }
+      case 'entity': {
+        requireTier('pro');
+        const row = db.prepare('SELECT * FROM entity_documents WHERE id = ? AND deleted_at IS NULL').get(id) as any;
+        if (!row) throw new Error('Document not found');
+        return { row, name: row.original_name || row.filename, filePath: row.file_path, bytes: null, clientId: null, canEdit: true };
+      }
+      case 'vault': {
+        requireTier('pro');
+        const row = db.prepare('SELECT * FROM vault_documents WHERE id = ? AND deleted_at IS NULL').get(id) as any;
+        if (!row) throw new Error('Document not found');
+        return { row, name: row.original_name || row.filename, filePath: row.file_path, bytes: null, clientId: null, canEdit: true };
+      }
+      case 'intakeTemplate': {
+        const row = db.prepare('SELECT id, name, pdf_data, pdf_filename FROM intake_form_templates WHERE id = ?').get(id) as any;
+        if (!row?.pdf_data) throw new Error('This form has no PDF');
+        return { row, name: row.pdf_filename || `${row.name || 'Intake form'}.pdf`, filePath: null, bytes: Buffer.from(row.pdf_data), clientId: null, canEdit: false };
+      }
+      default:
+        throw new Error('Unknown document');
+    }
+  };
+
+  const readPdfDocBytes = (doc: ReturnType<typeof resolvePdfDoc>): Buffer => {
+    if (doc.bytes) return doc.bytes;
+    if (!doc.filePath || !fs.existsSync(doc.filePath)) throw new Error(`File missing on disk: ${doc.name}`);
+    return fs.readFileSync(doc.filePath);
+  };
+
+  const pdfAudit = (actionType: string, ref: PdfDocRef, doc: ReturnType<typeof resolvePdfDoc>, detail: Record<string, any> = {}) => {
+    if (ref.kind === 'intakeTemplate') return; // blank practice form, not part of anyone's record
+    auditLog({ actionType, entityType: PDF_AUDIT_ENTITY[ref.kind], entityId: ref.id, clientId: doc.clientId, detail: { filename: doc.name, ...detail } });
+  };
+
+  const isPdfBytes = (b: Buffer) => b.length > 5 && b.subarray(0, 1024).includes(Buffer.from('%PDF-'));
+
+  safeHandle('pdfViewer:load', (_event, ref: PdfDocRef) => {
+    const doc = resolvePdfDoc(ref);
+    const bytes = readPdfDocBytes(doc);
+    pdfAudit('document_viewed', ref, doc);
+    let editedFromName: string | null = null;
+    if (doc.row.edited_from_id) {
+      const table = ref.kind === 'client' ? 'client_documents' : ref.kind === 'entity' ? 'entity_documents' : 'vault_documents';
+      const from = db.prepare(`SELECT original_name, filename FROM ${table} WHERE id = ?`).get(doc.row.edited_from_id) as any;
+      editedFromName = from ? (from.original_name || from.filename) : null;
+    }
+    return { bytes: new Uint8Array(bytes), name: doc.name, canEdit: doc.canEdit, clientId: doc.clientId, editedFromName };
+  });
+
+  /** Save the viewer's edits as a new document beside the original. Returns the new row. */
+  safeHandle('pdfViewer:saveEdited', (_event, args: { ref: PdfDocRef; bytes: Uint8Array }) => {
+    const doc = resolvePdfDoc(args.ref);
+    if (!doc.canEdit) throw new Error('This PDF cannot be saved back to PocketChart');
+    const buf = Buffer.from(args.bytes);
+    if (!isPdfBytes(buf)) throw new Error('The edited file is not a valid PDF');
+
+    const base = String(doc.name).replace(/\.pdf$/i, '').replace(/ \(edited [^)]*\)$/i, '');
+    const today = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    const row = doc.row;
+    let newName = `${base} (edited ${today}).pdf`;
+    // A second edit the same day gets the time too, so the two copies can be told apart.
+    const nameTaken =
+      args.ref.kind === 'client' ? db.prepare('SELECT 1 FROM client_documents WHERE client_id = ? AND original_name = ? AND deleted_at IS NULL').get(row.client_id, newName)
+      : args.ref.kind === 'entity' ? db.prepare('SELECT 1 FROM entity_documents WHERE entity_id = ? AND original_name = ? AND deleted_at IS NULL').get(row.entity_id, newName)
+      : db.prepare('SELECT 1 FROM vault_documents WHERE original_name = ? AND deleted_at IS NULL').get(newName);
+    if (nameTaken) {
+      const time = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+      newName = `${base} (edited ${today}, ${time}).pdf`;
+    }
+    let newId: number;
+
+    if (args.ref.kind === 'client') {
+      const dir = path.join(getDataPath(), 'documents', String(row.client_id));
+      fs.mkdirSync(dir, { recursive: true });
+      const uuidName = `${uuidv4()}.pdf`;
+      fs.writeFileSync(path.join(dir, uuidName), buf);
+      newId = Number(db.prepare(`
+        INSERT INTO client_documents (client_id, filename, original_name, file_type, file_size, category, notes,
+          certification_period_start, certification_period_end, received_date, sent_date, physician_name, edited_from_id)
+        VALUES (?, ?, ?, 'pdf', ?, ?, '', ?, ?, ?, ?, ?, ?)
+      `).run(
+        row.client_id, uuidName, newName, buf.length, row.category || 'other',
+        row.certification_period_start || '', row.certification_period_end || '',
+        row.received_date || '', row.sent_date || '', row.physician_name || '', row.id,
+      ).lastInsertRowid);
+    } else if (args.ref.kind === 'entity') {
+      const dir = path.join(getDataPath(), 'entity_documents');
+      fs.mkdirSync(dir, { recursive: true });
+      const filename = `entity_${row.entity_id}_${uuidv4()}.pdf`;
+      const dest = path.join(dir, filename);
+      fs.writeFileSync(dest, buf);
+      newId = Number(db.prepare(`
+        INSERT INTO entity_documents (entity_id, filename, original_name, file_path, category, expiration_date, notes, appointment_id, edited_from_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(row.entity_id, filename, newName, dest, row.category || 'other', row.expiration_date ?? null, row.notes || '', row.appointment_id ?? null, row.id).lastInsertRowid);
+    } else {
+      const dir = path.join(getDataPath(), 'vault_documents');
+      fs.mkdirSync(dir, { recursive: true });
+      const filename = `vault_${uuidv4()}.pdf`;
+      const dest = path.join(dir, filename);
+      fs.writeFileSync(dest, buf);
+      newId = Number(db.prepare(`
+        INSERT INTO vault_documents (document_type, custom_label, filename, original_name, file_path,
+          issue_date, expiration_date, reminder_days_before, notes, edited_from_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        row.document_type, row.custom_label ?? null, filename, newName, dest,
+        row.issue_date ?? null, row.expiration_date ?? null, row.reminder_days_before ?? 60, row.notes || '', row.id,
+      ).lastInsertRowid);
+    }
+
+    pdfAudit('document_edited_copy_saved', args.ref, doc, { new_document_id: newId, new_filename: newName });
+    const table = args.ref.kind === 'client' ? 'client_documents' : args.ref.kind === 'entity' ? 'entity_documents' : 'vault_documents';
+    return db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(newId);
+  });
+
+  /** "Save a copy…": write the PDF (as shown, including unsaved edits) wherever the user picks. */
+  safeHandle('pdfViewer:saveCopy', async (_event, args: { ref?: PdfDocRef | null; bytes: Uint8Array; name: string }) => {
+    const buf = Buffer.from(args.bytes);
+    if (!isPdfBytes(buf)) throw new Error('Not a valid PDF');
+    const safeName = String(args.name || 'document.pdf').replace(/[^\w. ()-]+/g, '_');
+    const { canceled, filePath } = await dialog.showSaveDialog({
+      title: 'Save a copy',
+      defaultPath: path.join(app.getPath('documents'), /\.pdf$/i.test(safeName) ? safeName : `${safeName}.pdf`),
+      filters: [{ name: 'PDF', extensions: ['pdf'] }],
+    });
+    if (canceled || !filePath) return null;
+    fs.writeFileSync(filePath, buf);
+    if (args.ref) pdfAudit('document_exported', args.ref, resolvePdfDoc(args.ref), { via: 'pdf_viewer_save_copy' });
+    return filePath;
+  });
+
+  safeHandle('pdfViewer:logPrint', (_event, ref: PdfDocRef) => {
+    pdfAudit('document_printed', ref, resolvePdfDoc(ref));
+    return true;
+  });
+
+  /** "Open in another app": the old behaviour, kept as a fallback. */
+  safeHandle('pdfViewer:openExternal', async (_event, ref: PdfDocRef) => {
+    const doc = resolvePdfDoc(ref);
+    let target = doc.filePath;
+    if (!target) {
+      const tmpDir = path.join(app.getPath('temp'), 'pocketchart-intake-forms');
+      fs.mkdirSync(tmpDir, { recursive: true });
+      const safeName = String(doc.name).replace(/[^\w. -]+/g, '_');
+      target = path.join(tmpDir, `${ref.id}-${/\.pdf$/i.test(safeName) ? safeName : safeName + '.pdf'}`);
+      fs.writeFileSync(target, readPdfDocBytes(doc));
+    }
+    pdfAudit('document_opened_external', ref, doc);
+    const err = await shell.openPath(target);
+    if (err) throw new Error(err);
+    return true;
+  });
+
+  /** Pick another PDF to add its pages ("Add pages…"). */
+  safeHandle('pdfViewer:pickPdf', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog({
+      title: 'Add pages from a PDF',
+      filters: [{ name: 'PDF', extensions: ['pdf'] }],
+      properties: ['openFile'],
+    });
+    if (canceled || !filePaths.length) return null;
+    const buf = fs.readFileSync(filePaths[0]);
+    if (!isPdfBytes(buf)) throw new Error('That file is not a PDF');
+    return { bytes: new Uint8Array(buf), name: path.basename(filePaths[0]) };
+  });
+
+  // ══════════════════════════════════════════════════════════════════════════
   // GOOD FAITH ESTIMATE (No Surprises Act)
   // ══════════════════════════════════════════════════════════════════════════
 
@@ -8580,6 +8769,8 @@ function registerIpcHandlers() {
       WHERE deleted_at IS NULL
         AND expiration_date IS NOT NULL
         AND date(expiration_date) <= date('now', '+' || reminder_days_before || ' days')
+        -- an edited copy (PDF editor) stands in for its original: remind once, not twice
+        AND NOT EXISTS (SELECT 1 FROM vault_documents v2 WHERE v2.edited_from_id = vault_documents.id AND v2.deleted_at IS NULL)
       ORDER BY expiration_date ASC
     `).all();
   });
@@ -9819,6 +10010,12 @@ function registerIpcHandlers() {
     const err = await shell.openPath(tmpPath);
     if (err) throw new Error(err);
     return true;
+  });
+
+  /** The filled ABN as bytes, for the built-in PDF viewer (no temp file). */
+  safeHandle('intakeForms:buildAbnPdf', async (_event, args: { clientId: number; abn: AbnInput }) => {
+    const buf = await buildClientAbn(args.clientId, args.abn);
+    return { base64Pdf: buf.toString('base64'), filename: `ABN-preview-${args.clientId}.pdf` };
   });
 
   /** Plain-words problems that would make the ABN invalid (blank boxes, ____ left, an SSN as ID). */
@@ -11124,6 +11321,7 @@ function registerIpcHandlers() {
       WHERE deleted_at IS NULL
         AND expiration_date IS NOT NULL
         AND date(expiration_date) <= date('now', '+' || reminder_days_before || ' days')
+        AND NOT EXISTS (SELECT 1 FROM vault_documents v2 WHERE v2.edited_from_id = vault_documents.id AND v2.deleted_at IS NULL)
       ORDER BY expiration_date ASC
     `).all();
 

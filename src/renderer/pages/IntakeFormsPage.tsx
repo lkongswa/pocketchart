@@ -7,6 +7,7 @@ import IntakePacketBuilder from '../components/IntakePacketBuilder';
 import PdfFieldMapper from '../components/PdfFieldMapper';
 import type { IntakeFormTemplate, IntakeFormSection } from '../../shared/types';
 import type { PracticeInfo } from '../../shared/intakeFormUtils';
+import { openPdf } from '../components/pdf/openPdf';
 
 export default function IntakeFormsPage() {
   const { templates, loading, refresh, updateTemplate, resetTemplate, reorderTemplates } = useIntakeForms();
@@ -317,7 +318,7 @@ export default function IntakeFormsPage() {
                         </p>
                         <PdfFieldMapper template={editingTemplate} onChanged={refresh} />
                         <div className="flex flex-wrap gap-2">
-                          <button className="btn-secondary btn-sm gap-1.5" onClick={() => window.api.intakeForms.openPdf(editingTemplate.id).catch((err: any) => setUploadError(cleanError(err)))}><ExternalLink size={13} /> Open</button>
+                          <button className="btn-secondary btn-sm gap-1.5" onClick={() => openPdf({ ref: { kind: 'intakeTemplate', id: editingTemplate.id } })}><ExternalLink size={13} /> Open</button>
                           <button className="btn-secondary btn-sm gap-1.5" onClick={() => handleReplacePdf(editingTemplate)}><RefreshCw size={13} /> Replace PDF</button>
                           <button className="btn-secondary btn-sm gap-1.5 text-red-600" onClick={() => handleDeletePdf(editingTemplate)}><Trash2 size={13} /> Remove</button>
                         </div>

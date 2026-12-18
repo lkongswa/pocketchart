@@ -617,6 +617,12 @@ export const CLIENT_DOCUMENT_CATEGORY_LABELS: Record<ClientDocumentCategory, str
   other: 'Other',
 };
 
+/** A stored PDF the built-in viewer can open: chart document, contract-partner document, vault, or intake form. */
+export interface PdfDocRef {
+  kind: 'client' | 'entity' | 'vault' | 'intakeTemplate';
+  id: number;
+}
+
 export interface ClientDocument {
   id: number;
   client_id: number;
@@ -633,6 +639,8 @@ export interface ClientDocument {
   sent_date: string;
   physician_name: string;
   fax_confirmation_id: string;
+  /** Set when this is an edited copy made in the PDF editor: the original document's id. */
+  edited_from_id?: number | null;
   // Standard fields
   created_at: string;
   deleted_at: string | null;
@@ -2356,6 +2364,18 @@ export interface PocketChartAPI {
     exists: (key: string) => Promise<boolean>;
   };
   /** Shell operations - open URLs in default system browser */
+  /** Built-in PDF viewer / editor. Stored PDFs come over as bytes; edits save as a new document. */
+  pdfViewer: {
+    load: (ref: PdfDocRef) => Promise<{ bytes: Uint8Array; name: string; canEdit: boolean; clientId: number | null; editedFromName: string | null }>;
+    /** Save edits as a new document beside the original (the original is never changed). Returns the new row. */
+    saveEdited: (args: { ref: PdfDocRef; bytes: Uint8Array }) => Promise<any>;
+    /** Save dialog; returns the chosen path, or null if cancelled. */
+    saveCopy: (args: { ref?: PdfDocRef | null; bytes: Uint8Array; name: string }) => Promise<string | null>;
+    logPrint: (ref: PdfDocRef) => Promise<boolean>;
+    /** Fallback: open the stored file in the system's PDF app. */
+    openExternal: (ref: PdfDocRef) => Promise<boolean>;
+    pickPdf: () => Promise<{ bytes: Uint8Array; name: string } | null>;
+  };
   shell: {
     /** Open a URL in the user's default browser (only http/https allowed) */
     openExternal: (url: string) => Promise<boolean>;
@@ -2910,6 +2930,7 @@ export interface PocketChartAPI {
     /** Fax the intake packet (pre-filled) to a client. Returns the fax_log row. */
     fax: (data: { templateIds: number[]; clientId: number; faxNumber: string; recipientName?: string; coverNote?: string; saveFaxToClient?: boolean; abn?: AbnInput | null }) => Promise<any>;
     previewAbn: (data: { clientId: number; abn: AbnInput }) => Promise<boolean>;
+    buildAbnPdf: (data: { clientId: number; abn: AbnInput }) => Promise<{ base64Pdf: string; filename: string }>;
     checkAbn: (abn: AbnInput) => Promise<string[]>;
   };
   // ── Intake Email template (Pro) ──

@@ -12,6 +12,7 @@ import { contractEvalOnFile } from '../utils/appointmentDoc';
 import { exampleSlpTreatmentCode, retiredSlpCodeNotice } from '@shared/slpCodes2027';
 import QuickChips from '../components/QuickChips';
 import NoteBankPopover from '../components/NoteBankPopover';
+import { openStoredFile } from '../components/pdf/openPdf';
 
 const PERCENT_OPTIONS = METRIC_OPTIONS.percentage || [];
 
@@ -825,7 +826,7 @@ const ContractorNotePage: React.FC = () => {
                 <span className="inline-flex items-center">
                   <button
                     className="btn-ghost btn-sm gap-1.5 text-teal-600 hover:text-teal-700"
-                    onClick={() => window.api.entityDocuments.open(routeSheets[0].id)}
+                    onClick={() => openStoredFile({ kind: 'entity', id: routeSheets[0].id }, routeSheets[0].original_name || routeSheets[0].filename, () => window.api.entityDocuments.open(routeSheets[0].id))}
                     title={`Route sheet attached (${routeSheets[0].original_name}) — click to open. It rides along when this note is emailed.`}
                   >
                     <Paperclip size={14} /> Route sheet{routeSheets.length > 1 ? ` (${routeSheets.length})` : ''}
