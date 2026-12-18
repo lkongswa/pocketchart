@@ -9,6 +9,7 @@ import {
   entityInvoiceColumns,
 } from '../../shared/types';
 import ClientDiscountBadge from './ClientDiscountBadge';
+import { retiredSlpCodeNotice } from '../../shared/slpCodes2027';
 
 interface InvoiceModalProps {
   isOpen: boolean;
@@ -247,7 +248,7 @@ export default function InvoiceModal({
     const newItems: Partial<InvoiceItem>[] = [];
     for (const s of selectedSessions) {
       const line = sessLines[s.key];
-      // Main CPT (editable) + any extra CPTs the note carries (e.g. 92507 + 92526).
+      // Main CPT (editable) + any extra CPTs the note carries (e.g. 92507 + 92526, or 92658 + its add-on 92659).
       for (const c of [{ code: line.cpt, units: line.units || 1 }, ...(line.extra || [])]) {
         const fee = feeFor(c.code);
         const unitPrice = fee?.amount || 0;
@@ -739,6 +740,19 @@ export default function InvoiceModal({
                 <Plus className="w-4 h-4" /> Add Item
               </button>
             </div>
+
+            {/* 92507 on a 2027+ date of service — notice only, the invoice still saves */}
+            {(() => {
+              const retired =
+                items.map((it) => retiredSlpCodeNotice(it.cpt_code, it.service_date)).find(Boolean) ||
+                selectedSessions.map((s) => retiredSlpCodeNotice(sessLines[s.key]?.cpt, s.date)).find(Boolean);
+              if (!retired) return null;
+              return (
+                <div className="mb-3 px-3 py-2 rounded-lg border text-xs bg-amber-50 border-amber-200 text-amber-800" role="note">
+                  <span className="font-semibold">{retired.message}</span> {retired.guidance}
+                </div>
+              );
+            })()}
 
             <div className="space-y-3">
               {items.map((item, index) => (

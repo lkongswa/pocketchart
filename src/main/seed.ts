@@ -1,4 +1,5 @@
 import type BetterSqlite3 from 'better-sqlite3';
+import { SLP_2027_FEE_ENTRIES, slpFeeAmountFrom92507 } from '../shared/slpCodes2027';
 
 export function seedDefaultData(db: BetterSqlite3.Database): void {
   const hasData = db.prepare('SELECT COUNT(*) as count FROM note_bank').get() as any;
@@ -440,6 +441,11 @@ function getCPTCodesForDiscipline(discipline: string): Array<{ cpt_code: string;
     { cpt_code: '97533', description: 'Sensory integration', default_units: 1, amount: 50.00, is_timed: 1 },
   ];
 
+  // 2027 speech-language treatment codes: five 30-min base + 15-min add-on pairs, plus G0903.
+  const slp2027Fees = SLP_2027_FEE_ENTRIES.map((e) => ({
+    cpt_code: e.cpt_code, description: e.description, default_units: e.default_units, amount: e.amount, is_timed: e.is_timed,
+  }));
+
   switch (discipline) {
     case 'PT':
       return [
@@ -459,13 +465,16 @@ function getCPTCodesForDiscipline(discipline: string): Array<{ cpt_code: string;
       ];
     case 'ST':
       return [
-        { cpt_code: '92507', description: 'Speech/language treatment', default_units: 1, amount: 75.00, is_timed: 1 },
+        // 92507 is untimed (one unit per session). Retired from CPT 2027-01-01, but kept:
+        // private payers and Medicaid switch on their own dates.
+        { cpt_code: '92507', description: 'Speech/language treatment', default_units: 1, amount: 75.00, is_timed: 0 },
+        ...slp2027Fees,
         { cpt_code: '92508', description: 'Speech/language treatment (group)', default_units: 1, amount: 50.00, is_timed: 0 },
         { cpt_code: '92521', description: 'Evaluation of speech fluency', default_units: 1, amount: 150.00, is_timed: 0 },
         { cpt_code: '92522', description: 'Evaluation of speech production', default_units: 1, amount: 150.00, is_timed: 0 },
         { cpt_code: '92523', description: 'Speech/language evaluation', default_units: 1, amount: 200.00, is_timed: 0 },
         { cpt_code: '92524', description: 'Behavioral/qualitative voice analysis', default_units: 1, amount: 150.00, is_timed: 0 },
-        { cpt_code: '92526', description: 'Oral function treatment', default_units: 1, amount: 75.00, is_timed: 1 },
+        { cpt_code: '92526', description: 'Oral function treatment', default_units: 1, amount: 75.00, is_timed: 0 },
         { cpt_code: '92610', description: 'Swallowing function evaluation', default_units: 1, amount: 175.00, is_timed: 0 },
         { cpt_code: '97129', description: 'Cognitive function intervention, first 15 min', default_units: 1, amount: 50.00, is_timed: 1 },
         { cpt_code: '97130', description: 'Cognitive function intervention, add-on 15 min', default_units: 1, amount: 38.00, is_timed: 1 },
@@ -487,7 +496,8 @@ function getCPTCodesForDiscipline(discipline: string): Array<{ cpt_code: string;
         { cpt_code: '97110', description: 'Therapeutic exercises', default_units: 1, amount: 50.00, is_timed: 1 },
         { cpt_code: '97530', description: 'Therapeutic activities', default_units: 1, amount: 50.00, is_timed: 1 },
         { cpt_code: '97140', description: 'Manual therapy', default_units: 1, amount: 55.00, is_timed: 1 },
-        { cpt_code: '92507', description: 'Speech/language treatment', default_units: 1, amount: 75.00, is_timed: 1 },
+        { cpt_code: '92507', description: 'Speech/language treatment', default_units: 1, amount: 75.00, is_timed: 0 },
+        ...slp2027Fees,
         { cpt_code: '92523', description: 'Speech/language evaluation', default_units: 1, amount: 200.00, is_timed: 0 },
         { cpt_code: '97161', description: 'PT evaluation - low complexity', default_units: 1, amount: 150.00, is_timed: 0 },
         { cpt_code: '97165', description: 'OT evaluation - low complexity', default_units: 1, amount: 150.00, is_timed: 0 },
@@ -596,7 +606,9 @@ export function autoFixFeeSchedule(db: BetterSqlite3.Database): void {
   }
 }
 
-// Backfill missing CPT codes into existing fee schedules (e.g. 92609/92618 for AAC)
+// Backfill missing CPT codes into existing fee schedules (e.g. 92609/92618 for AAC,
+// the 2027 speech-language treatment codes). Only inserts codes the table has never
+// had (a code the practice deleted stays deleted); never changes an existing row.
 export function backfillMissingCPTCodes(db: BetterSqlite3.Database): void {
   try {
     const feeCount = (db.prepare('SELECT COUNT(*) as count FROM fee_schedule').get() as any)?.count || 0;
@@ -628,9 +640,23 @@ export function backfillMissingCPTCodes(db: BetterSqlite3.Database): void {
       'INSERT INTO fee_schedule (cpt_code, description, default_units, amount, effective_date, is_timed) VALUES (?, ?, ?, ?, ?, ?)'
     );
 
+    // 2027 speech-language codes start from the practice's own 92507 price when it
+    // has one (base codes and G0903 copy it, add-ons get half) instead of the
+    // new-install placeholder. Existing rows are never touched.
+    const slp2027ByCode = new Map(SLP_2027_FEE_ENTRIES.map((e) => [e.cpt_code, e]));
+    let own92507Amount: number | null = null;
+    try {
+      const row = db.prepare(
+        "SELECT amount FROM fee_schedule WHERE cpt_code = '92507' AND deleted_at IS NULL ORDER BY effective_date DESC, id DESC LIMIT 1"
+      ).get() as any;
+      own92507Amount = row?.amount ?? null;
+    } catch { /* fall back to placeholders */ }
+
     for (const code of expectedCodes) {
       if (!currentCodes.has(code.cpt_code)) {
-        insertFee.run(code.cpt_code, code.description, code.default_units, code.amount, today, code.is_timed);
+        const slpEntry = slp2027ByCode.get(code.cpt_code);
+        const amount = slpEntry ? slpFeeAmountFrom92507(slpEntry, own92507Amount) : code.amount;
+        insertFee.run(code.cpt_code, code.description, code.default_units, amount, today, code.is_timed);
       }
     }
   } catch {

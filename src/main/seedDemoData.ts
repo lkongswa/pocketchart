@@ -5,12 +5,20 @@
  */
 
 import type Database from 'better-sqlite3';
+import { isOnOrAfterSlp2027 } from '../shared/slpCodes2027';
 
 // ── Helpers ──
 function daysAgo(n: number): string {
   const d = new Date();
   d.setDate(d.getDate() - n);
   return d.toISOString().slice(0, 10);
+}
+/**
+ * Individual speech/language treatment code for a demo visit: 92507 before
+ * 2027-01-01, the given 2027 base code (first 30 minutes) from then on.
+ */
+function slpTreatmentCode(dateOfService: string, code2027: string): string {
+  return isOnOrAfterSlp2027(dateOfService) ? code2027 : '92507';
 }
 function dateTimeAgo(n: number): string {
   const d = new Date();
@@ -43,11 +51,11 @@ export function seedDemoData(db: Database.Database) {
       insurance_payer, insurance_member_id, insurance_group,
       referring_physician, referring_npi)
     VALUES (?, ?, ?, ?, ?, 'active', 'ST',
-      'F80.2', 'Mixed receptive-expressive language disorder', '92507',
+      'F80.2', 'Mixed receptive-expressive language disorder', ?,
       'M', '412 Oak Lane', 'Springfield', 'IL', '62704',
       'Blue Cross Blue Shield', 'BCBS-9834721', 'GRP-4420',
       'Dr. Sarah Chen', '1234567890')
-  `).run('Marcus', 'Rivera', '2018-06-15', '(217) 555-0142', 'mrivera.parent@email.com');
+  `).run('Marcus', 'Rivera', '2018-06-15', '(217) 555-0142', 'mrivera.parent@email.com', slpTreatmentCode(daysAgo(0), '92658'));
   const c1id = Number(c1.lastInsertRowid);
   counts.clients++;
 
@@ -87,8 +95,8 @@ export function seedDemoData(db: Database.Database) {
     db.prepare(`
       INSERT INTO notes (client_id, date_of_service, time_in, time_out, units, cpt_code,
         subjective, objective, assessment, plan, signed_at, signature_typed, note_type, patient_name)
-      VALUES (?, ?, '09:00', '09:30', 2, '92507', ?, ?, ?, ?, ?, 'J. Doe, M.S., CCC-SLP', 'soap', 'Marcus Rivera')
-    `).run(c1id, n.dos, n.s, n.o, n.a, n.p, n.dos + ' 09:35:00');
+      VALUES (?, ?, '09:00', '09:30', 1, ?, ?, ?, ?, ?, ?, 'J. Doe, M.S., CCC-SLP', 'soap', 'Marcus Rivera')
+    `).run(c1id, n.dos, slpTreatmentCode(n.dos, '92658'), n.s, n.o, n.a, n.p, n.dos + ' 09:35:00');
     counts.notes++;
   }
 
@@ -271,11 +279,11 @@ export function seedDemoData(db: Database.Database) {
       insurance_payer, insurance_member_id, insurance_group,
       referring_physician, referring_npi)
     VALUES (?, ?, ?, ?, ?, 'active', 'ST',
-      'F80.0', 'Phonological disorder', '92507',
+      'F80.0', 'Phonological disorder', ?,
       'M', '305 Elm Street', 'Springfield', 'IL', '62701',
       'United Healthcare', 'UHC-7723409',  'GRP-8815',
       'Dr. Lisa Martinez', '4445556666')
-  `).run('Jayden', 'Brooks', '2019-09-03', '(217) 555-0456', 'jbrooks.dad@email.com');
+  `).run('Jayden', 'Brooks', '2019-09-03', '(217) 555-0456', 'jbrooks.dad@email.com', slpTreatmentCode(daysAgo(0), '92656'));
   const c4id = Number(c4.lastInsertRowid);
   counts.clients++;
 
@@ -317,8 +325,8 @@ export function seedDemoData(db: Database.Database) {
     db.prepare(`
       INSERT INTO notes (client_id, date_of_service, time_in, time_out, units, cpt_code,
         subjective, objective, assessment, plan, signed_at, signature_typed, note_type, patient_name)
-      VALUES (?, ?, '11:00', '11:30', 2, '92507', ?, ?, ?, ?, ?, 'J. Doe, M.S., CCC-SLP', 'soap', 'Jayden Brooks')
-    `).run(c4id, n.dos, n.s, n.o, n.a, n.p, n.dos + ' 11:35:00');
+      VALUES (?, ?, '11:00', '11:30', 1, ?, ?, ?, ?, ?, ?, 'J. Doe, M.S., CCC-SLP', 'soap', 'Jayden Brooks')
+    `).run(c4id, n.dos, slpTreatmentCode(n.dos, '92656'), n.s, n.o, n.a, n.p, n.dos + ' 11:35:00');
     counts.notes++;
   }
 

@@ -7,6 +7,7 @@ import {
   parseInvoiceColumns,
   parseClientEmails,
 } from '@shared/types';
+import { exampleSlpTreatmentCode } from '@shared/slpCodes2027';
 
 interface EntityFormModalProps {
   isOpen: boolean;
@@ -328,7 +329,7 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
                 <input
                   type="text"
                   className="input w-28 text-sm font-mono text-center"
-                  placeholder="e.g. 92507"
+                  placeholder={`e.g. ${exampleSlpTreatmentCode(new Date().toISOString().slice(0, 10))}`}
                   value={defaultCpt}
                   onChange={(e) => setDefaultCpt(e.target.value.toUpperCase())}
                   maxLength={12}

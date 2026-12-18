@@ -46,7 +46,9 @@ import EvalOutlineNav from '../components/EvalOutlineNav';
 import CptCombobox from '../components/CptCombobox';
 import ModifierChips from '../components/ModifierChips';
 import { parseModifiers } from '../../shared/billingOptions';
-import { validateEightMinuteRule, appliesTo as eightMinRuleApplies, formatIndicatorSummary, calculateTreatmentMinutes } from '../../shared/eightMinuteRule';
+import { validateEightMinuteRule, appliesTo as eightMinRuleApplies, formatIndicatorSummary, calculateTreatmentMinutes, checkSlp2027Units } from '../../shared/eightMinuteRule';
+import { retiredSlpCodeNoticeForLines } from '../../shared/slpCodes2027';
+import SlpCodeHelper from '../components/SlpCodeHelper';
 import { checkDisciplineCptMismatch, formatMismatchWarning } from '../../shared/cptDisciplineMap';
 import SmartTextarea from '../components/SmartTextarea';
 import PhysicianCombobox from '../components/PhysicianCombobox';
@@ -2197,6 +2199,26 @@ export default function EvalFormPage() {
       }
     }
 
+    // ── 2027 speech-language codes on session note — warnings only, never blocking ──
+    {
+      const slpDos = sessionNote.date_of_service || evalDate;
+      const slpMinutes = sessionNote.time_in && sessionNote.time_out
+        ? calculateTreatmentMinutes(sessionNote.time_in, sessionNote.time_out) : 0;
+      checkSlp2027Units(sessionNote.cpt_codes, slpMinutes, { dateOfService: slpDos, clientDob: client?.dob }).forEach((w, i) => {
+        issues.push({
+          id: `${w.id}_${i}`, message: `Session note: ${w.message}`, severity: 'warning', fixable: false,
+          fieldType: 'none', target: 'document',
+        });
+      });
+      const retired = retiredSlpCodeNoticeForLines(sessionNote.cpt_codes, slpDos);
+      if (retired) {
+        issues.push({
+          id: 'slp_92507_retired', message: `Session note: ${retired.message}`, severity: 'warning', fixable: false,
+          fieldType: 'none', target: 'document', guidance: retired.guidance,
+        });
+      }
+    }
+
     // ── Discipline / CPT mismatch on session note ──
     if (client?.discipline && sessionNote.cpt_codes.some(l => l.code?.trim())) {
       const codes = sessionNote.cpt_codes.map(l => l.code).filter(c => c?.trim());
@@ -3437,6 +3459,7 @@ export default function EvalFormPage() {
                     }))}
                     placeholder="Search CPT code..."
                     className="flex-1"
+                    dateOfService={sessionNote.date_of_service || evalDate}
                   />
                   <div className="w-24">
                     <input
@@ -3466,6 +3489,15 @@ export default function EvalFormPage() {
                 </div>
               ))}
             </div>
+            {/* 2027 speech-language codes: 92507 notice, add-on helper, soft warnings */}
+            <SlpCodeHelper
+              className="mt-3"
+              lines={sessionNote.cpt_codes}
+              onChange={(cpt_codes) => setSessionNote(prev => ({ ...prev, cpt_codes }))}
+              totalMinutes={calculateTreatmentMinutes(sessionNote.time_in, sessionNote.time_out)}
+              dateOfService={sessionNote.date_of_service || evalDate}
+              clientDob={client?.dob}
+            />
           </div>
 
           {/* 8-Minute Rule Real-Time Indicator (Session Note) */}

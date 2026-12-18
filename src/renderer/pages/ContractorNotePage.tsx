@@ -9,6 +9,7 @@ import EmailComposeModal from '../components/EmailComposeModal';
 import { parseTimeSegments, serializeTimeSegments, allTimeSegments, totalSegmentMinutes, type TimeSegment } from '@shared/timeSegments';
 import { goalKey, goalCore, parseSessionGoals, serializeSessionGoals, goalHistory, fmtPct, type SessionGoal, type SessionGoalsDoc } from '@shared/contractGoals';
 import { contractEvalOnFile } from '../utils/appointmentDoc';
+import { exampleSlpTreatmentCode, retiredSlpCodeNotice } from '@shared/slpCodes2027';
 import QuickChips from '../components/QuickChips';
 import NoteBankPopover from '../components/NoteBankPopover';
 
@@ -921,12 +922,23 @@ const ContractorNotePage: React.FC = () => {
               className="text-xs px-2 py-1 border border-[var(--color-border)] rounded w-24 font-mono text-center"
               value={note.cpt_code}
               disabled={signed}
-              placeholder={agencyCpt || 'e.g. 92507'}
+              placeholder={agencyCpt || `e.g. ${exampleSlpTreatmentCode(dateOfService)}`}
               onChange={(e) => handleChange('cpt_code', e.target.value.toUpperCase())}
               title={agencyCpt ? `${entity?.name || 'This agency'} uses ${agencyCpt}` : 'Billing code for this visit'}
             />
           </div>
         </div>
+        {/* 92507 on a 2027+ visit — notice only; the agency may still require it */}
+        {(() => {
+          const retired = retiredSlpCodeNotice(note.cpt_code || agencyCpt, dateOfService);
+          if (!retired) return null;
+          return (
+            <div className="mt-3 px-3 py-2 rounded-lg border text-xs bg-amber-50 border-amber-200 text-amber-800" role="note">
+              <span className="font-semibold">{retired.message}</span> {retired.guidance}
+              {agencyCpt === '92507' && ' If this agency still requires 92507, keep it.'}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Eval-only fields: Background / Med Hx + What Was Completed */}

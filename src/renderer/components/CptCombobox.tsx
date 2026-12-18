@@ -1,12 +1,18 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import type { FeeScheduleEntry } from '../../shared/types';
+import { isSlp2027AddOnCode, retiredSlpCodeNotice } from '../../shared/slpCodes2027';
 
 interface CptComboboxProps {
   value: string;
   onChange: (code: string) => void;
   placeholder?: string;
   className?: string;
+  /** Visit date (YYYY-MM-DD). When given, 92507 is tagged "retired 2027" for visits on or after 2027-01-01. */
+  dateOfService?: string;
 }
+
+// Enough to show a full speech-language fee schedule (23 codes) without typing.
+const MAX_SUGGESTIONS = 40;
 
 let cachedEntries: FeeScheduleEntry[] | null = null;
 
@@ -15,6 +21,7 @@ export default function CptCombobox({
   onChange,
   placeholder = 'Search CPT code or description...',
   className = '',
+  dateOfService,
 }: CptComboboxProps) {
   const [entries, setEntries] = useState<FeeScheduleEntry[]>(cachedEntries || []);
   const [query, setQuery] = useState(value);
@@ -35,9 +42,12 @@ export default function CptCombobox({
 
   // Sync external value changes (e.g. initial load)
   useEffect(() => {
+    const match = entries.find(e => e.cpt_code === value);
     if (value !== query) {
-      const match = entries.find(e => e.cpt_code === value);
       setQuery(match ? `${match.cpt_code} — ${match.description}` : value);
+    } else if (match) {
+      // A code that arrived bare (a row added for you, a client default) gets its description too.
+      setQuery(`${match.cpt_code} — ${match.description}`);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value, entries]);
@@ -54,11 +64,11 @@ export default function CptCombobox({
   }, []);
 
   const filtered = useCallback(() => {
-    if (!query || query.length < 1) return entries.slice(0, 20);
+    if (!query || query.length < 1) return entries.slice(0, MAX_SUGGESTIONS);
     const q = query.toLowerCase();
     return entries
       .filter(e => e.cpt_code.toLowerCase().includes(q) || e.description.toLowerCase().includes(q))
-      .slice(0, 20);
+      .slice(0, MAX_SUGGESTIONS);
   }, [query, entries]);
 
   const suggestions = filtered();
@@ -145,6 +155,12 @@ export default function CptCombobox({
             >
               <span className="font-mono text-xs font-medium text-blue-600 shrink-0">{entry.cpt_code}</span>
               <span className="text-[var(--color-text)] truncate">{entry.description}</span>
+              {isSlp2027AddOnCode(entry.cpt_code) && (
+                <span className="ml-auto shrink-0 px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 text-[10px] font-semibold uppercase tracking-wide">add-on</span>
+              )}
+              {retiredSlpCodeNotice(entry.cpt_code, dateOfService) && (
+                <span className="ml-auto shrink-0 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold uppercase tracking-wide">retired 2027</span>
+              )}
             </button>
           ))}
         </div>

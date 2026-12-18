@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, DollarSign } from 'lucide-react';
 import type { FeeScheduleEntry } from '../../shared/types';
+import { SLP_2027_FEE_ENTRIES } from '../../shared/slpCodes2027';
 
 interface FeeScheduleModalProps {
   isOpen: boolean;
@@ -35,6 +36,10 @@ export const CPT_PRESETS = [
   { code: '92526', description: 'Oral function for speech treatment', defaultUnits: 1, suggestedAmount: 50 },
   { code: '92507', description: 'Speech/language treatment - individual', defaultUnits: 1, suggestedAmount: 50 },
   { code: '92508', description: 'Speech/language treatment - group', defaultUnits: 1, suggestedAmount: 30 },
+  // 2027 speech-language treatment codes: 30-min base + 15-min add-on pairs, plus G0903
+  ...SLP_2027_FEE_ENTRIES.map((e) => ({
+    code: e.cpt_code, description: e.description, defaultUnits: e.default_units, suggestedAmount: e.amount,
+  })),
 ];
 
 export default function FeeScheduleModal({ isOpen, onClose, onSave, fee }: FeeScheduleModalProps) {

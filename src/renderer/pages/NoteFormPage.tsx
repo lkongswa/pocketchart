@@ -42,7 +42,9 @@ import type { ValidationIssue, ValidationFixes } from '../../shared/types/valida
 import SignConfirmDialog from '../components/SignConfirmDialog';
 import FaxPrompt from '../components/FaxPrompt';
 import CptCombobox from '../components/CptCombobox';
-import { validateEightMinuteRule, appliesTo as eightMinRuleApplies, formatIndicatorSummary, calculateTreatmentMinutes } from '../../shared/eightMinuteRule';
+import { validateEightMinuteRule, appliesTo as eightMinRuleApplies, formatIndicatorSummary, calculateTreatmentMinutes, checkSlp2027Units } from '../../shared/eightMinuteRule';
+import { retiredSlpCodeNoticeForLines } from '../../shared/slpCodes2027';
+import SlpCodeHelper from '../components/SlpCodeHelper';
 import { checkDisciplineCptMismatch, formatMismatchWarning } from '../../shared/cptDisciplineMap';
 import { getContextCategories } from '../../shared/clinicalContext';
 
@@ -1180,6 +1182,24 @@ export default function NoteFormPage() {
       });
     }
 
+    // ── 2027 speech-language codes — warnings only, never blocking ──
+    if (!isStandaloneDischarge) {
+      const slpMinutes = timeIn && timeOut ? calculateTreatmentMinutes(timeIn, timeOut) : 0;
+      checkSlp2027Units(cptLines, slpMinutes, { dateOfService, clientDob: client?.dob }).forEach((w, i) => {
+        issues.push({
+          id: `${w.id}_${i}`, message: w.message, severity: 'warning', fixable: false,
+          fieldType: 'none', target: 'document', scrollTarget: 'cpt-section',
+        });
+      });
+      const retired = retiredSlpCodeNoticeForLines(cptLines, dateOfService);
+      if (retired) {
+        issues.push({
+          id: 'slp_92507_retired', message: retired.message, severity: 'warning', fixable: false,
+          fieldType: 'none', target: 'document', guidance: retired.guidance, scrollTarget: 'cpt-section',
+        });
+      }
+    }
+
     // ── Discipline / CPT code mismatch ──
     if (client?.discipline) {
       const codes = cptLines.map(l => l.code).filter(c => c?.trim());
@@ -2101,6 +2121,7 @@ export default function NoteFormPage() {
                     onChange={(code) => setCptLines(prev => prev.map((l, i) => i === idx ? { ...l, code } : l))}
                     placeholder="Search CPT code..."
                     className="flex-1"
+                    dateOfService={dateOfService}
                   />
                   <div className="w-24">
                     <input
@@ -2124,6 +2145,15 @@ export default function NoteFormPage() {
                 </div>
               ))}
             </div>
+            {/* 2027 speech-language codes: 92507 notice, add-on helper, soft warnings */}
+            <SlpCodeHelper
+              className="mt-3"
+              lines={cptLines}
+              onChange={setCptLines}
+              totalMinutes={calculateTreatmentMinutes(timeIn, timeOut)}
+              dateOfService={dateOfService}
+              clientDob={client?.dob}
+            />
           </div>
 
           {/* 8-Minute Rule Real-Time Indicator */}

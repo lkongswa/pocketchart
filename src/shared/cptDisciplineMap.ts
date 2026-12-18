@@ -47,8 +47,21 @@ const CPT_DISCIPLINE_MAP: Record<string, string[]> = {
   '97168': ['OT'],              // OT Re-Evaluation
 
   // ── SLP Treatment Codes ──
-  '92507': ['ST'],              // Speech/Language Treatment
+  '92507': ['ST'],              // Speech/Language Treatment (retired from CPT 2027-01-01; payers switch on their own dates)
   '92526': ['ST'],              // Oral Function Treatment
+
+  // ── SLP Treatment Codes effective 2027-01-01 (30-min base + 15-min add-on) ──
+  '92654': ['ST'],              // Fluency treatment, first 30 min
+  '92655': ['ST'],              // Fluency treatment, each additional 15 min (add-on)
+  '92656': ['ST'],              // Speech sound treatment, first 30 min
+  '92657': ['ST'],              // Speech sound treatment, each additional 15 min (add-on)
+  '92658': ['ST'],              // Language treatment, first 30 min
+  '92659': ['ST'],              // Language treatment, each additional 15 min (add-on)
+  '92660': ['ST'],              // Speech sound + language treatment, first 30 min
+  '92661': ['ST'],              // Speech sound + language treatment, each additional 15 min (add-on)
+  '92662': ['ST'],              // Voice/resonance treatment, first 30 min
+  '92663': ['ST'],              // Voice/resonance treatment, each additional 15 min (add-on)
+  'G0903': ['ST'],              // Speech/language treatment, untimed, once per day (Medicare, age 21 and under)
   '97129': ['ST', 'OT'],       // Cognitive Function Intervention (first 15)
   '97130': ['ST', 'OT'],       // Cognitive Function Intervention (add-on)
 
