@@ -288,9 +288,6 @@ const api = {
     getPath: (data: { documentId: number }) => ipcRenderer.invoke('documents:getPath', data),
   },
   // Feedback
-  feedback: {
-    submit: (data: any) => ipcRenderer.invoke('feedback:submit', data),
-  },
   // Review Prompts
   reviewPrompts: {
     checkEligible: () => ipcRenderer.invoke('review-prompts:check-eligible') as Promise<{ eligible: boolean; milestone: string | null }>,

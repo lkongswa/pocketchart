@@ -2786,17 +2786,6 @@ export interface PocketChartAPI {
     update: (id: number, data: Partial<Pick<QuickLink, 'title' | 'url' | 'position'>>) => Promise<QuickLink>;
     delete: (id: number) => Promise<boolean>;
   };
-  // ── Feedback ──
-  feedback: {
-    submit: (data: {
-      description: string;
-      category: string;
-      appVersion: string;
-      discipline: string;
-      practiceName: string;
-      os: string;
-    }) => Promise<{ success: boolean }>;
-  };
   // ── Review Prompts ──
   reviewPrompts: {
     checkEligible: () => Promise<{ eligible: boolean; milestone: string | null }>;

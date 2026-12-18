@@ -8,8 +8,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { X, LifeBuoy, RefreshCw, Copy, Check, Mail, ChevronDown, ChevronRight, AlertTriangle, BookOpen } from 'lucide-react';
 import { scrubRoute, type ProblemDiagnostics } from '../../shared/problemReport';
-
-export const SUPPORT_EMAIL = 'support@pocketchart.app';
+import { deliverReport, reportForClipboard, SUPPORT_EMAIL, type DeliveryResult } from '../utils/reportDelivery';
 
 interface Props {
   onClose: () => void;
@@ -86,7 +85,8 @@ export default function ReportProblemModal({ onClose }: Props) {
   const [showFull, setShowFull] = useState(false);
   const [diag, setDiag] = useState<ProblemDiagnostics | null>(null);
   const [copied, setCopied] = useState(false);
-  const [sent, setSent] = useState(false);
+  const [sent, setSent] = useState<DeliveryResult | null>(null);
+  const [sending, setSending] = useState(false);
 
   useEffect(() => {
     window.api.help.getDiagnostics().then(setDiag).catch(() => {});
@@ -146,7 +146,7 @@ export default function ReportProblemModal({ onClose }: Props) {
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(`To: ${SUPPORT_EMAIL}\nSubject: ${subject}\n\n${reportText}`);
+      await navigator.clipboard.writeText(reportForClipboard({ subject, body: reportText }));
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch { /* clipboard blocked: user can still select the text */ }
@@ -154,8 +154,14 @@ export default function ReportProblemModal({ onClose }: Props) {
 
   const send = async () => {
     if (!canSend) return;
-    await window.api.help.openReportEmail({ subject, body: reportText }).catch(() => false);
-    setSent(true);
+    setSending(true);
+    try {
+      setSent(await deliverReport({ subject, body: reportText }));
+    } catch {
+      setSent({ ok: false, message: `That didn't work. Copy the report and email it to ${SUPPORT_EMAIL}.` });
+    } finally {
+      setSending(false);
+    }
   };
 
   const errCount = diag?.recentErrors.length ?? 0;
@@ -179,10 +185,10 @@ export default function ReportProblemModal({ onClose }: Props) {
           <div className="p-6 space-y-4 text-center">
             <Mail className="w-10 h-10 text-[var(--color-primary)] mx-auto" />
             <div>
-              <h3 className="text-base font-semibold text-[var(--color-text)]">Your email should be open</h3>
-              <p className="text-sm text-[var(--color-text-secondary)] mt-1">
-                Check it over, then press Send in your email app.
-              </p>
+              <h3 className="text-base font-semibold text-[var(--color-text)]">
+                {sent.ok ? 'Your email should be open' : 'Almost there'}
+              </h3>
+              <p className="text-sm text-[var(--color-text-secondary)] mt-1">{sent.message}</p>
             </div>
             <div className="text-xs text-[var(--color-text-secondary)] bg-gray-50 border border-[var(--color-border)] rounded-lg p-3 text-left">
               Nothing opened? Copy the report and email it to <b className="text-[var(--color-text)]">{SUPPORT_EMAIL}</b>.
@@ -295,7 +301,7 @@ export default function ReportProblemModal({ onClose }: Props) {
                 </button>
                 {showFull && (
                   <pre className="text-[11px] leading-snug whitespace-pre-wrap bg-gray-50 border border-[var(--color-border)] rounded-md p-2.5 max-h-48 overflow-auto text-[var(--color-text-secondary)] select-text">
-                    {`To: ${SUPPORT_EMAIL}\nSubject: ${subject}\n\n${reportText}`}
+                    {reportForClipboard({ subject, body: reportText })}
                   </pre>
                 )}
               </div>
@@ -313,9 +319,9 @@ export default function ReportProblemModal({ onClose }: Props) {
               <div className="flex-1" />
               <button type="button" className="btn-secondary flex items-center gap-1.5" onClick={copy} disabled={!canSend}>
                 {copied ? <Check size={14} /> : <Copy size={14} />}
-                {copied ? 'Copied' : 'Copy'}
+                {copied ? 'Copied' : 'Copy report'}
               </button>
-              <button type="button" className="btn-primary flex items-center gap-1.5" onClick={send} disabled={!canSend}>
+              <button type="button" className="btn-primary flex items-center gap-1.5" onClick={send} disabled={!canSend || sending}>
                 <Mail size={14} />
                 Email it to us
               </button>

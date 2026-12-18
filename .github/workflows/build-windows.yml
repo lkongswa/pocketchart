@@ -34,8 +34,6 @@ jobs:
         run: npm run deps:setup
 
       - name: Build app
-        env:
-          AIRTABLE_FEEDBACK_PAT: ${{ secrets.AIRTABLE_FEEDBACK_PAT }}
         run: npm run build
 
       - name: Build Windows installer (signed)

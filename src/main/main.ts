@@ -3791,57 +3791,6 @@ function registerIpcHandlers() {
     return { checked: pendingInvoices.length, paid: paidInvoices };
   });
 
-  // ── Feedback (Airtable) ──
-  const AIRTABLE_FEEDBACK_PAT = process.env.AIRTABLE_FEEDBACK_PAT || '';
-  const AIRTABLE_FEEDBACK_BASE = 'appcWqWC6UTtB0T1O';
-  const AIRTABLE_FEEDBACK_TABLE = 'tblgF2plUJQvqDD6j';
-
-  safeHandle('feedback:submit', async (_event, data: {
-    description: string;
-    category: string;
-    appVersion: string;
-    discipline: string;
-    practiceName: string;
-    os: string;
-  }) => {
-    if (!AIRTABLE_FEEDBACK_PAT) {
-      throw new Error('Feedback submission is not configured. Please set AIRTABLE_FEEDBACK_PAT.');
-    }
-
-    const response = await fetch(
-      `https://api.airtable.com/v0/${AIRTABLE_FEEDBACK_BASE}/${AIRTABLE_FEEDBACK_TABLE}`,
-      {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${AIRTABLE_FEEDBACK_PAT}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          records: [{
-            fields: {
-              'Description': data.description,
-              'Category': data.category,
-              'App Version': data.appVersion,
-              'Discipline': data.discipline,
-              'Practice Name': data.practiceName,
-              'OS': data.os,
-              'Submitted At': new Date().toISOString(),
-              'Status': 'New',
-            },
-          }],
-        }),
-      }
-    );
-
-    if (!response.ok) {
-      const errText = await response.text().catch(() => 'Unknown error');
-      console.error('[Feedback] Airtable POST failed:', response.status, errText);
-      throw new Error('Failed to submit feedback. Please check your internet connection.');
-    }
-
-    return { success: true };
-  });
-
   // ── License (Lemon Squeezy Integration) ──
 
   const getSetting = (key: string): string | null => {
