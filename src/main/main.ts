@@ -23,7 +23,8 @@ import { parseCSVFile, autoDetectColumns as autoDetectCSVColumns, matchClients a
 import type { CSVColumnMapping, CSVPaymentRow } from './csvPaymentImport';
 import type { AppTier, NoteFormat, DischargeData, DischargeGoalStatus, SignatureLog } from '../shared/types';
 import { generateIntakePdf } from './intakeFormGenerator';
-import { assembleIntakePacket, checkIntakePdf, type PacketPart } from './intakeOwnPdf';
+import { assembleIntakePacket, checkIntakePdf, listPdfFields, type PacketPart } from './intakeOwnPdf';
+import { CHART_FIELD_KEYS, buildFieldValues, guessFieldMap, type PdfFieldInfo, type PdfFieldMap } from '../shared/intakeAutofill';
 import { abnProblems, fillAbn, readAbnTemplate } from './abnForm';
 import { buildNotePdf, buildEvalPdf, buildBulkNotesPdf, buildSignatureLogPdf } from './notePdfGenerator';
 import { allTimeSegments, totalSegmentMinutes } from '../shared/timeSegments';
@@ -33,7 +34,8 @@ import type { NoteRow, EvalRow, PatientInfo, EntityInfo, GoalInfo } from './note
 import { DEFAULT_INTAKE_TEMPLATES } from '../shared/intakeTemplates';
 import { SQL_NOTE_IS_CLAIMABLE } from '../shared/billingOptions';
 import { addDays, computeRecertDue, DEFAULT_RECERT_DAYS, evalStartsCertPeriod } from '../shared/recert';
-import { FaxRouter, matchFaxToClient, normalizeFaxNumber, type FaxProviderType } from './fax';
+import { readSecondaryDx } from '../shared/dxCheck';
+import { FaxRouter, matchFaxToClient, normalizeFaxNumber, receivedFaxName, type FaxProviderType } from './fax';
 import { MessagingRouter, sendDueReminders, sendReminderForAppointment, DEFAULT_REMINDER_TEMPLATES, DEFAULT_INVOICE_EMAIL_TEMPLATE, mergeInvoiceTemplate, buildInvoiceEmailHtml, DEFAULT_INTAKE_EMAIL_TEMPLATE, mergeIntakeTemplate, buildIntakeEmailHtml, buildDocumentsEmailHtml, type EmailProviderType, type SmsProviderType } from './messaging';
 import { NOTE_FORMAT_SECTIONS, DISCHARGE_REASON_LABELS, DISCHARGE_GOAL_STATUS_LABELS, DISCHARGE_RECOMMENDATION_LABELS, INVOICE_COLUMNS, ENTITY_INVOICE_DEFAULT_COLUMNS, CLIENT_INVOICE_DEFAULT_COLUMNS, parseInvoiceColumns, entityInvoiceColumns, clientCcList, LOCATION_TAG_COLOR_COUNT } from '../shared/types';
 import type { InvoiceColumnKey } from '../shared/types';
@@ -4659,20 +4661,12 @@ function registerIpcHandlers() {
       dxIndex++;
     }
 
-    let secondaryDxList: string[] = [];
-    try {
-      const parsed = JSON.parse(client.secondary_dx || '[]');
-      if (Array.isArray(parsed)) {
-        secondaryDxList = parsed;
-      }
-    } catch { /* ignore parse errors */ }
-
-    for (const sdx of secondaryDxList) {
+    for (const sdx of readSecondaryDx(client.secondary_dx)) {
       checkPageBreak(14);
       doc.setFont('helvetica', 'bold');
       doc.text(`Dx ${dxIndex}: `, marginLeft, y);
       doc.setFont('helvetica', 'normal');
-      doc.text(String(sdx), marginLeft + doc.getTextWidth(`Dx ${dxIndex}: `), y);
+      doc.text([sdx.code, sdx.description].filter(Boolean).join(' - '), marginLeft + doc.getTextWidth(`Dx ${dxIndex}: `), y);
       y += 13;
       dxIndex++;
     }
@@ -8313,15 +8307,19 @@ function registerIpcHandlers() {
     `).all(contractorPatientId);
   });
 
-  safeHandle('contractorNotes:get', (_event, id: number) => {
-    requireTier('pro');
-    return db.prepare(`
+  // One contract note with its patient and agency names. Get, create and update all return
+  // this, so the note page keeps showing the names after an autosave.
+  const contractorNoteById = (id: number | bigint) => db.prepare(`
       SELECT n.*, cp.name as contractor_patient_name, e.name as entity_name
       FROM notes n
       LEFT JOIN contractor_patients cp ON n.contractor_patient_id = cp.id
       LEFT JOIN contracted_entities e ON n.entity_id = e.id
       WHERE n.id = ? AND n.deleted_at IS NULL
     `).get(id);
+
+  safeHandle('contractorNotes:get', (_event, id: number) => {
+    requireTier('pro');
+    return contractorNoteById(id);
   });
 
   safeHandle('contractorNotes:create', (_event, data: any) => {
@@ -8366,7 +8364,7 @@ function registerIpcHandlers() {
     if (data.appointment_id) {
       db.prepare('UPDATE appointments SET note_id = ? WHERE id = ?').run(result.lastInsertRowid, data.appointment_id);
     }
-    return db.prepare('SELECT * FROM notes WHERE id = ?').get(result.lastInsertRowid);
+    return contractorNoteById(result.lastInsertRowid);
   });
 
   safeHandle('contractorNotes:update', (_event, id: number, data: any) => {
@@ -8376,7 +8374,7 @@ function registerIpcHandlers() {
     if (!fields.length) throw new Error('No valid fields to update');
     const set = fields.map(f => `${f} = ?`).join(', ') + ', updated_at = CURRENT_TIMESTAMP';
     db.prepare(`UPDATE notes SET ${set} WHERE id = ?`).run(...fields.map(f => data[f]), id);
-    return db.prepare('SELECT * FROM notes WHERE id = ?').get(id);
+    return contractorNoteById(id);
   });
 
   // Compute episode-summary defaults for a contractor discharge from existing history:
@@ -9432,11 +9430,25 @@ function registerIpcHandlers() {
   // ══════════════════════════════════════════════════════════════════════
 
   // A template row for the renderer. An uploaded form's PDF bytes stay in the main process.
+  const parseJson = <T,>(raw: any, fallback: T): T => { try { return raw ? JSON.parse(raw) : fallback; } catch { return fallback; } };
   const intakeTemplateOut = (row: any) => {
     if (!row) return row;
     const { pdf_data: _pdf, ...rest } = row;
-    return { ...rest, sections: JSON.parse(row.sections || '[]'), is_active: !!row.is_active };
+    return {
+      ...rest,
+      sections: JSON.parse(row.sections || '[]'),
+      is_active: !!row.is_active,
+      pdf_fields: row.pdf_fields == null ? null : parseJson<PdfFieldInfo[]>(row.pdf_fields, []),
+      pdf_field_map: parseJson<PdfFieldMap>(row.pdf_field_map, {}),
+      pdf_map_confirmed: !!row.pdf_map_confirmed,
+    };
   };
+
+  /** A new or replaced PDF: list its boxes and start from PocketChart's guesses (not yet confirmed). */
+  const fieldColumns = (fields: PdfFieldInfo[]) => ({
+    pdf_fields: JSON.stringify(fields),
+    pdf_field_map: JSON.stringify(guessFieldMap(fields)),
+  });
 
   safeHandle('intakeForms:listTemplates', () => {
     const rows = db.prepare('SELECT * FROM intake_form_templates ORDER BY sort_order ASC').all() as any[];
@@ -9459,17 +9471,20 @@ function registerIpcHandlers() {
     if (pick.canceled || !pick.filePaths[0]) return null;
     const filePath = pick.filePaths[0];
     const bytes = new Uint8Array(fs.readFileSync(filePath));
-    const { pageCount } = await checkIntakePdf(bytes);
+    const { pageCount, fields } = await checkIntakePdf(bytes);
+    const cols = fieldColumns(fields);
 
     const fileName = path.basename(filePath);
     const name = (opts?.name || '').trim() || fileName.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim() || 'My intake form';
     const maxSort = (db.prepare('SELECT MAX(sort_order) AS m FROM intake_form_templates').get() as any)?.m ?? 0;
     const slug = `own_pdf_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const result = db.prepare(`
-      INSERT INTO intake_form_templates (name, slug, description, sections, is_active, sort_order, pdf_data, pdf_filename, pdf_page_count)
-      VALUES (?, ?, ?, '[]', ?, ?, ?, ?, ?)
-    `).run(name, slug, `Your own form (${pageCount} page${pageCount === 1 ? '' : 's'})`, opts?.active === false ? 0 : 1, maxSort + 1, Buffer.from(bytes), fileName, pageCount);
-    auditLog({ actionType: 'intake_form_uploaded', entityType: 'intake_form_template', entityId: Number(result.lastInsertRowid), detail: { name, file: fileName, pages: pageCount } });
+      INSERT INTO intake_form_templates (name, slug, description, sections, is_active, sort_order, pdf_data, pdf_filename, pdf_page_count,
+        pdf_fields, pdf_field_map, pdf_map_confirmed)
+      VALUES (?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, 0)
+    `).run(name, slug, `Your own form (${pageCount} page${pageCount === 1 ? '' : 's'})`, opts?.active === false ? 0 : 1, maxSort + 1, Buffer.from(bytes), fileName, pageCount,
+      cols.pdf_fields, cols.pdf_field_map);
+    auditLog({ actionType: 'intake_form_uploaded', entityType: 'intake_form_template', entityId: Number(result.lastInsertRowid), detail: { name, file: fileName, pages: pageCount, boxes: fields.length } });
     return intakeTemplateOut(db.prepare('SELECT * FROM intake_form_templates WHERE id = ?').get(result.lastInsertRowid));
   });
 
@@ -9482,11 +9497,53 @@ function registerIpcHandlers() {
     const pick = await (win ? dialog.showOpenDialog(win, opts) : dialog.showOpenDialog(opts));
     if (pick.canceled || !pick.filePaths[0]) return null;
     const bytes = new Uint8Array(fs.readFileSync(pick.filePaths[0]));
-    const { pageCount } = await checkIntakePdf(bytes);
+    const { pageCount, fields } = await checkIntakePdf(bytes);
     const fileName = path.basename(pick.filePaths[0]);
-    db.prepare(`UPDATE intake_form_templates SET pdf_data = ?, pdf_filename = ?, pdf_page_count = ?, description = ?, updated_at = datetime('now') WHERE id = ?`)
-      .run(Buffer.from(bytes), fileName, pageCount, `Your own form (${pageCount} page${pageCount === 1 ? '' : 's'})`, id);
-    auditLog({ actionType: 'intake_form_replaced', entityType: 'intake_form_template', entityId: id, detail: { file: fileName, pages: pageCount } });
+    // Keep choices already made for boxes with the same name; guess the new ones.
+    const prev = db.prepare('SELECT pdf_field_map, pdf_map_confirmed FROM intake_form_templates WHERE id = ?').get(id) as any;
+    const oldMap = parseJson<PdfFieldMap>(prev?.pdf_field_map, {});
+    const guessed = guessFieldMap(fields);
+    const newNames = fields.map((f) => f.name);
+    const sameBoxes = prev?.pdf_map_confirmed && newNames.length > 0 && newNames.every((n) => n in oldMap) && Object.keys(oldMap).every((n) => newNames.includes(n));
+    const map: PdfFieldMap = {};
+    for (const n of newNames) map[n] = n in oldMap ? oldMap[n] : guessed[n];
+    db.prepare(`UPDATE intake_form_templates SET pdf_data = ?, pdf_filename = ?, pdf_page_count = ?, description = ?,
+        pdf_fields = ?, pdf_field_map = ?, pdf_map_confirmed = ?, updated_at = datetime('now') WHERE id = ?`)
+      .run(Buffer.from(bytes), fileName, pageCount, `Your own form (${pageCount} page${pageCount === 1 ? '' : 's'})`,
+        JSON.stringify(fields), JSON.stringify(map), sameBoxes ? 1 : 0, id);
+    auditLog({ actionType: 'intake_form_replaced', entityType: 'intake_form_template', entityId: id, detail: { file: fileName, pages: pageCount, boxes: fields.length } });
+    return intakeTemplateOut(db.prepare('SELECT * FROM intake_form_templates WHERE id = ?').get(id));
+  });
+
+  /** Look for fill-in boxes in a form uploaded before PocketChart could fill them. */
+  safeHandle('intakeForms:scanPdfFields', async (_event, id: number) => {
+    const row = db.prepare('SELECT pdf_data, pdf_fields FROM intake_form_templates WHERE id = ?').get(id) as any;
+    if (!row?.pdf_data) throw new Error('This form has no PDF');
+    if (row.pdf_fields == null) {
+      const fields = listPdfFields(await PDFLibDocument.load(new Uint8Array(row.pdf_data)));
+      const cols = fieldColumns(fields);
+      db.prepare('UPDATE intake_form_templates SET pdf_fields = ?, pdf_field_map = ?, pdf_map_confirmed = 0 WHERE id = ?')
+        .run(cols.pdf_fields, cols.pdf_field_map, id);
+    }
+    return intakeTemplateOut(db.prepare('SELECT * FROM intake_form_templates WHERE id = ?').get(id));
+  });
+
+  /** The practice's checked mapping: from now on these boxes are filled from each client's chart. */
+  safeHandle('intakeForms:saveFieldMap', (_event, id: number, map: Record<string, string>) => {
+    const row = db.prepare('SELECT pdf_fields, pdf_field_map FROM intake_form_templates WHERE id = ?').get(id) as any;
+    if (!row || row.pdf_fields == null) throw new Error('This form has no fill-in boxes');
+    const fields = parseJson<PdfFieldInfo[]>(row.pdf_fields, []);
+    const clean: PdfFieldMap = {};
+    for (const f of fields) {
+      const key = String(map?.[f.name] || '');
+      clean[f.name] = f.kind === 'text' && CHART_FIELD_KEYS.has(key) ? (key as any) : '';
+    }
+    db.prepare("UPDATE intake_form_templates SET pdf_field_map = ?, pdf_map_confirmed = 1, updated_at = datetime('now') WHERE id = ?")
+      .run(JSON.stringify(clean), id);
+    auditLog({
+      actionType: 'intake_form_fields_mapped', entityType: 'intake_form_template', entityId: id,
+      detail: { filled: Object.entries(clean).filter(([, k]) => k).map(([b, k]) => `${b}=${k}`) },
+    });
     return intakeTemplateOut(db.prepare('SELECT * FROM intake_form_templates WHERE id = ?').get(id));
   });
 
@@ -9591,11 +9648,24 @@ function registerIpcHandlers() {
       pdfBytes = textPdfBytes;
     } else {
       // The built-in forms stay together, at the place of the first one in the list.
-      const parts: PacketPart[] = ownPdfs.map((t: any) => ({ sortOrder: t.sort_order ?? 0, kind: 'pdf' as const, bytes: new Uint8Array(t.pdf_data) }));
+      // Boxes the practice has mapped are filled from the chart (checked mappings only).
+      const doctor = clientInfo?.referring_physician_id
+        ? db.prepare('SELECT name, clinic_name, address, city, state, zip, phone FROM physicians WHERE id = ?').get(clientInfo.referring_physician_id) as any
+        : null;
+      const parts: PacketPart[] = ownPdfs.map((t: any) => {
+        const map = t.pdf_map_confirmed ? parseJson<PdfFieldMap>(t.pdf_field_map, {}) : {};
+        return {
+          sortOrder: t.sort_order ?? 0,
+          kind: 'pdf' as const,
+          bytes: new Uint8Array(t.pdf_data),
+          fill: clientInfo && t.pdf_map_confirmed ? buildFieldValues(map, clientInfo, doctor) : undefined,
+          nameBoxes: Object.keys(map).filter((b) => map[b] === 'patient_name' || map[b] === 'last_name'),
+        };
+      });
       if (textPdfBytes) parts.push({ sortOrder: templates[0].sort_order ?? 0, kind: 'text', bytes: textPdfBytes });
       pdfBytes = await assembleIntakePacket(parts, clientInfo
         ? { name: `${clientInfo.first_name || ''} ${clientInfo.last_name || ''}`.trim(), dob: clientInfo.dob }
-        : undefined);
+        : undefined, { flatten: data.fillable === false });
     }
 
     const base64Pdf = Buffer.from(pdfBytes).toString('base64');
@@ -10296,9 +10366,23 @@ function registerIpcHandlers() {
     const fileSize = fs.statSync(destPath).size;
 
     // 3. Create client_documents record
-    const dateStr = faxEntry.received_at || faxEntry.created_at || '';
-    const datePart = dateStr ? dateStr.split('T')[0] : new Date().toISOString().split('T')[0];
-    const originalName = `Received_Fax_${(faxEntry.fax_number || 'unknown').replace(/\D/g, '')}_${datePart}.pdf`;
+    // Named for what we were waiting on, so the chart says what the file is.
+    const awaited = data.linkToOutboundFaxId
+      ? db.prepare(`
+          SELECT ob.eval_id, ob.note_id, ob.sent_label, ob.abn_included,
+                 e.eval_type, e.eval_date, n.note_type, n.date_of_service AS note_date
+          FROM fax_log ob
+          LEFT JOIN evaluations e ON e.id = ob.eval_id
+          LEFT JOIN notes n ON n.id = ob.note_id
+          WHERE ob.id = ?
+        `).get(data.linkToOutboundFaxId) as any
+      : null;
+    const originalName = receivedFaxName({
+      awaited,
+      category: data.category,
+      faxNumber: faxEntry.fax_number,
+      receivedAt: faxEntry.received_at || faxEntry.created_at,
+    });
 
     const docResult = db.prepare(`
       INSERT INTO client_documents (client_id, filename, original_name, file_type, file_size, category)

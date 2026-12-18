@@ -114,7 +114,10 @@ function OwnPdfPage({ template }: { template: IntakeFormTemplate }) {
       <div className="text-sm font-semibold text-[#0d0d0d]">{template.name}</div>
       <div className="text-xs text-gray-500 mt-1">Your own PDF{pages ? ` · ${pages} page${pages === 1 ? '' : 's'}` : ''}{template.pdf_filename ? ` · ${template.pdf_filename}` : ''}</div>
       <p className="text-xs text-gray-500 mt-3 max-w-sm">
-        Goes into intake packets exactly as you uploaded it. For a client, their name and date of birth are printed in the top margin of each page.
+        Goes into intake packets exactly as you uploaded it.{' '}
+        {template.pdf_map_confirmed && Object.values(template.pdf_field_map || {}).some(Boolean)
+          ? "For a client, the fill-in boxes you chose are filled from their chart, and pages without their name in a box get it in the top margin."
+          : 'For a client, their name and date of birth are printed in the top margin of each page.'}
       </p>
       <button type="button" className="btn-secondary btn-sm mt-4" onClick={() => window.api.intakeForms.openPdf(template.id).catch(() => {})}>
         Open the PDF

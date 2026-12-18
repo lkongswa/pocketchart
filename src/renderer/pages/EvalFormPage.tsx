@@ -39,6 +39,8 @@ import EvalDateCorrection, { EvalAmendStart } from '../components/EvalDateCorrec
 import RecertDateGuide, { RecertGapPrompt, useRecertDateInfo } from '../components/RecertDateGuide';
 import ExpandedGoalCard from '../components/ExpandedGoalCard';
 import type { ValidationIssue, ValidationFixes } from '../../shared/types/validation';
+import { starterDxOptions } from '../../shared/icd10Data';
+import { checkDxCode, dxProblemText } from '../../shared/dxCheck';
 
 import SignConfirmDialog from '../components/SignConfirmDialog';
 import EvalSectionWrapper from '../components/EvalSectionWrapper';
@@ -2136,24 +2138,35 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
     // ── Non-fixable goal issues ──
 
     if (goalEntries.length === 0 && !content.goals?.trim()) {
-      issues.push({ id: 'eval_no_goals', message: 'At least one goal is required before signing', severity: 'error', fixable: false, fieldType: 'none', target: 'document', guidance: 'Go back and add goals in the Goals section.' });
+      issues.push({ id: 'eval_no_goals', message: 'At least one goal is required before signing', severity: 'error', fixable: false, fieldType: 'none', target: 'document', guidance: 'Add goals in the Goals section.', scrollTarget: 'goals' });
     }
 
     if (goalEntries.length > 0) {
       const hasLTG = goalEntries.some(g => g.goal_type === 'LTG' && g.goal_text.trim());
       if (!hasLTG) {
-        issues.push({ id: 'eval_no_ltg', message: 'At least one Long-Term Goal (LTG) required', severity: 'error', fixable: false, fieldType: 'none', target: 'document', guidance: 'Change at least one goal to LTG type.' });
+        issues.push({ id: 'eval_no_ltg', message: 'At least one Long-Term Goal (LTG) required', severity: 'error', fixable: false, fieldType: 'none', target: 'document', guidance: 'Change at least one goal to LTG type.', scrollTarget: 'goals' });
       }
     }
 
-    const goalsWithoutDates = goalEntries.filter(g => g.goal_text.trim() && !g.target_date && !isClosedOnRecert(g));
+    // Keyed by the goal's place in the list: a new goal has no record id yet.
+    const goalsWithoutDates = goalEntries
+      .map((g, i) => ({ g, i }))
+      .filter(({ g }) => g.goal_text.trim() && !g.target_date && !isClosedOnRecert(g));
     if (goalsWithoutDates.length > 0) {
-      issues.push({ id: 'eval_goal_no_date', message: `${goalsWithoutDates.length} goal(s) missing target dates`, severity: 'error', fixable: false, fieldType: 'none', target: 'document', guidance: 'Set target dates on all goals.' });
+      issues.push({
+        id: 'eval_goal_no_date',
+        message: goalsWithoutDates.length === 1 ? 'Target date for 1 goal' : `Target dates for ${goalsWithoutDates.length} goals`,
+        severity: 'error', fixable: true,
+        fieldType: 'goal_dates', target: 'document', currentValue: isRealDate(evalDate) ? evalDate : '',
+        goalContext: goalsWithoutDates.map(({ g, i }) => ({
+          goalId: i, goalText: g.goal_text, goalType: g.goal_type === 'LTG' ? 'LTG' as const : 'STG' as const,
+        })),
+      });
     }
 
     const hasUnfilledBlanks = goalEntries.some(g => g.goal_text.includes('___'));
     if (hasUnfilledBlanks) {
-      issues.push({ id: 'eval_goal_blanks', message: 'Goals have unfilled template blanks (___)', severity: 'error', fixable: false, fieldType: 'none', target: 'document', guidance: 'Complete all ___ placeholders in your goals.' });
+      issues.push({ id: 'eval_goal_blanks', message: 'Goals have unfilled template blanks (___)', severity: 'error', fixable: false, fieldType: 'none', target: 'document', guidance: 'Complete all ___ placeholders in your goals.', scrollTarget: 'goals' });
     }
 
     // ── Fixable document fields ──
@@ -2161,31 +2174,17 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
     if (!content.rehabilitation_potential?.trim()) {
       issues.push({
         id: 'eval_rehab_potential', message: 'Rehabilitation Potential is empty', severity: 'error', fixable: true,
-        fieldType: 'composed', target: 'document', currentValue: content.rehabilitation_potential || '',
-        composedSelectOptions: [
-          { value: 'Good', label: 'Good' }, { value: 'Fair', label: 'Fair' }, { value: 'Poor', label: 'Poor' },
-        ],
-        chipOptions: [
-          { value: 'patient demonstrates motivation', label: 'Patient motivated' },
-          { value: 'family/caregiver support available', label: 'Family support' },
-          { value: 'prior functional level consistent with expected recovery', label: 'Prior level supports recovery' },
-          { value: 'good cognitive awareness', label: 'Good cognition' },
-          { value: 'active participation in treatment', label: 'Active participation' },
-          { value: 'responds well to therapeutic interventions', label: 'Responds to treatment' },
-          { value: 'medical complexity limits progress', label: 'Medical complexity' },
-          { value: 'limited support system', label: 'Limited support' },
-          { value: 'cognitive deficits may slow progress', label: 'Cognitive deficits' },
-          { value: 'multiple comorbidities present', label: 'Multiple comorbidities' },
-        ],
-        hint: 'Select a rating and tap reasons — PocketChart will compose the narrative.',
+        fieldType: 'textarea', target: 'document', currentValue: '',
       });
     }
 
     if (!content.prior_level_of_function?.trim()) {
       issues.push({
-        id: 'eval_prior_lof', message: 'Prior Level of Function is empty', severity: 'error', fixable: true,
+        id: 'eval_prior_lof', message: `${evalType === 'reassessment' ? 'Current' : 'Prior'} Level of Function is empty`, severity: 'error', fixable: true,
         fieldType: 'textarea', target: 'document', currentValue: '',
-        hint: "Describe the patient's functional status before the onset of the current condition.",
+        hint: evalType === 'reassessment'
+          ? "Describe the patient's functional status at the time of this reassessment."
+          : "Describe the patient's functional status before the onset of the current condition.",
       });
     }
 
@@ -2201,7 +2200,8 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
       issues.push({
         id: 'eval_treatment_plan', message: 'Treatment Plan is required', severity: 'error', fixable: true,
         fieldType: 'textarea', target: 'document', currentValue: '',
-        hint: 'Outline the planned therapeutic approach, modalities, and interventions.',
+        hint: 'Tap above to add, or type the planned interventions.',
+        chipOptions: (TREATMENT_PLAN_CHIPS[(client?.discipline || 'PT') as Discipline] || []).map(c => ({ label: c, value: c })),
       });
     }
 
@@ -2217,8 +2217,17 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
     if (!client?.primary_dx_code) {
       issues.push({
         id: 'client_dx', message: 'Primary diagnosis missing', severity: 'error', fixable: true,
-        fieldType: 'icd10_search', target: 'client',
+        fieldType: 'icd10_search', target: 'client', options: starterDxOptions(client?.discipline),
       });
+    } else {
+      const dx = checkDxCode(client.primary_dx_code, client.primary_dx_description || '');
+      if (dx) {
+        issues.push({
+          id: 'client_dx_outdated', message: dxProblemText({ index: -1, ...dx }), severity: 'warning', fixable: true,
+          fieldType: 'icd10_search', target: 'client',
+          options: dx.options.map(o => ({ value: o.code, label: o.description })),
+        });
+      }
     }
 
     // ── Non-blocking warnings ──
@@ -2377,40 +2386,31 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
     openSignDialog();
   }, [evalDate]);
 
-  /** Handle fix-it sign: apply fixes from dialog, then save+sign */
-  const handleSignWithFixes = (fixes: ValidationFixes) => {
-    // Apply document fixes to eval content state (for UI display)
-    if (Object.keys(fixes.documentFixes).length > 0) {
-      setContent(prev => {
-        if (!prev) return prev;
-        return { ...prev, ...fixes.documentFixes };
-      });
+  /** Put what was filled in at signing onto the form; the save that follows reads it from there. */
+  const applySignFixes = (fixes: ValidationFixes) => {
+    const { eval_date: fixedDate, ...docFixes } = fixes.documentFixes;
+    if (Object.keys(docFixes).length > 0) {
+      setContent(prev => (prev ? { ...prev, ...docFixes } : prev));
     }
-
+    if (fixedDate && fixedDate !== evalDate) changeEvalDate(fixedDate);
+    if (Object.keys(fixes.goalFixes).length > 0) {
+      setGoalEntries(prev => prev.map((g, i) =>
+        fixes.goalFixes[i]?.target_date ? { ...g, target_date: fixes.goalFixes[i].target_date } : g
+      ));
+    }
     setSignDialogOpen(false);
-    // Pass fixes directly into handleSave so they're merged at save time
-    // (avoids stale closure where setContent hasn't resolved yet)
-    const docFixes = Object.keys(fixes.documentFixes).length > 0 ? fixes.documentFixes : undefined;
-    const goalFixes = Object.keys(fixes.goalFixes).length > 0 ? fixes.goalFixes : undefined;
-    setTimeout(() => handleSave(true, docFixes, goalFixes), 50);
   };
 
-  /** Save fixes from the Sign dialog WITHOUT signing — stay on page for continued editing */
-  const handleSaveFixesOnly = (fixes: ValidationFixes) => {
-    // Apply document fixes to eval content state (for UI display)
-    if (Object.keys(fixes.documentFixes).length > 0) {
-      setContent(prev => {
-        if (!prev) return prev;
-        return { ...prev, ...fixes.documentFixes };
-      });
-    }
+  // The timer lets the form take the new values first; the ref then saves with them.
+  const handleSignWithFixes = (fixes: ValidationFixes) => {
+    applySignFixes(fixes);
+    setTimeout(() => handleSaveRef.current(true), 50);
+  };
 
-    setSignDialogOpen(false);
-    // Pass fixes directly into handleSave so they're merged at save time.
-    // stayOnPage=true prevents navigation so user can continue editing.
-    const docFixes = Object.keys(fixes.documentFixes).length > 0 ? fixes.documentFixes : undefined;
-    const goalFixes = Object.keys(fixes.goalFixes).length > 0 ? fixes.goalFixes : undefined;
-    setTimeout(() => handleSave(false, docFixes, goalFixes, true), 50);
+  /** Keep what was filled in WITHOUT signing — stay on the page to keep editing */
+  const handleSaveFixesOnly = (fixes: ValidationFixes) => {
+    applySignFixes(fixes);
+    setTimeout(() => handleSaveRef.current(false, true), 50);
   };
 
   /** Handle client record updates from Fix-It dialog */
@@ -2475,7 +2475,7 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
     }
   }, [client]);
 
-  const handleSave = async (sign: boolean, documentFixes?: Record<string, any>, goalFixes?: Record<number, any>, stayOnPage?: boolean) => {
+  const handleSave = async (sign: boolean, stayOnPage?: boolean) => {
     if (!clientId || !client || !content) return;
     // Amending: the only save is the signed amendment (fixes from the sign dialog stay on screen).
     if (amending && !sign) { setToast('Fixes applied — sign the amendment to save them'); return; }
@@ -2546,10 +2546,8 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
       }
 
       // Store goal_entries, created_goal_ids, and session_note in content
-      // Merge in any document fixes from the Sign dialog (passed directly to avoid stale closure)
       const contentToSave = {
         ...content,
-        ...(documentFixes || {}),
         goal_entries: goalEntries,
         created_goal_ids: createdGoalIds,
         session_note: { ...sessionNote, cpt_modifiers: snModifiers },
@@ -2666,7 +2664,7 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
         setAmendReason(null);
       }
       if (stayOnPage) {
-        setToast('Fixes applied — continue editing or try signing again');
+        setToast('Saved — keep editing, or sign when ready');
       } else if (sign && savedEvalId && client?.referring_fax?.trim()) {
         setToast(amendingNow ? 'Amendment signed and saved' : 'Evaluation signed and saved');
         setShowFaxPrompt(true);
@@ -2681,6 +2679,9 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
       setSaving(false);
     }
   };
+
+  const handleSaveRef = useRef(handleSave);
+  handleSaveRef.current = handleSave;
 
   const handleDelete = async () => {
     if (!confirmingDelete) {
@@ -3966,6 +3967,12 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
         onSaveAndClose={handleSaveFixesOnly}
         issues={signDialogIssues}
         onClientUpdate={handleClientUpdate}
+        onGoTo={scrollToSection}
+        editors={{
+          eval_rehab_potential: (value, onChange) => (
+            <RehabPotentialSection value={value} onChange={onChange} evalType={evalType} hideHeader discipline={discipline} />
+          ),
+        }}
         clientName={client ? `${client.first_name} ${client.last_name}`.trim() : undefined}
       />
 

@@ -40,6 +40,8 @@ import GoalProgressTimeline from '../components/GoalProgressTimeline';
 import { METRIC_OPTIONS, calculateProgress, getMetricDirection } from '../../shared/goal-metrics';
 import type { ValidationIssue, ValidationFixes } from '../../shared/types/validation';
 import SignConfirmDialog from '../components/SignConfirmDialog';
+import { starterDxOptions } from '../../shared/icd10Data';
+import { checkDxCode, dxProblemText } from '../../shared/dxCheck';
 import FaxPrompt from '../components/FaxPrompt';
 import CptCombobox from '../components/CptCombobox';
 import { validateEightMinuteRule, appliesTo as eightMinRuleApplies, formatIndicatorSummary, calculateTreatmentMinutes } from '../../shared/eightMinuteRule';
@@ -1275,8 +1277,17 @@ export default function NoteFormPage() {
       if (!client.primary_dx_code) {
         issues.push({
           id: 'client_dx', message: 'Primary diagnosis missing', severity: 'error', fixable: true,
-          fieldType: 'icd10_search', target: 'client',
+          fieldType: 'icd10_search', target: 'client', options: starterDxOptions(client.discipline),
         });
+      } else {
+        const dx = checkDxCode(client.primary_dx_code, client.primary_dx_description || '');
+        if (dx) {
+          issues.push({
+            id: 'client_dx_outdated', message: dxProblemText({ index: -1, ...dx }), severity: 'warning', fixable: true,
+            fieldType: 'icd10_search', target: 'client',
+            options: dx.options.map(o => ({ value: o.code, label: o.description })),
+          });
+        }
       }
     }
 
@@ -1549,7 +1560,7 @@ export default function NoteFormPage() {
       }
 
       setLastAutoSaved(new Date().toLocaleTimeString());
-      setToast('Fixes applied — continue editing or try signing again');
+      setToast('Saved — keep editing, or sign when ready');
     } catch (err) {
       console.error('Failed to save fixes:', err);
       setToast('Fixes applied to form — save manually before leaving');

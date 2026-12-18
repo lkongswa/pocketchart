@@ -9,6 +9,7 @@ import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu';
 import { useTrialGuard } from '../hooks/useTrialGuard';
 import { useLocalPreference } from '../hooks/useLocalPreference';
 import { useTier } from '../hooks/useTier';
+import { dxProblems, dxProblemText } from '../../shared/dxCheck';
 
 const statusBadgeClass: Record<ClientStatus, string> = {
   active: 'badge-active',
@@ -366,6 +367,14 @@ const ClientsPage: React.FC = () => {
                   </td>
                   <td className="table-cell text-[var(--color-text-secondary)]">
                     {client.primary_dx_description || client.primary_dx_code || '--'}
+                    {client.status !== 'discharged' && dxProblems(client).length > 0 && (
+                      <span
+                        className="ml-2 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-medium whitespace-nowrap"
+                        title={`${dxProblems(client).map(dxProblemText).join('. ')}. Open the chart to fix it.`}
+                      >
+                        Check dx code
+                      </span>
+                    )}
                   </td>
                   <td className="table-cell">
                     <span className={statusBadgeClass[client.status]}>

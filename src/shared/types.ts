@@ -1483,6 +1483,11 @@ export interface IntakeFormTemplate {
   /** Set for a practice's own uploaded blank PDF (sent as is, no sections). Empty for built-in text forms. */
   pdf_filename?: string;
   pdf_page_count?: number;
+  /** Uploaded PDFs: its fill-in boxes (null = not looked at yet; [] = none). */
+  pdf_fields?: import('./intakeAutofill').PdfFieldInfo[] | null;
+  /** Box name -> chart field. Used only once the practice has confirmed it. */
+  pdf_field_map?: import('./intakeAutofill').PdfFieldMap;
+  pdf_map_confirmed?: boolean;
 }
 
 export type IntakeTemplateSlug =
@@ -2898,6 +2903,8 @@ export interface PocketChartAPI {
     /** Upload the practice's own blank intake PDF (file picked in a dialog). null if the picker was closed. */
     uploadPdf: (opts?: { name?: string; active?: boolean }) => Promise<IntakeFormTemplate | null>;
     replacePdf: (id: number) => Promise<IntakeFormTemplate | null>;
+    scanPdfFields: (id: number) => Promise<IntakeFormTemplate>;
+    saveFieldMap: (id: number, map: Record<string, string>) => Promise<IntakeFormTemplate>;
     deleteOwnPdf: (id: number) => Promise<boolean>;
     openPdf: (id: number) => Promise<boolean>;
     /** Fax the intake packet (pre-filled) to a client. Returns the fax_log row. */

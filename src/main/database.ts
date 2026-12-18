@@ -2868,6 +2868,17 @@ function runMigrations(): void {
         `);
       },
     },
+    {
+      version: 89,
+      description: "Fill an uploaded intake PDF's own fill-in boxes from the client's chart",
+      up: () => {
+        // pdf_fields: JSON list of the PDF's boxes (NULL = not looked at yet).
+        // pdf_field_map: JSON box name -> chart field; only used once pdf_map_confirmed = 1.
+        if (!columnExists('intake_form_templates', 'pdf_fields')) db.exec('ALTER TABLE intake_form_templates ADD COLUMN pdf_fields TEXT DEFAULT NULL');
+        if (!columnExists('intake_form_templates', 'pdf_field_map')) db.exec("ALTER TABLE intake_form_templates ADD COLUMN pdf_field_map TEXT DEFAULT '{}'");
+        if (!columnExists('intake_form_templates', 'pdf_map_confirmed')) db.exec('ALTER TABLE intake_form_templates ADD COLUMN pdf_map_confirmed INTEGER DEFAULT 0');
+      },
+    },
   ];
 
   const pendingMigrations = migrations.filter((m) => m.version > currentVersion);

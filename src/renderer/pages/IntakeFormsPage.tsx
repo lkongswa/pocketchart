@@ -4,6 +4,7 @@ import { useIntakeForms } from '../hooks/useIntakeForms';
 import IntakeTemplateEditor from '../components/IntakeTemplateEditor';
 import IntakeFormPreview from '../components/IntakeFormPreview';
 import IntakePacketBuilder from '../components/IntakePacketBuilder';
+import PdfFieldMapper from '../components/PdfFieldMapper';
 import type { IntakeFormTemplate, IntakeFormSection } from '../../shared/types';
 import type { PracticeInfo } from '../../shared/intakeFormUtils';
 
@@ -314,6 +315,7 @@ export default function IntakeFormsPage() {
                         <p className="text-xs text-[var(--color-text-secondary)]">
                           This form is your own PDF, so it can't be edited here. To change the wording, edit your original, then use Replace.
                         </p>
+                        <PdfFieldMapper template={editingTemplate} onChanged={refresh} />
                         <div className="flex flex-wrap gap-2">
                           <button className="btn-secondary btn-sm gap-1.5" onClick={() => window.api.intakeForms.openPdf(editingTemplate.id).catch((err: any) => setUploadError(cleanError(err)))}><ExternalLink size={13} /> Open</button>
                           <button className="btn-secondary btn-sm gap-1.5" onClick={() => handleReplacePdf(editingTemplate)}><RefreshCw size={13} /> Replace PDF</button>

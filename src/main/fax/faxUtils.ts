@@ -13,6 +13,71 @@ export function normalizeFaxNumber(fax: string): string {
   return digits;
 }
 
+// ── Naming a received fax ──
+
+/** What we faxed out and were waiting to get back (a fax_log row joined to its eval / note). */
+export interface AwaitedFax {
+  eval_id?: number | null;
+  note_id?: number | null;
+  eval_type?: string | null;
+  eval_date?: string | null;
+  note_type?: string | null;
+  note_date?: string | null;
+  sent_label?: string | null;
+  abn_included?: number | null;
+}
+
+/** YYYY-MM-DD in local time, so an evening fax isn't dated tomorrow. Falls back to today. */
+function localDay(raw?: string | null): string {
+  const s = String(raw || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const parsed = s ? new Date(/^\d{4}-\d{2}-\d{2} /.test(s) ? s.replace(' ', 'T') : s) : new Date();
+  const d = isNaN(parsed.getTime()) ? new Date() : parsed;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * File name for a received fax, from what it answers: "Signed recertification 2026-12-11
+ * (received 2026-12-17).pdf". Without a linked send, the category it was filed under names it.
+ */
+export function receivedFaxName(args: {
+  awaited?: AwaitedFax | null;
+  category?: string;
+  faxNumber?: string;
+  receivedAt?: string | null;
+}): string {
+  const { awaited: a, category } = args;
+  let what = '';
+  let about = '';
+  if (a?.eval_id) {
+    what = a.eval_type === 'reassessment' ? 'Signed recertification'
+      : a.eval_type === 'discharge' ? 'Signed discharge evaluation'
+      : 'Signed plan of care';
+    about = a.eval_date || '';
+  } else if (a?.note_id) {
+    what = a.note_type === 'progress_report' ? 'Signed progress report'
+      : a.note_type === 'recertification' ? 'Signed recertification'
+      : a.note_type === 'discharge' ? 'Signed discharge summary'
+      : 'Signed treatment note';
+    about = a.note_date || '';
+  } else if (a && (a.sent_label || a.abn_included)) {
+    what = a.abn_included
+      ? (String(a.sent_label || '').startsWith('Intake') ? 'Signed intake packet and ABN' : 'Signed Medicare ABN')
+      : 'Signed intake packet';
+  } else {
+    const byCategory: Record<string, string> = {
+      signed_poc: 'Signed plan of care',
+      recertification: 'Recertification',
+      physician_order: 'Physician order',
+      prior_authorization: 'Prior authorization',
+      intake_form: 'Intake form',
+      discharge_summary: 'Discharge summary',
+    };
+    what = byCategory[category || ''] || `Fax from ${normalizeFaxNumber(args.faxNumber || '') || 'unknown number'}`;
+  }
+  return `${what}${about ? ` ${localDay(about)}` : ''} (received ${localDay(args.receivedAt)}).pdf`;
+}
+
 // ── Smart client matching ──
 
 export type MatchConfidence = 'exact' | 'name' | 'partial' | 'unmatched' | 'ambiguous';

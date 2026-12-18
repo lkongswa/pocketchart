@@ -181,7 +181,7 @@ export function seedDemoData(db: Database.Database) {
       insurance_payer, insurance_member_id,
       referring_physician, referring_npi)
     VALUES (?, ?, ?, ?, ?, 'discharged', 'PT',
-      'M54.5', 'Low back pain, unspecified', '97110',
+      'M54.50', 'Low back pain, unspecified', '97110',
       'F', '1920 Lincoln Ave', 'Springfield', 'IL', '62703',
       'Medicare', 'MCR-881234567A',
       'Dr. James Williams', '5556667777')

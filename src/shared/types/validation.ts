@@ -12,13 +12,12 @@ export type IssueTarget = 'document' | 'client' | 'settings';
 export type FixableFieldType =
   | 'textarea'
   | 'select'
-  | 'chips'
-  | 'composed'
   | 'date'
   | 'icd10_search'
   | 'select_gender'
   | 'goal_status'
   | 'goal_perf'
+  | 'goal_dates'
   | 'freq_duration'
   | 'none';
 
@@ -48,7 +47,6 @@ export interface ValidationIssue {
   currentValue?: any;
   options?: SelectOption[];
   chipOptions?: ChipOption[];
-  composedSelectOptions?: SelectOption[];
   goalContext?: GoalIssueContext[];
   hint?: string;
   guidance?: string;
@@ -91,11 +89,3 @@ export const ISSUE_TO_CLIENT_FIELD_MAP: Record<string, string> = {
   client_dx: 'primary_dx_code',
   client_gender: 'gender',
 };
-
-/** Compose rehabilitation potential narrative from rating + reasons */
-export function composeRehabNarrative(rating: string, reasons: string[]): string {
-  if (!rating) return '';
-  const base = `Rehabilitation potential is ${rating.toLowerCase()}`;
-  if (reasons.length === 0) return `${base}.`;
-  return `${base}: ${reasons.join(', ')}.`;
-}

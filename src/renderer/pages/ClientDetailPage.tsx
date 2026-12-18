@@ -108,6 +108,7 @@ import { openAppointmentDoc } from '../utils/appointmentDoc';
 import { NOTE_LATE_DAYS } from '../utils/documentationData';
 import { evalStartsCertPeriod } from '../../shared/recert';
 import EvalFormPage from './EvalFormPage';
+import DxCodeAlert from '../components/DxCodeAlert';
 import CertPeriods from '../components/CertPeriods';
 import ProgressOverTime from '../components/ProgressOverTime';
 import { buildCertTimeline, doctorName, type CertSpan } from '../../shared/certPeriods';
@@ -543,6 +544,17 @@ const ClientDetailPage: React.FC = () => {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // A received fax was filed to this chart from the app-wide "Fax received" pop-up.
+  useEffect(() => {
+    const handler = (e: Event) => {
+      if ((e as CustomEvent<{ clientId: number }>).detail?.clientId !== clientId) return;
+      setRecertRefresh((n) => n + 1);
+      loadData({ background: true });
+    };
+    window.addEventListener('pocketchart:fax-filed', handler);
+    return () => window.removeEventListener('pocketchart:fax-filed', handler);
+  }, [clientId, loadData]);
 
   const closeRecertPopup = () => {
     setRecertPopup(null);
@@ -1782,6 +1794,8 @@ const ClientDetailPage: React.FC = () => {
         ))}
       </div>
       </div>{/* end sticky header unit */}
+
+      <DxCodeAlert client={client} onUpdated={handleClientSaved} />
 
       {/* unsigned-notes banner removed — now surfaced in the Documentation kanban (Draft column + stat) */}
 
