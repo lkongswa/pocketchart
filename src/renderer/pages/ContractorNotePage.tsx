@@ -450,14 +450,49 @@ const ContractorNotePage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cpIdForGoals, existingNoteId, noteType, goalsEveryNote]);
 
-  // Contract requires a specific CPT → fill it in on any unsigned note that doesn't have one yet.
-  const agencyCpt = (entity?.default_cpt_code || '').trim();
+  // A required CPT → fill it in on any unsigned note that doesn't have one yet.
+  // The patient's own code (set on their contract chart) wins over the agency's.
+  const [patientCpt, setPatientCpt] = useState('');
+  useEffect(() => {
+    let cancelled = false;
+    setPatientCpt('');
+    if (cpIdForGoals) {
+      window.api.contractorPatients.get(cpIdForGoals)
+        .then((p) => { if (!cancelled) setPatientCpt((p?.default_cpt_code || '').trim()); })
+        .catch(() => { /* fall back to the agency's code */ });
+    }
+    return () => { cancelled = true; };
+  }, [cpIdForGoals]);
+  const agencyCpt = patientCpt || (entity?.default_cpt_code || '').trim();
   useEffect(() => {
     if (!agencyCpt || signed || loading || note.cpt_code) return;
     const next = { ...note, cpt_code: agencyCpt };
     if (existingNote) queueSave(next); else setNote(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agencyCpt, signed, loading, existingNote?.id]);
+
+  // "+ Last" → the code on this patient's most recent earlier note of the same kind
+  // (an eval's code is never offered on a treatment note, or the other way round).
+  const [cptHistory, setCptHistory] = useState<any[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    setCptHistory([]);
+    if (cpIdForGoals) {
+      window.api.contractorNotes.list(cpIdForGoals)
+        .then((notes) => { if (!cancelled) setCptHistory((notes as any[]).filter((n) => (n.cpt_code || '').trim())); })
+        .catch(() => { /* no shortcut — the code can still be typed */ });
+    }
+    return () => { cancelled = true; };
+  }, [cpIdForGoals]);
+  const lastCptNote = (() => {
+    const visitDate: string = existingNote?.date_of_service || appt?.scheduled_date || '';
+    return cptHistory
+      .filter((n) => n.id !== existingNote?.id
+        && (n.note_type === 'evaluation') === (noteType === 'evaluation')
+        && (!visitDate || n.date_of_service <= visitDate))
+      .sort((a, b) => (b.date_of_service || '').localeCompare(a.date_of_service || '') || b.id - a.id)[0];
+  })();
+  const lastCpt: string = (lastCptNote?.cpt_code || '').trim();
 
   /** Quick Chip / Note Bank phrase → append to the SOAP field (space-separated) and autosave. */
   const appendToField = (field: 'subjective' | 'objective' | 'assessment' | 'plan', phrase: string) => {
@@ -536,7 +571,7 @@ const ContractorNotePage: React.FC = () => {
     const label = existingNote.note_type === 'evaluation' ? 'Evaluation'
       : existingNote.note_type === 'discharge' ? 'Discharge summary'
       : 'Session note';
-    const patient = (existingNote.patient_name || appt?.patient_name || 'patient').trim();
+    const patient = (existingNote.contractor_patient_name || existingNote.patient_name || appt?.patient_name || 'patient').trim();
     const date = existingNote.date_of_service || appt?.scheduled_date || '';
     const greeting = entity.contact_name ? `Hi ${entity.contact_name},` : 'Hi,';
     setEmailModal({
@@ -709,8 +744,8 @@ const ContractorNotePage: React.FC = () => {
     );
   }
 
-  const patientName = existingNote?.contractor_patient_name || appt?.contractor_patient_name || appt?.patient_name || 'Unknown patient';
-  const entityName = existingNote?.entity_name || appt?.entity_name || '';
+  const patientName = existingNote?.contractor_patient_name || appt?.contractor_patient_name || existingNote?.patient_name || appt?.patient_name || 'Unknown patient';
+  const entityName = existingNote?.entity_name || appt?.entity_name || entity?.name || '';
   const dateOfService = existingNote?.date_of_service || appt?.scheduled_date || '';
   const isEval = noteType === 'evaluation';
   const isDischarge = noteType === 'discharge';
@@ -914,18 +949,30 @@ const ContractorNotePage: React.FC = () => {
             })()}
           </div>
           {/* CPT for this visit — the agency's required code fills in automatically */}
-          <div className="ml-auto flex items-center gap-2 self-start">
-            <label className="text-xs text-[var(--color-text-secondary)]" htmlFor="contract-note-cpt">CPT</label>
-            <input
-              id="contract-note-cpt"
-              type="text"
-              className="text-xs px-2 py-1 border border-[var(--color-border)] rounded w-24 font-mono text-center"
-              value={note.cpt_code}
-              disabled={signed}
-              placeholder={agencyCpt || `e.g. ${exampleSlpTreatmentCode(dateOfService)}`}
-              onChange={(e) => handleChange('cpt_code', e.target.value.toUpperCase())}
-              title={agencyCpt ? `${entity?.name || 'This agency'} uses ${agencyCpt}` : 'Billing code for this visit'}
-            />
+          <div className="ml-auto flex flex-col items-end gap-1 self-start">
+            <div className="flex items-center gap-2">
+              <label className="text-xs text-[var(--color-text-secondary)]" htmlFor="contract-note-cpt">CPT</label>
+              <input
+                id="contract-note-cpt"
+                type="text"
+                className="text-xs px-2 py-1 border border-[var(--color-border)] rounded w-24 font-mono text-center"
+                value={note.cpt_code}
+                disabled={signed}
+                placeholder={agencyCpt || `e.g. ${exampleSlpTreatmentCode(dateOfService)}`}
+                onChange={(e) => handleChange('cpt_code', e.target.value.toUpperCase())}
+                title={agencyCpt ? `${entity?.name || 'This agency'} uses ${agencyCpt}` : 'Billing code for this visit'}
+              />
+            </div>
+            {!signed && lastCpt && lastCpt !== note.cpt_code.trim() && (
+              <button
+                type="button"
+                className="flex items-center gap-1 text-xs text-[var(--color-primary)] hover:underline"
+                onClick={() => handleChange('cpt_code', lastCpt)}
+                title={`Use the code from this patient's ${lastCptNote.date_of_service} note`}
+              >
+                <Plus size={12} /> Last: <span className="font-mono">{lastCpt}</span>
+              </button>
+            )}
           </div>
         </div>
         {/* 92507 on a 2027+ visit — notice only; the agency may still require it */}

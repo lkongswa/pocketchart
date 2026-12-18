@@ -10,7 +10,7 @@ import type { SectionColor } from '../utils/sectionColors';
  * action does NOT toggle. Color = status only (via stat tones).
  */
 
-export type StatTone = 'neutral' | 'amber' | 'orange' | 'green' | 'teal';
+export type StatTone = 'neutral' | 'amber' | 'orange' | 'green' | 'teal' | 'red' | 'sky';
 
 const STAT_TONE: Record<StatTone, string> = {
   neutral: 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-secondary)]',
@@ -18,6 +18,8 @@ const STAT_TONE: Record<StatTone, string> = {
   orange: 'border-orange-200 bg-orange-50 text-orange-700',
   green: 'border-emerald-200 bg-emerald-50 text-emerald-700',
   teal: 'border-teal-200 bg-teal-50 text-teal-700',
+  red: 'border-red-200 bg-red-50 text-red-700',
+  sky: 'border-sky-200 bg-sky-50 text-sky-700',
 };
 
 export interface StoryStat {

@@ -105,6 +105,8 @@ export interface ClientRow {
   /** "last first" for clients, the name as typed for contract patients. */
   sortName: string;
   clientId?: number;
+  /** Contract patients with a record of their own — opens their contract chart. */
+  contractorPatientId?: number;
   contract: boolean;
   entityName?: string;
   evalCell: DocCell;
@@ -267,6 +269,7 @@ interface Subject {
   name: string;
   sortName: string;
   client?: Client;
+  contractorPatientId?: number;
   contract: boolean;
   entityName?: string;
   notes: AnyNote[];
@@ -295,7 +298,7 @@ export function buildDocumentation(src: DocSources): DocumentationData {
     const key = patientId ? `p-${patientId}` : `pn-${entityId ?? 0}-${name.toLowerCase()}`;
     let s = subjects.get(key);
     if (!s) {
-      s = { key, name, sortName: name.toLowerCase(), contract: true, entityName: entityName || undefined, notes: [], evals: [], appts: [] };
+      s = { key, name, sortName: name.toLowerCase(), contractorPatientId: patientId || undefined, contract: true, entityName: entityName || undefined, notes: [], evals: [], appts: [] };
       subjects.set(key, s);
     }
     if (!s.entityName && entityName) s.entityName = entityName;
@@ -566,8 +569,8 @@ export function buildDocumentation(src: DocSources): DocumentationData {
     const show = s.contract ? needs || recentActivity : needs || s.client!.status === 'active';
     if (show) {
       rows.push({
-        key: s.key, name: s.name, sortName: s.sortName, clientId: s.client?.id, contract: s.contract,
-        entityName: s.entityName, evalCell, pocCell, visits, needs,
+        key: s.key, name: s.name, sortName: s.sortName, clientId: s.client?.id, contractorPatientId: s.contractorPatientId,
+        contract: s.contract, entityName: s.entityName, evalCell, pocCell, visits, needs,
       });
     }
   }

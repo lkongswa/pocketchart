@@ -63,6 +63,7 @@ import type {
 import { computeClaimReadiness } from '../hooks/useClaimReadiness';
 import InsuranceTab from '../components/InsuranceTab';
 import InvoiceModal from '../components/InvoiceModal';
+import { PrivatePayTag } from '../components/WhoPaysField';
 import PaymentModal from '../components/PaymentModal';
 import CSVPaymentImportModal from '../components/CSVPaymentImportModal';
 import RevenuePipeline from '../components/RevenuePipeline';
@@ -150,6 +151,7 @@ export default function BillingPage() {
   const [cms1500Loading, setCms1500Loading] = useState(false);
   const [selectedClients, setSelectedClients] = useState<Set<number>>(new Set());
   const [expandedClients, setExpandedClients] = useState<Set<number>>(new Set());
+  const [shownPrivatePay, setShownPrivatePay] = useState<Set<number>>(new Set());
   const [selectedNotes, setSelectedNotes] = useState<Map<number, Set<number>>>(new Map());
   const [outputMode, setOutputMode] = useState<'combined' | 'separate'>('combined');
   const [cms1500PrintMode, setCms1500PrintMode] = useState<'full' | 'data-only'>('full');
@@ -1547,6 +1549,51 @@ export default function BillingPage() {
                             );
                           })}
                         </div>
+                        {/* Private-pay visits on the same days: shown for reference, never offered for the claim */}
+                        {(uc.privatePayNotes?.length || 0) > 0 && (() => {
+                          const held = uc.privatePayNotes || [];
+                          const shown = shownPrivatePay.has(uc.id);
+                          return (
+                            <div className="mt-2 pt-2 border-t border-dashed border-[var(--color-border)]" data-testid="held-back">
+                              <div className="flex items-center gap-2 px-3 text-xs text-[var(--color-text-secondary)]">
+                                <PrivatePayTag />
+                                <span>
+                                  {held.length} private-pay visit{held.length !== 1 ? 's are' : ' is'} not offered here
+                                </span>
+                                <button
+                                  type="button"
+                                  className="font-medium text-indigo-700 hover:underline"
+                                  onClick={() => setShownPrivatePay((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(uc.id)) next.delete(uc.id); else next.add(uc.id);
+                                    return next;
+                                  })}
+                                >
+                                  {shown ? 'Hide' : 'Show'}
+                                </button>
+                              </div>
+                              {shown && held.map((note: any) => {
+                                let cptDisplay = note.cpt_code || '';
+                                try {
+                                  const arr = JSON.parse(note.cpt_codes || '[]');
+                                  if (arr.length > 0) cptDisplay = arr.map((c: any) => c.code || c).join(', ');
+                                } catch {}
+                                return (
+                                  <div key={note.id} className="flex items-center gap-3 px-3 py-1.5 text-sm text-[var(--color-text-tertiary)]">
+                                    <span className="w-[14px] shrink-0" />
+                                    <span className="w-24 shrink-0">{note.date_of_service}</span>
+                                    <span className="font-mono text-xs w-24 shrink-0">{cptDisplay || '—'}</span>
+                                    <span>{note.charge_amount != null ? `$${Number(note.charge_amount).toFixed(2)}` : '—'}</span>
+                                    <span className="text-xs">
+                                      {note.abn_on_file ? `ABN on file${note.abn_date ? ` ${note.abn_date}` : ''}` : 'No ABN on file'}
+                                      {' · goes on '}{uc.first_name}'s invoice
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
                       </div>
                     )}
                   </div>

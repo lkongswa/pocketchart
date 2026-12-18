@@ -5,6 +5,14 @@ import type { Physician, ClientDocument } from '../../shared/types';
 
 export type FaxDocType = 'eval' | 'note' | 'document';
 
+const COVER_NOTE_MAX = 600;
+/** One-click notes for the cover sheet. */
+const COVER_NOTE_PICKS = [
+  { label: 'Updated plan of care', text: 'Updated plan of care. This replaces the copy sent earlier. Please sign and return this one.' },
+  { label: 'Resending', text: 'Resending in case the first copy did not come through. Please disregard if you already have it.' },
+  { label: 'Second request', text: 'Second request. We have not received the signed copy yet. Please sign and return.' },
+];
+
 interface FaxSendModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -32,6 +40,8 @@ export default function FaxSendModal({ isOpen, onClose, clientId, documentId, do
   const [selectedDocId, setSelectedDocId] = useState<number | undefined>(documentId);
   const [selectedDocType, setSelectedDocType] = useState<FaxDocType | undefined>(docType);
   const [requestSignature, setRequestSignature] = useState(false);
+  // A short note printed on the cover sheet (every fax goes out with one).
+  const [coverNote, setCoverNote] = useState('');
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -42,6 +52,7 @@ export default function FaxSendModal({ isOpen, onClose, clientId, documentId, do
       setSelectedDocId(documentId);
       setSelectedDocType(docType);
       setRequestSignature(false);
+      setCoverNote('');
       setSending(false);
       setSent(false);
       setError(null);
@@ -103,6 +114,7 @@ export default function FaxSendModal({ isOpen, onClose, clientId, documentId, do
         clientId,
         requestSignature,
         recipientName: recipientName.trim() || undefined,
+        coverNote: coverNote.trim() || undefined,
       });
       setSent(true);
       onSent?.({ recipientName: recipientName.trim() || selectedPhysician?.name || '', faxNumber });
@@ -203,6 +215,36 @@ export default function FaxSendModal({ isOpen, onClose, clientId, documentId, do
                   </select>
                 </div>
               )}
+
+              {/* Note for the cover sheet */}
+              <div data-fax-cover-note>
+                <label className="label">Note on the cover sheet <span className="font-normal text-[var(--color-text-secondary)]">(optional)</span></label>
+                <textarea
+                  className="textarea text-sm"
+                  rows={2}
+                  maxLength={COVER_NOTE_MAX}
+                  placeholder="e.g. Updated plan of care. Please sign this copy."
+                  value={coverNote}
+                  onChange={(e) => setCoverNote(e.target.value)}
+                />
+                <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                  {COVER_NOTE_PICKS.map((pick) => (
+                    <button
+                      key={pick.label}
+                      type="button"
+                      className="px-2 py-0.5 rounded-full border border-[var(--color-border)] bg-white text-[11px] font-semibold text-[var(--color-text-secondary)] hover:bg-gray-50"
+                      title={pick.text}
+                      onClick={() => setCoverNote(pick.text)}
+                    >
+                      {pick.label}
+                    </button>
+                  ))}
+                  <span className="ml-auto text-[11px] text-[var(--color-text-secondary)]">{coverNote.length}/{COVER_NOTE_MAX}</span>
+                </div>
+                <p className="text-[11px] text-[var(--color-text-secondary)] mt-1">
+                  Every fax goes out with a cover sheet. This note is printed on it, in its own box.
+                </p>
+              </div>
 
               {/* Request Signature checkbox */}
               <label className="flex items-center gap-2 cursor-pointer">

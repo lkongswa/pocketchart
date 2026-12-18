@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import type { Client, Practice, Note, CMS1500Readiness, CMS1500ReadinessCheck } from '../../shared/types';
+import { dxProblems, dxProblemText } from '../../shared/dxCheck';
 
 export interface ClaimReadinessOptions {
   mode?: 'cms1500' | '837P';
@@ -99,6 +100,14 @@ export function computeClaimReadiness(
     status: client.primary_dx_code ? 'pass' : 'fail',
     message: client.primary_dx_code ? undefined : 'At least one ICD-10 diagnosis code is required',
   });
+  for (const problem of dxProblems(client)) {
+    checks.push({
+      field: problem.index < 0 ? 'primary_dx_code' : 'secondary_dx',
+      label: `Diagnosis ${problem.code} (Box 21)`,
+      status: 'warn',
+      message: `${dxProblemText(problem)}. Fix it at the top of the client's chart.`,
+    });
+  }
 
   // --- Condition / Onset (Box 10, 14) ---
   checks.push({

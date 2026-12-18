@@ -12,6 +12,7 @@ import {
   CheckCircle,
 } from 'lucide-react';
 import type { Client, Note } from '../../shared/types';
+import { dxProblems, dxProblemText } from '../../shared/dxCheck';
 
 const formatDate = (dateStr: string): string => {
   if (!dateStr) return '--';
@@ -120,6 +121,7 @@ const SuperbillPage: React.FC = () => {
     if (!client.dob) warnings.push('Client date of birth is missing');
     if (!client.address || !client.city || !client.state || !client.zip) warnings.push('Client address is incomplete');
     if (!client.primary_dx_code) warnings.push('Primary diagnosis is missing');
+    warnings.push(...dxProblems(client).map(dxProblemText));
     return warnings;
   };
 

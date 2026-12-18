@@ -1,24 +1,29 @@
-import React, { useState } from 'react';
+import React from 'react';
+import { PickButton, fieldClass } from './PickButton';
 
 interface DateEditorProps {
-  issueId: string;
-  currentValue: string;
-  hint?: string;
-  onChange: (issueId: string, value: string) => void;
+  value: string;
+  /** One-tap dates shown beside the field, e.g. Today. */
+  quickPicks?: Array<{ label: string; date: string }>;
+  max?: string;
+  onChange: (value: string) => void;
 }
 
-export function DateEditor({ issueId, currentValue, hint, onChange }: DateEditorProps) {
-  const [value, setValue] = useState(currentValue);
-
+export function DateEditor({ value, quickPicks = [], max, onChange }: DateEditorProps) {
   return (
-    <div className="mt-2 mb-1">
+    <div className="flex flex-wrap items-center gap-2">
+      {quickPicks.map((p) => (
+        <PickButton key={p.label} active={value === p.date} onClick={() => onChange(p.date)}>
+          {p.label}
+        </PickButton>
+      ))}
       <input
         type="date"
-        className="text-sm px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-blue-400 w-48"
+        className={`w-44 ${fieldClass}`}
         value={value}
-        onChange={(e) => { setValue(e.target.value); onChange(issueId, e.target.value); }}
+        max={max}
+        onChange={(e) => onChange(e.target.value)}
       />
-      {hint && <p className="text-xs text-[var(--color-text-tertiary)] mt-1">{hint}</p>}
     </div>
   );
 }

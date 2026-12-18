@@ -40,6 +40,8 @@ import GoalProgressTimeline from '../components/GoalProgressTimeline';
 import { METRIC_OPTIONS, calculateProgress, getMetricDirection } from '../../shared/goal-metrics';
 import type { ValidationIssue, ValidationFixes } from '../../shared/types/validation';
 import SignConfirmDialog from '../components/SignConfirmDialog';
+import { starterDxOptions } from '../../shared/icd10Data';
+import { checkDxCode, dxProblemText } from '../../shared/dxCheck';
 import FaxPrompt from '../components/FaxPrompt';
 import CptCombobox from '../components/CptCombobox';
 import { validateEightMinuteRule, appliesTo as eightMinRuleApplies, formatIndicatorSummary, calculateTreatmentMinutes, checkSlp2027Units } from '../../shared/eightMinuteRule';
@@ -48,8 +50,10 @@ import SlpCodeHelper from '../components/SlpCodeHelper';
 import { checkDisciplineCptMismatch, formatMismatchWarning } from '../../shared/cptDisciplineMap';
 import { getContextCategories } from '../../shared/clinicalContext';
 
-import { PLACE_OF_SERVICE_OPTIONS, parseModifiers } from '../../shared/billingOptions';
+import { PLACE_OF_SERVICE_OPTIONS, parseModifiers, effectivePayer, hasInsuranceOnFile, type PayerChoice } from '../../shared/billingOptions';
 import ModifierChips from '../components/ModifierChips';
+import WhoPaysField from '../components/WhoPaysField';
+import AbnSheetModal from '../components/AbnSheetModal';
 import PriceInput from '../components/PriceInput';
 import NoteBankPopover from '../components/NoteBankPopover';
 import SmartTextarea from '../components/SmartTextarea';
@@ -161,6 +165,15 @@ export default function NoteFormPage() {
   const [placeOfService, setPlaceOfService] = useState<PlaceOfService>('11');
   const [cptModifiers, setCptModifiers] = useState<string[]>([]);
   const [chargeAmount, setChargeAmount] = useState<number>(0);
+  // Who pays for this visit (only asked when the patient has insurance on file).
+  // null = not chosen: the visit follows the patient, i.e. insurance.
+  const [payerChoice, setPayerChoice] = useState<PayerChoice | null>(null);
+  const [abnOnFile, setAbnOnFile] = useState(false);
+  const [abnDate, setAbnDate] = useState('');
+  const [abnCarriedOver, setAbnCarriedOver] = useState(false);
+  const [claimFormMade, setClaimFormMade] = useState(false);
+  const [showAbnSheet, setShowAbnSheet] = useState(false);
+  const [payerError, setPayerError] = useState('');
 
   // Practice info (for validation)
   const [practiceInfo, setPracticeInfo] = useState<{ license_number?: string; npi?: string } | null>(null);
@@ -310,26 +323,14 @@ export default function NoteFormPage() {
   // Goal-derived Objective chips: one per active goal. Clicking inserts a
   // skilled-language, goal-directed scaffold and marks the goal as addressed.
   const goalObjectiveChips = useMemo<ExtraChip[]>(() => {
-    const disc = client?.discipline;
-    const providerLabel = disc === 'MFT' ? 'Clinician' : (disc || 'Clinician');
-    const subject = disc === 'MFT' ? 'Client' : 'Pt';
     return goals
       .filter((g) => g.status === 'active')
       .map((g) => {
-        const rawCore = g.goal_text
-          .replace(/^(Patient|Client|Pt)\s+will\s+/i, '')
-          .replace(/\.\s*$/, '');
-        // Drop the goal's own accuracy/independence/cue tail so it isn't repeated below.
-        const core = stripGoalConditionTail(rawCore) || rawCore;
-        const coreLc = core.charAt(0).toLowerCase() + core.slice(1);
-        const blank = goalPerformanceBlank(g.measurement_type, g.instrument);
-        const target = g.target_value
-          ? ` (target: ${formatMetricValue(g.measurement_type, g.target_value, g.instrument)})`
-          : '';
+        const { core, withPerformance } = goalObjectiveText(g, client?.discipline);
         return {
           key: g.id,
           label: core,
-          phrase: `${providerLabel} trained ${subject} to ${coreLc}. ${subject} completed with ${blank}${target}.`,
+          phrase: withPerformance(goalPerformanceBlank(g.measurement_type, g.instrument)),
           title: `Insert goal-directed text + mark this goal as addressed:\n${g.goal_text}`,
         };
       });
@@ -420,6 +421,12 @@ export default function NoteFormPage() {
               navigate(`/clients/${clientId}/note/${appt.note_id}`, { replace: true });
               return;
             }
+          }
+          // A new note starts with the visit's answer to "who pays".
+          if (appt) {
+            setPayerChoice(appt.payer_type === 'insurance' || appt.payer_type === 'private' ? appt.payer_type : null);
+            setAbnOnFile(!!appt.abn_on_file);
+            setAbnDate(appt.abn_date || '');
           }
         } catch { /* fall through to a new note */ }
       }
@@ -550,6 +557,10 @@ export default function NoteFormPage() {
           setSessionProgress({});
         }
         setExistingSignedAt(note.signed_at || '');
+        setPayerChoice(note.payer_type === 'insurance' || note.payer_type === 'private' ? note.payer_type : null);
+        setAbnOnFile(!!note.abn_on_file);
+        setAbnDate(note.abn_date || '');
+        setClaimFormMade(!!note.cms1500_generated_at);
         // For unsigned drafts with no saved signature, pre-fill from settings
         if (note.signature_image) {
           setSignatureImage(note.signature_image);
@@ -715,6 +726,62 @@ export default function NoteFormPage() {
     })();
   }, [cptLines]);
 
+  // ── Who pays ──
+  const payerInsured = hasInsuranceOnFile(client);
+  const payerShown: PayerChoice = effectivePayer(payerChoice, payerInsured);
+  // What goes into every save. Left out entirely for a patient without insurance, so nothing is stored.
+  const payerPayload = (): Partial<Note> => (payerInsured && !isContractedVisit
+    ? {
+        payer_type: payerChoice,
+        abn_on_file: payerChoice === 'private' && abnOnFile ? 1 : 0,
+        abn_date: payerChoice === 'private' && abnOnFile && abnDate ? abnDate : null,
+      }
+    : {});
+  const payerPayloadRef = useRef<() => Partial<Note>>(payerPayload);
+  payerPayloadRef.current = payerPayload;
+
+  // A signed note is locked, but who pays is billing information and can still be corrected:
+  // it is saved straight away (and written to the audit log) instead of with the note.
+  const savePayerOnSignedNote = async (next: PayerChoice | null, abn: boolean, date: string) => {
+    if (!existingSignedAt || !noteId) return;
+    try {
+      await window.api.notes.setPayer(parseInt(noteId, 10), {
+        payer_type: next,
+        abn_on_file: next === 'private' && abn,
+        abn_date: next === 'private' && abn && date ? date : null,
+      });
+      setPayerError('');
+      setToast(next === 'private' ? 'Marked private pay' : 'Marked for the insurance claim');
+    } catch (err: any) {
+      setPayerError(err?.message || 'Could not change who pays for this visit.');
+    }
+  };
+
+  const handlePayerChange = async (next: PayerChoice) => {
+    let abn = abnOnFile;
+    let date = abnDate;
+    // A private-pay visit starts with the ABN already on record for this patient, if there is one.
+    if (next === 'private' && !abn && client) {
+      try {
+        const last = await window.api.appointments.lastAbn(client.id);
+        if (last?.abn_date) { abn = true; date = last.abn_date; setAbnCarriedOver(true); }
+      } catch { /* leave it unticked */ }
+    }
+    setPayerChoice(next);
+    setAbnOnFile(abn);
+    setAbnDate(date);
+    setFormSaved(false);
+    await savePayerOnSignedNote(next, abn, date);
+  };
+
+  const handleAbnChange = async (on: boolean, date: string) => {
+    setAbnOnFile(on);
+    setAbnDate(date);
+    setAbnCarriedOver(false);
+    setFormSaved(false);
+    await savePayerOnSignedNote(payerChoice, on, date);
+  };
+
   // ── Unsaved changes detection ──
   const hasFormContent = Boolean(
     subjective.trim() || objective.trim() || assessment.trim() || plan.trim()
@@ -772,6 +839,7 @@ export default function NoteFormPage() {
         cpt_modifiers: JSON.stringify(cptModifiers),
         place_of_service: placeOfService,
         charge_amount: chargeAmount,
+        ...payerPayloadRef.current(),
         subjective,
         objective,
         assessment,
@@ -905,6 +973,49 @@ export default function NoteFormPage() {
     setGoalsAddressed((prev) =>
       prev.includes(goalId) ? prev.filter((id) => id !== goalId) : [...prev, goalId]
     );
+  };
+
+  // Lines this form wrote into Objective from the Goals Addressed card, by goal id. Lets a later
+  // change (a new performance value, unchecking the goal) update or remove exactly that line
+  // without touching anything the therapist typed.
+  const goalObjectiveLinesRef = useRef<Record<number, string>>({});
+
+  /**
+   * Keep Objective in step with the Goals Addressed card: checking a goal (or picking its
+   * performance) adds that goal's line to Objective; changing the performance rewrites the
+   * line; unchecking removes it — but only while the line is still exactly as written here.
+   * A line the therapist has edited is never changed or removed.
+   */
+  const syncGoalToObjective = (goal: Goal, addressed: boolean, performanceValue: string) => {
+    if (existingSignedAt) return;
+    const mt = (goal.measurement_type || 'percentage') as MeasurementType;
+    const { stem, withPerformance } = goalObjectiveText(goal, client?.discipline);
+    const blankLine = withPerformance(goalPerformanceBlank(mt, goal.instrument));
+    const last = goalObjectiveLinesRef.current[goal.id];
+    const current = objective;
+    const mine = last && current.includes(last) ? last : current.includes(blankLine) ? blankLine : null;
+
+    if (!addressed) {
+      delete goalObjectiveLinesRef.current[goal.id];
+      if (!mine) return;
+      const at = current.indexOf(mine);
+      let before = current.slice(0, at);
+      let after = current.slice(at + mine.length);
+      if (after.startsWith('\n')) after = after.slice(1);
+      else if (before.endsWith('\n') || before.endsWith(' ')) before = before.slice(0, -1);
+      setObjective(before + after);
+      return;
+    }
+
+    const nextLine = performanceValue
+      ? withPerformance(goalPerformanceFilled(mt, performanceValue, goal.instrument))
+      : blankLine;
+    let next: string;
+    if (mine) next = current.replace(mine, () => nextLine);
+    else if (current.includes(stem)) return; // already written up (and edited) — leave it alone
+    else next = current.trim() ? `${current.replace(/\s+$/, '')}\n${nextLine}` : nextLine;
+    goalObjectiveLinesRef.current[goal.id] = nextLine;
+    if (next !== current) setObjective(next);
   };
 
   const toggleExpandedNote = (id: number) => {
@@ -1168,8 +1279,17 @@ export default function NoteFormPage() {
       if (!client.primary_dx_code) {
         issues.push({
           id: 'client_dx', message: 'Primary diagnosis missing', severity: 'error', fixable: true,
-          fieldType: 'icd10_search', target: 'client',
+          fieldType: 'icd10_search', target: 'client', options: starterDxOptions(client.discipline),
         });
+      } else {
+        const dx = checkDxCode(client.primary_dx_code, client.primary_dx_description || '');
+        if (dx) {
+          issues.push({
+            id: 'client_dx_outdated', message: dxProblemText({ index: -1, ...dx }), severity: 'warning', fixable: true,
+            fieldType: 'icd10_search', target: 'client',
+            options: dx.options.map(o => ({ value: o.code, label: o.description })),
+          });
+        }
       }
     }
 
@@ -1419,6 +1539,7 @@ export default function NoteFormPage() {
         cpt_modifiers: JSON.stringify(cptModifiers),
         place_of_service: placeOfService,
         charge_amount: chargeAmount,
+        ...payerPayloadRef.current(),
         subjective: mergedSubjective,
         objective: mergedObjective,
         assessment: mergedAssessment,
@@ -1459,7 +1580,7 @@ export default function NoteFormPage() {
       }
 
       setLastAutoSaved(new Date().toLocaleTimeString());
-      setToast('Fixes applied — continue editing or try signing again');
+      setToast('Saved — keep editing, or sign when ready');
     } catch (err) {
       console.error('Failed to save fixes:', err);
       setToast('Fixes applied to form — save manually before leaving');
@@ -1509,6 +1630,7 @@ export default function NoteFormPage() {
         cpt_modifiers: nonBilling ? '[]' : JSON.stringify(cptModifiers),
         place_of_service: nonBilling ? '11' as PlaceOfService : placeOfService,
         charge_amount: nonBilling ? 0 : chargeAmount,
+        ...payerPayloadRef.current(),
         subjective: mergedSubjective,
         objective: mergedObjective,
         assessment: mergedAssessment,
@@ -1964,6 +2086,15 @@ export default function NoteFormPage() {
         </div>
       )}
 
+      {showAbnSheet && client && (
+        <AbnSheetModal
+          isOpen
+          onClose={() => setShowAbnSheet(false)}
+          client={client}
+          feePerSession={chargeAmount || null}
+        />
+      )}
+
       {/* Main Content */}
       <div className="flex-1 overflow-y-auto p-6">
         {/* Header */}
@@ -2176,6 +2307,26 @@ export default function NoteFormPage() {
             );
           })()}
 
+          {/* Who pays — only for a patient with insurance on file (anyone else is private pay already) */}
+          {client && payerInsured && !isContractedVisit && !nonBilling && (
+            <div className="mt-4 pt-4 border-t border-[var(--color-border)] max-w-2xl">
+              <WhoPaysField
+                payerName={(client.insurance_payer || '').trim()}
+                firstName={client.first_name}
+                value={payerShown}
+                onChange={handlePayerChange}
+                abnOnFile={abnOnFile}
+                abnDate={abnDate}
+                onAbnChange={handleAbnChange}
+                abnCarriedOver={abnCarriedOver}
+                context="note"
+                lockedReason={claimFormMade ? 'A claim form has already been made for this visit, so this can no longer be changed here.' : undefined}
+                onPrintAbnSheet={() => setShowAbnSheet(true)}
+              />
+              {payerError && <p className="text-xs text-red-600 mt-1">{payerError}</p>}
+            </div>
+          )}
+
           {/* Billing Fields */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4 pt-4 border-t border-[var(--color-border)]">
             <div>
@@ -2193,6 +2344,11 @@ export default function NoteFormPage() {
             <div>
               <label className="label">Modifiers</label>
               <ModifierChips value={cptModifiers} onChange={setCptModifiers} />
+              {payerInsured && !isContractedVisit && payerShown === 'private' && (
+                <p className="text-xs text-[var(--color-text-tertiary)] mt-1">
+                  Modifiers are for insurance claims. A private-pay visit does not need them.
+                </p>
+              )}
             </div>
             <div>
               <label className="label">Charge Amount</label>
@@ -2455,27 +2611,8 @@ export default function NoteFormPage() {
           ) : undefined}
         />
 
-        {/* Section 2 (Objective / Assessment / Intervention) */}
-        <SOAPSectionCard
-          title={NOTE_FORMAT_SECTIONS[noteFormat][1].label}
-          sectionCode="O"
-          discipline={discipline}
-          value={objective}
-          onChange={setObjective}
-          textareaRef={objectiveRef}
-          noteBankBtnRef={objectiveBtnRef}
-          noteBankOpen={noteBankOpen}
-          setNoteBankOpen={setNoteBankOpen}
-          onInsert={getNoteBankInsertHandler('O')}
-          anchorRef={getNoteBankButtonRef('O')}
-          placeholder={NOTE_FORMAT_SECTIONS[noteFormat][1].placeholder}
-          disabled={!!existingSignedAt}
-          priorityCategories={combinedPriority}
-          extraChips={existingSignedAt ? undefined : goalObjectiveChips}
-          onExtraChipInsert={handleGoalChipInsert}
-        />
-
-        {/* Goals Addressed — sits right under Objective for quick in-session % logging */}
+        {/* Goals Addressed — sits right above Objective so the therapist sees and logs goals first,
+            then scrolls down to Objective to add detail */}
         {!isDischarge && activeGoals.length > 0 && (
           <div className="card p-4 mb-4">
             <h3 className="text-sm font-semibold text-[var(--color-text)] mb-1 flex items-center gap-2">
@@ -2483,7 +2620,7 @@ export default function NoteFormPage() {
               Goals Addressed
             </h3>
             <p className="text-[11px] text-[var(--color-text-secondary)] mb-2">
-              Pick this session's performance to log it — that also marks the goal addressed.
+              Start here: check a goal or pick this session's performance. That marks it addressed and adds its line to the Objective section below, ready for you to finish.
             </p>
             <div className="space-y-1">
               {activeGoals.map((goal) => {
@@ -2501,6 +2638,7 @@ export default function NoteFormPage() {
                     return next;
                   });
                   if (val && !isAddressed) toggleGoalAddressed(goal.id);
+                  if (val || isAddressed) syncGoalToObjective(goal, true, val);
                 };
                 return (
                   <div
@@ -2511,7 +2649,10 @@ export default function NoteFormPage() {
                       <input
                         type="checkbox"
                         checked={isAddressed}
-                        onChange={() => toggleGoalAddressed(goal.id)}
+                        onChange={() => {
+                          toggleGoalAddressed(goal.id);
+                          syncGoalToObjective(goal, !isAddressed, sp?.value || '');
+                        }}
                         className="w-4 h-4 mt-0.5 rounded border-gray-300 text-[var(--color-primary)] accent-[var(--color-primary)] flex-shrink-0"
                       />
                       <span className={`badge text-[10px] mt-0.5 flex-shrink-0 ${goal.goal_type === 'STG' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'}`}>
@@ -2591,6 +2732,26 @@ export default function NoteFormPage() {
             </div>
           </div>
         )}
+
+        {/* Section 2 (Objective / Assessment / Intervention) */}
+        <SOAPSectionCard
+          title={NOTE_FORMAT_SECTIONS[noteFormat][1].label}
+          sectionCode="O"
+          discipline={discipline}
+          value={objective}
+          onChange={setObjective}
+          textareaRef={objectiveRef}
+          noteBankBtnRef={objectiveBtnRef}
+          noteBankOpen={noteBankOpen}
+          setNoteBankOpen={setNoteBankOpen}
+          onInsert={getNoteBankInsertHandler('O')}
+          anchorRef={getNoteBankButtonRef('O')}
+          placeholder={NOTE_FORMAT_SECTIONS[noteFormat][1].placeholder}
+          disabled={!!existingSignedAt}
+          priorityCategories={combinedPriority}
+          extraChips={existingSignedAt ? undefined : goalObjectiveChips}
+          onExtraChipInsert={handleGoalChipInsert}
+        />
 
         {/* ── Goal Progress (Progress Report only) ── */}
         {isProgressReport && (
@@ -3816,6 +3977,44 @@ export default function NoteFormPage() {
 }
 
 // ── SOAP Section Card sub-component ──
+
+/**
+ * The Objective sentence for a goal: "<Provider> trained Pt to <goal>. Pt completed with <performance>."
+ * `stem` is the first sentence (used to tell whether the goal is already written up);
+ * `withPerformance` builds the whole line around a performance phrase.
+ */
+function goalObjectiveText(
+  goal: Pick<Goal, 'goal_text' | 'measurement_type' | 'target_value' | 'instrument'>,
+  discipline?: string,
+): { core: string; stem: string; withPerformance: (performance: string) => string } {
+  const providerLabel = discipline === 'MFT' ? 'Clinician' : (discipline || 'Clinician');
+  const subject = discipline === 'MFT' ? 'Client' : 'Pt';
+  const rawCore = goal.goal_text
+    .replace(/^(Patient|Client|Pt)\s+will\s+/i, '')
+    .replace(/\.\s*$/, '');
+  // Drop the goal's own accuracy/independence/cue tail so it isn't repeated below.
+  const core = stripGoalConditionTail(rawCore) || rawCore;
+  const coreLc = core.charAt(0).toLowerCase() + core.slice(1);
+  const target = goal.target_value
+    ? ` (target: ${formatMetricValue(goal.measurement_type, goal.target_value, goal.instrument)})`
+    : '';
+  const stem = `${providerLabel} trained ${subject} to ${coreLc}.`;
+  return {
+    core,
+    stem,
+    withPerformance: (performance) => `${stem} ${subject} completed with ${performance}${target}.`,
+  };
+}
+
+/** This session's performance as it reads in Objective — the filled-in form of goalPerformanceBlank. */
+function goalPerformanceFilled(type: MeasurementType, value: string, instrument?: string): string {
+  switch (type) {
+    case 'percentage': return `${value}% accuracy`;
+    case 'mmt_grade': return value.includes('/') ? value : `${value}/5`;
+    case 'rom_degrees': return `${value}° AROM`;
+    default: return formatMetricValue(type, value, instrument);
+  }
+}
 
 /** Blank scaffold for documenting this session's performance, shaped by the goal's metric. */
 function goalPerformanceBlank(type: MeasurementType, instrument?: string): string {

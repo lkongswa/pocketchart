@@ -525,6 +525,7 @@ function drawPhysicianCertification(
   L: Layout,
   physician: PhysicianInfo | null,
   frequencyDuration?: string,
+  certPeriod?: { from: string; through: string } | null,
 ): void {
   const { doc, marginLeft, pageWidth, marginRight, maxWidth } = L;
   checkPageBreak(L, 130);
@@ -542,8 +543,11 @@ function drawPhysicianCertification(
   L.y += 14;
 
   const freq = frequencyDuration?.trim() ? ` (${frequencyDuration.trim()})` : '';
+  const period = certPeriod?.from && certPeriod.through
+    ? ` for the certification period ${formatDate(certPeriod.from)} through ${formatDate(certPeriod.through)}`
+    : '';
   const statement =
-    `I have reviewed this evaluation and the plan of care above${freq}. I certify that the patient is under my care ` +
+    `I have reviewed this evaluation and the plan of care above${freq}${period}. I certify that the patient is under my care ` +
     `and that the services outlined are medically necessary.`;
   doc.setFontSize(9);
   doc.setFont('helvetica', 'normal');
@@ -996,11 +1000,15 @@ export interface BuildEvalPdfArgs {
   goals?: GoalInfo[];
   /** Referring / certifying physician — pre-fills the printed name + NPI under the MD signature line. */
   physician?: PhysicianInfo | null;
+  /** The certification period this eval / recert covers (YYYY-MM-DD, both days included). */
+  certPeriod?: { from: string; through: string } | null;
+  /** The client's diagnoses, primary first (ICD-10 code and description). */
+  diagnoses?: Array<{ code?: string; description?: string }> | null;
   logoBase64?: string | null;
 }
 
 export function buildEvalPdf(args: BuildEvalPdfArgs): { base64Pdf: string; filename: string } {
-  const { evaluation, patient, practice, goals, physician, logoBase64 } = args;
+  const { evaluation, patient, practice, goals, physician, certPeriod, diagnoses, logoBase64 } = args;
   const L = createLayout();
 
   let content: any = {};
@@ -1020,7 +1028,17 @@ export function buildEvalPdf(args: BuildEvalPdfArgs): { base64Pdf: string; filen
   const extras: Array<{ label: string; value: string }> = [];
   if (evaluation.discipline) extras.push({ label: 'Discipline:', value: evaluation.discipline });
   if (content.frequency_duration) extras.push({ label: 'Frequency:', value: content.frequency_duration });
+  if (certPeriod?.from && certPeriod.through) {
+    extras.push({ label: 'Cert Period:', value: `${formatDate(certPeriod.from)} - ${formatDate(certPeriod.through)}` });
+  }
   drawPatientBlock(L, patient, '', null, evaluation.eval_date, extras);
+
+  // Diagnoses — a plan of care has to name them. Primary first.
+  const dxLines = (diagnoses || [])
+    .map((d) => [String(d.code || '').trim(), String(d.description || '').trim()].filter(Boolean).join(' - '))
+    .filter(Boolean)
+    .map((line, i, all) => (all.length > 1 ? `${i === 0 ? 'Primary' : 'Secondary'}: ${line}` : line));
+  if (dxLines.length > 0) drawSection(L, dxLines.length > 1 ? 'Diagnoses' : 'Diagnosis', dxLines.join('\n'));
 
   // Referral section
   if (content.referral_source || content.referral_physician_npi) {
@@ -1083,7 +1101,36 @@ export function buildEvalPdf(args: BuildEvalPdfArgs): { base64Pdf: string; filen
   }
 
   drawSignatureBlock(L, evaluation.signed_at, evaluation.signature_typed, practice);
-  drawPhysicianCertification(L, physician ?? null, content.frequency_duration);
+  // Amendments and date corrections made after signing stay on the record.
+  // A timestamp prints as the local day it happened, not the UTC day its text starts with.
+  const stampDay = (stamp?: string): string => {
+    const d = stamp ? new Date(stamp) : null;
+    return d && !isNaN(d.getTime()) ? d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+  };
+  const historyLines: string[] = [];
+  if (Array.isArray(content.amendments)) {
+    for (const a of content.amendments as Array<{ amended_at?: string; reason?: string; previous?: { signed_at?: string } }>) {
+      historyLines.push(`Amended ${stampDay(a.amended_at)} (previous version signed ${stampDay(a.previous?.signed_at)}). Reason: ${a.reason || ''}`);
+    }
+  }
+  if (Array.isArray(content.date_corrections)) {
+    for (const c of content.date_corrections as Array<{ from?: string; to?: string; reason?: string; corrected_at?: string }>) {
+      historyLines.push(`Date corrected ${stampDay(c.corrected_at)}: was ${formatDate(c.from)}, now ${formatDate(c.to)}. Reason: ${c.reason || ''}`);
+    }
+  }
+  if (historyLines.length > 0) {
+    L.doc.setFontSize(8.5);
+    L.doc.setFont('helvetica', 'normal');
+    L.doc.setTextColor(...COLORS.label);
+    for (const line of historyLines) {
+      const lines: string[] = L.doc.splitTextToSize(line, L.pageWidth - L.marginLeft - L.marginRight);
+      checkPageBreak(L, lines.length * 11 + 4);
+      L.doc.text(lines, L.marginLeft, L.y);
+      L.y += lines.length * 11;
+    }
+    L.doc.setTextColor(...COLORS.body);
+  }
+  drawPhysicianCertification(L, physician ?? null, content.frequency_duration, certPeriod ?? null);
   addFooters(L);
 
   const last = sanitizeFilename(patient?.last_name || 'Patient');

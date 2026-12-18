@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useLocalPreference } from '../hooks/useLocalPreference';
 import {
@@ -32,8 +33,6 @@ import {
   Shield,
   LogOut,
   Lock,
-  List,
-  LayoutGrid,
   Printer,
   Check,
   Inbox,
@@ -93,6 +92,7 @@ import InvoiceModal from '../components/InvoiceModal';
 import MatchPaymentsModal from '../components/MatchPaymentsModal';
 import GoodFaithEstimateModal from '../components/GoodFaithEstimateModal';
 import SendDocumentsModal from '../components/SendDocumentsModal';
+import IntakeFaxModal from '../components/IntakeFaxModal';
 import TrialExpiredModal from '../components/TrialExpiredModal';
 import FaxSendModal from '../components/FaxSendModal';
 import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu';
@@ -105,6 +105,17 @@ import { useTrialGuard } from '../hooks/useTrialGuard';
 import { useChartCompleteness } from '../hooks/useChartCompleteness';
 import { useClaimReadiness } from '../hooks/useClaimReadiness';
 import { openAppointmentDoc } from '../utils/appointmentDoc';
+import { NOTE_LATE_DAYS } from '../utils/documentationData';
+import { evalStartsCertPeriod } from '../../shared/recert';
+import EvalFormPage from './EvalFormPage';
+import DxCodeAlert from '../components/DxCodeAlert';
+import CertPeriods from '../components/CertPeriods';
+import ProgressOverTime from '../components/ProgressOverTime';
+import { buildCertTimeline, doctorName, type CertSpan } from '../../shared/certPeriods';
+import { evalSteps } from '../components/CertSteps';
+import { recertStage } from '../components/RecertTrack';
+import { PrivatePayTag } from '../components/WhoPaysField';
+import { hasInsuranceOnFile, isPrivatePayException } from '../../shared/billingOptions';
 
 // --- Badge helpers ---
 
@@ -253,8 +264,15 @@ const ClientDetailPage: React.FC = () => {
   // Discoverability progression: null = "follow the chart's state" (eval open until signed,
   // sending-progress closed until an eval is signed); true/false = user override.
   const [evalSectionOpen, setEvalSectionOpen] = useState<boolean | null>(null);
-  const [recertStepperOpen, setRecertStepperOpen] = useState<boolean | null>(null);
-  const [showAllNotes, setShowAllNotes] = useState(false);
+  // Recert popup: the re-eval form shown over the chart ({} = start a new one, evalId = finish a draft).
+  const [recertPopup, setRecertPopup] = useState<{ evalId?: number; date?: string } | null>(null);
+  const [recertRefresh, setRecertRefresh] = useState(0);
+  const [goalsOpen, setGoalsOpen] = useState(false);
+  // Documentation: one table of the notes still owed
+  const [owedSort, setOwedSort] = useState<{ key: 'date' | 'status' | 'late'; dir: 1 | -1 }>({ key: 'late', dir: -1 });
+  const [owedFilter, setOwedFilter] = useState<'all' | 'draft' | 'new'>('all');
+  const [owedShowAll, setOwedShowAll] = useState(false);
+  const [signedOpen, setSignedOpen] = useState(false);
   const [showAllGoals, setShowAllGoals] = useState(false);
   const [showActiveGoals, setShowActiveGoals] = useState(false);
   const [showInactiveGoals, setShowInactiveGoals] = useState(false);
@@ -326,6 +344,7 @@ const ClientDetailPage: React.FC = () => {
     }
   };
   const [showSendDocs, setShowSendDocs] = useState(false);
+  const [showIntakeFax, setShowIntakeFax] = useState(false);
   // Fax modal state
   const [showFaxModal, setShowFaxModal] = useState(false);
   const [faxDocumentId, setFaxDocumentId] = useState<number | undefined>(undefined);
@@ -393,7 +412,9 @@ const ClientDetailPage: React.FC = () => {
 
   // CMS-1500 readiness
   const signedNotes = notes.filter(n => n.signed_at);
-  const claimReadiness = useClaimReadiness(client, practice, signedNotes);
+  // Notes for the insurance claim form: a private-pay visit is never put on it.
+  const claimNotes = signedNotes.filter(n => n.payer_type !== 'private');
+  const claimReadiness = useClaimReadiness(client, practice, claimNotes);
 
   const handleCompleteChart = () => {
     const sections = [...new Set(chartCompleteness.missing.map(m => m.section))];
@@ -414,23 +435,23 @@ const ClientDetailPage: React.FC = () => {
     setSavedTab(tab);
   };
 
-  // Compact notes mode (within the list view)
-  const [notesCompact, setNotesCompact] = useLocalPreference('client-notes-compact', true);
-  // Documentation surface — kanban board vs flat list (Q-D escape hatch)
-  const [notesView, setNotesView] = useLocalPreference<'kanban' | 'list'>('client-notes-view', 'kanban');
   // Time-range filters for the accumulating columns (Signed / Paid)
   const [docRange, setDocRange] = useLocalPreference<'all' | '365' | '90' | '30'>('client-doc-range', 'all');
   const [billRange, setBillRange] = useLocalPreference<'all' | '365' | '90' | '30'>('client-bill-range', 'all');
 
   // Fax tracking: maps eval/note IDs to sent/received-back status
   const evalFaxMap = useMemo(() => {
-    const map = new Map<number, { sent: boolean; receivedBack: boolean }>();
+    // Entries come newest first, so the first one seen for an eval is its latest fax.
+    const map = new Map<number, { sent: boolean; receivedBack: boolean; count: number; lastSentAt: string | null; lastStatus: string | null }>();
     for (const entry of faxTracking) {
       if (entry.eval_id) {
         const existing = map.get(entry.eval_id);
         map.set(entry.eval_id, {
           sent: true,
           receivedBack: (existing?.receivedBack || false) || entry.has_received_back > 0,
+          count: (existing?.count || 0) + 1,
+          lastSentAt: existing ? existing.lastSentAt : entry.sent_at,
+          lastStatus: existing ? existing.lastStatus : entry.status,
         });
       }
     }
@@ -451,9 +472,11 @@ const ClientDetailPage: React.FC = () => {
     return map;
   }, [faxTracking]);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (opts?: { background?: boolean }) => {
     if (!clientId) return;
-    setLoading(true);
+    // A background reload keeps the chart (and any open popup) on screen instead of
+    // swapping the whole page for the loading state.
+    if (!opts?.background) setLoading(true);
     try {
       const [clientData, notesData, evalsData, goalsData, docsData, invoicesData, paymentsData, discountsData, activeDiscountsData, practiceData, feeScheduleData, entitiesData, appointmentsData, faxTrackingData, complianceData, billedIdsData] = await Promise.all([
         window.api.clients.get(clientId),
@@ -521,6 +544,23 @@ const ClientDetailPage: React.FC = () => {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // A received fax was filed to this chart from the app-wide "Fax received" pop-up.
+  useEffect(() => {
+    const handler = (e: Event) => {
+      if ((e as CustomEvent<{ clientId: number }>).detail?.clientId !== clientId) return;
+      setRecertRefresh((n) => n + 1);
+      loadData({ background: true });
+    };
+    window.addEventListener('pocketchart:fax-filed', handler);
+    return () => window.removeEventListener('pocketchart:fax-filed', handler);
+  }, [clientId, loadData]);
+
+  const closeRecertPopup = () => {
+    setRecertPopup(null);
+    setRecertRefresh((n) => n + 1);
+    loadData({ background: true });
+  };
 
   // Heatmap quick-add → "More options": create (or batch-create, for recurring) via
   // the full AppointmentModal. The draft never carries an id, so these always create.
@@ -978,11 +1018,11 @@ const ClientDetailPage: React.FC = () => {
   // --- CMS-1500 Handlers ---
 
   const handleGenerateCMS1500 = async () => {
-    if (!client || signedNotes.length === 0) return;
+    if (!client || claimNotes.length === 0) return;
     setGeneratingCMS1500(true);
     setShowReadinessDialog(false);
     try {
-      const noteIds = signedNotes.map(n => n.id);
+      const noteIds = claimNotes.map(n => n.id);
       const result = await window.api.cms1500.generate({ clientId: client.id, noteIds });
       // Open in system PDF viewer for preview
       await window.api.cms1500.openPreview(result);
@@ -1116,17 +1156,30 @@ const ClientDetailPage: React.FC = () => {
     .reduce((sum, i) => sum + dueOn(i), 0);
   const totalPaid = payments.reduce((sum, p) => sum + p.amount, 0);
   const unsignedNotes = notes.filter((n) => !n.signed_at);
-  const displayNotes = showAllNotes ? notes : notes.slice(0, 5);
 
-  // Appointments missing notes — past, non-cancelled, no linked note
+  // Visits with nothing written: past, not cancelled, and no note or evaluation for them.
+  // A visit is covered by the note or evaluation linked to it, or failing that by one
+  // dated the same day (an evaluation documents its own visit, SOAP section included).
+  // Each document covers one visit only, so two visits in a day still need two documents.
   const today = new Date();
   const noteIdSet = new Set(notes.map(n => n.id));
-  const missingNoteAppts = appointments.filter(appt => {
-    if (appt.status === 'cancelled') return false;
-    if (appt.note_id && noteIdSet.has(appt.note_id)) return false;
-    const apptDate = new Date(appt.scheduled_date + 'T00:00:00');
-    return apptDate <= today;
-  });
+  const evalIdSet = new Set(evaluations.map(e => e.id));
+  const linkedNote = (a: Appointment) => Boolean(a.note_id && noteIdSet.has(a.note_id));
+  const linkedEval = (a: Appointment) => Boolean(a.evaluation_id && evalIdSet.has(a.evaluation_id));
+  const usedNotes = new Set<number>(appointments.filter(linkedNote).map(a => a.note_id as number));
+  const usedEvals = new Set<number>(appointments.filter(linkedEval).map(a => a.evaluation_id as number));
+  const missingNoteAppts = [...appointments]
+    .sort((a, b) => a.scheduled_date.localeCompare(b.scheduled_date) || (a.scheduled_time || '').localeCompare(b.scheduled_time || ''))
+    .filter(appt => {
+      if (appt.status === 'cancelled') return false;
+      if (new Date(appt.scheduled_date + 'T00:00:00') > today) return false;
+      if (linkedNote(appt) || linkedEval(appt)) return false;
+      const sameDayNote = notes.find(n => n.date_of_service === appt.scheduled_date && !usedNotes.has(n.id));
+      if (sameDayNote) { usedNotes.add(sameDayNote.id); return false; }
+      const sameDayEval = evaluations.find(e => e.eval_date === appt.scheduled_date && !usedEvals.has(e.id));
+      if (sameDayEval) { usedEvals.add(sameDayEval.id); return false; }
+      return true;
+    });
 
   // Goal partitions: established (part of signed docs) vs pending (informal)
   const isEstablishedGoal = (g: Goal) => g.source_document_id != null;
@@ -1159,7 +1212,6 @@ const ClientDetailPage: React.FC = () => {
   // Progression defaults: eval section is front-and-center until an eval is signed,
   // then it collapses quiet; the sending-progress stepper is the opposite.
   const evalOpen = evalSectionOpen ?? !hasSignedEval;
-  const stepperOpen = recertStepperOpen ?? hasSignedEval;
   const setupChips = ([
     { label: 'Demographics', complete: demographicsComplete },
     { label: 'Diagnosis', complete: diagnosisComplete },
@@ -1173,15 +1225,77 @@ const ClientDetailPage: React.FC = () => {
   const certThru = compliance?.next_recert_due ? new Date(compliance.next_recert_due.slice(0, 10) + 'T00:00:00') : null;
   const certDaysLeft = certThru ? Math.ceil((certThru.getTime() - Date.now()) / 86400000) : null;
   const treatmentStats: StoryStat[] = [];
+  const certEnded = certDaysLeft !== null && certDaysLeft < 0;
+  const certShort = certThru ? certThru.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
   if (certThru) {
-    treatmentStats.push({
-      label: `🛡 Cert: thru ${certThru.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`,
-      tone: certDaysLeft !== null && certDaysLeft <= 14 ? 'amber' : 'teal',
-    });
+    treatmentStats.push(certEnded
+      ? { label: `Cert ended ${certShort}`, tone: 'red' }
+      : { label: `🛡 Cert: thru ${certShort}`, tone: certDaysLeft !== null && certDaysLeft <= 14 ? 'amber' : 'teal' });
   }
-  if (compliance?.recert_md_signature_status === 'received') {
-    treatmentStats.push({ label: '✓ Signed & certified', tone: 'green' });
-  } else if (hasSignedEval) {
+  // The signed eval the plan rests on, and where its doctor signature stands.
+  // Never "Signed & certified" once the cert has run out.
+  const governingEval = evaluations.find((e) => e.signed_at && evalStartsCertPeriod((e as any).eval_type));
+  const governingWord = (governingEval as any)?.eval_type === 'reassessment' ? 'Recert' : 'Eval';
+
+  // Cert periods as a timeline: what each signed eval / recert covers, and any gaps between them.
+  const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const visitDates = [
+    ...notes.map((n) => n.date_of_service),
+    ...appointments.filter((a) => a.status !== 'cancelled' && a.scheduled_date <= todayIso).map((a) => a.scheduled_date),
+  ];
+  const certSpans = buildCertTimeline(evaluations as any, compliance?.recert_day_threshold, compliance, visitDates, todayIso);
+  // An unfinished recert: a gap in the list opens it rather than starting a second one.
+  const recertDraft = evaluations.find((e) => !e.signed_at && (e as any).eval_type === 'reassessment');
+  /** A dashed "no cert" row was clicked: start the recert that covers it. */
+  const fillCertGap = (gap: CertSpan) => {
+    if (!guardAction()) return;
+    if (recertDraft) { setRecertPopup({ evalId: recertDraft.id }); return; }
+    // Still open (no recert signed yet): a normal new recert, dated today; its date guide offers the last visit.
+    if (gap.open) { setRecertPopup({}); return; }
+    // Between two periods: start it on the last visit before the earlier cert ran out, so it leaves no gap.
+    const prev = certSpans.slice(0, certSpans.indexOf(gap)).reverse().find((s) => s.kind === 'period');
+    const lastVisit = Array.from(new Set(visitDates)).sort().reverse().find((v) => v <= gap.start && (!prev || v > prev.start));
+    setRecertPopup({ date: lastVisit ?? gap.start });
+  };
+  const certStatusFor = (span: CertSpan): { label: string; tone: 'green' | 'sky' | 'amber' } | null => {
+    if (span.evalId != null && span.evalId === governingEval?.id && compliance?.tracking_enabled) {
+      const sig = compliance.recert_md_signature_status || 'not_sent';
+      return sig === 'received' ? { label: 'Doctor signed', tone: 'green' }
+        : sig === 'sent' ? { label: 'At doctor', tone: 'sky' }
+        : { label: 'Not sent to doctor', tone: 'amber' };
+    }
+    // Older periods: only say so when a signed copy is on record.
+    const fax = span.evalId != null ? evalFaxMap.get(span.evalId) : undefined;
+    return fax?.receivedBack ? { label: 'Doctor signed', tone: 'green' } : fax?.sent ? { label: 'Faxed', tone: 'sky' } : null;
+  };
+  // The card above the list shows the current cert's own document (unless it is about the next
+  // recert), so the list leaves that one out and becomes "Past cert periods".
+  const cardStage = compliance?.tracking_enabled ? recertStage(compliance, Boolean(governingEval), Boolean(recertDraft)) : null;
+  const certInCardId = governingEval && (cardStage === 'fax' || cardStage === 'wait' || cardStage === 'done') ? governingEval.id : null;
+  /** Start → Sign → Fax → Doctor signs for one signed eval / recert (shown when its row is opened). */
+  const certStepsFor = (ev: Evaluation, span?: CertSpan) => evalSteps({
+    ev: ev as any,
+    span,
+    doctor: doctorName(client.referring_physician),
+    fax: evalFaxMap.get(ev.id) ?? null,
+    live: ev.id === governingEval?.id && compliance?.tracking_enabled
+      ? { status: compliance.recert_md_signature_status || 'not_sent', sentAt: compliance.recert_md_signature_sent_at || null }
+      : null,
+  });
+  const handleDownloadEvalPdf = async (evalId: number) => {
+    try {
+      const { base64Pdf, filename } = await window.api.evaluations.generatePdf(evalId);
+      await window.api.notes.savePdf({ base64Pdf, filename });
+    } catch (err: any) {
+      console.error('Failed to save eval PDF:', err);
+    }
+  };
+  if (!certEnded && compliance?.tracking_enabled && governingEval) {
+    const sig = compliance.recert_md_signature_status || 'not_sent';
+    if (sig === 'received') treatmentStats.push({ label: '✓ Signed & certified', tone: 'green' });
+    else if (sig === 'sent') treatmentStats.push({ label: `${governingWord} at doctor`, tone: 'sky' });
+    else treatmentStats.push({ label: `${governingWord} not sent`, tone: 'amber' });
+  } else if (!certEnded && hasSignedEval) {
     treatmentStats.push({ label: 'Eval signed', tone: 'neutral' });
   }
 
@@ -1189,8 +1303,32 @@ const ClientDetailPage: React.FC = () => {
   const progressRemaining = compliance && compliance.tracking_enabled && compliance.progress_visit_threshold > 0
     ? Math.max(0, compliance.progress_visit_threshold - compliance.visits_since_last_progress)
     : null;
-  const recertDueSoon = certThru !== null && certDaysLeft !== null && certDaysLeft <= 45;
-  const dueCount = missingNoteAppts.length + (progressRemaining !== null ? 1 : 0) + (recertDueSoon ? 1 : 0);
+
+  // Notes still owed: drafts to finish + past visits with no note. One sortable table.
+  const daysSince = (iso: string) => {
+    const d = new Date(iso.slice(0, 10) + 'T00:00:00');
+    const t = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    return Math.max(0, Math.round((t.getTime() - d.getTime()) / 86400000));
+  };
+  type OwedRow = { key: string; kind: 'draft' | 'new'; date: string; time?: string; late: number; note?: Note; appt?: Appointment };
+  const owedAll: OwedRow[] = [
+    ...unsignedNotes.map((n): OwedRow => ({ key: `n${n.id}`, kind: 'draft', date: n.date_of_service, late: daysSince(n.date_of_service), note: n })),
+    ...missingNoteAppts.map((a): OwedRow => ({ key: `a${a.id}`, kind: 'new', date: a.scheduled_date, time: a.scheduled_time || undefined, late: daysSince(a.scheduled_date), appt: a })),
+  ];
+  const owedRows = owedAll
+    .filter((r) => owedFilter === 'all' || r.kind === owedFilter)
+    .sort((a, b) => {
+      const va = owedSort.key === 'status' ? a.kind : a.date;
+      const vb = owedSort.key === 'status' ? b.kind : b.date;
+      // "Late" is the visit date read backwards: most days late = oldest visit.
+      const dir = owedSort.key === 'late' ? -owedSort.dir : owedSort.dir;
+      return (va < vb ? -1 : va > vb ? 1 : a.date < b.date ? -1 : a.date > b.date ? 1 : 0) * dir;
+    });
+  const OWED_CAP = 6;
+  const owedShown = owedShowAll ? owedRows : owedRows.slice(0, OWED_CAP);
+  const sortOwed = (key: 'date' | 'status' | 'late') =>
+    setOwedSort((s) => (s.key === key ? { key, dir: s.dir === 1 ? -1 : 1 } : { key, dir: key === 'late' ? -1 : 1 }));
+  const owedArrow = (key: 'date' | 'status' | 'late') => (owedSort.key === key ? (owedSort.dir === 1 ? ' ↑' : ' ↓') : '');
   const signedUnbilled = signedNotes.filter((n) => !billedNoteIds.has(n.id));
 
   const fmtTime12 = (t: string) => {
@@ -1199,34 +1337,27 @@ const ClientDetailPage: React.FC = () => {
     return `${hr === 0 ? 12 : hr > 12 ? hr - 12 : hr}:${m} ${hr >= 12 ? 'PM' : 'AM'}`;
   };
 
-  // Compact note card for the kanban columns (preserves open / context-menu / download / fax / delete)
-  const renderNoteCard = (note: Note) => {
+  // One signed note in the "Signed notes" fold (open / context-menu / download / email / fax)
+  const renderSignedRow = (note: Note) => {
     let cpt = '';
     try { const p = JSON.parse(note.cpt_codes || '[]'); if (Array.isArray(p) && p.length) cpt = p[0].code; } catch {}
     if (!cpt && note.cpt_code) cpt = note.cpt_code;
     return (
       <div
         key={note.id}
-        className="bg-white border border-[var(--color-border)] rounded-lg px-2 py-1.5 mb-1.5 cursor-pointer hover:shadow-sm transition-shadow"
+        className="flex items-center gap-2 px-3 py-2 hover:bg-gray-50 cursor-pointer transition-colors text-xs"
         onClick={() => navigate(`/clients/${clientId}/note/${note.id}`)}
         onContextMenu={(e) => { e.preventDefault(); setNoteContextMenu({ x: e.clientX, y: e.clientY, note }); }}
       >
-        <div className="font-medium text-xs text-[var(--color-text)]">{formatDate(note.date_of_service)}</div>
-        <div className="flex items-center gap-1 text-[11px] text-[var(--color-text-secondary)] mt-0.5">
-          <span>SOAP</span>{cpt && <><span>·</span><span>{cpt}</span></>}
-          <span className="flex-1" />
-          {note.signed_at ? (
-            <>
-              <button className="p-0.5 hover:text-[var(--color-primary)]" title="Download PDF" onClick={(e) => { e.stopPropagation(); handleDownloadNotePdf(note.id); }}><Download size={11} /></button>
-              <button className="p-0.5 hover:text-emerald-600" title="Email to client" onClick={(e) => { e.stopPropagation(); openNoteEmail(note); }}><Mail size={11} /></button>
-              <button className="p-0.5 hover:text-violet-600" title="Fax to Physician" onClick={(e) => { e.stopPropagation(); setFaxDocumentId(note.id); setFaxDocType('note'); setShowFaxModal(true); }}><Printer size={11} /></button>
-              {noteFaxMap.get(note.id)?.sent && <span className="text-green-600" title="Faxed"><Check size={10} /></span>}
-              {noteFaxMap.get(note.id)?.receivedBack && <span className="text-blue-600" title="Signed copy received"><Inbox size={10} /></span>}
-            </>
-          ) : (
-            <button className={`p-0.5 rounded ${deletingNoteId === note.id ? 'bg-red-600 text-white' : 'text-red-500 hover:bg-red-50'}`} title="Delete draft" onClick={(e) => { e.stopPropagation(); handleDeleteNote(note.id); }}><Trash2 size={11} /></button>
-          )}
-        </div>
+        <span className="font-medium text-[var(--color-text)] shrink-0">{formatDate(note.date_of_service)}</span>
+        <span className="text-[var(--color-text-secondary)]">· SOAP{cpt ? ` · ${cpt}` : ''}</span>
+        {isPrivatePayException(note.payer_type, hasInsuranceOnFile(client)) && <PrivatePayTag />}
+        <span className="flex-1" />
+        {noteFaxMap.get(note.id)?.sent && <span className="flex items-center gap-0.5 text-[10px] text-green-600" title="Faxed"><Check size={10} /> Sent</span>}
+        {noteFaxMap.get(note.id)?.receivedBack && <span className="flex items-center gap-0.5 text-[10px] text-blue-600" title="Signed copy received back"><Inbox size={10} /> Received</span>}
+        <button className="p-1 text-[var(--color-text-secondary)] hover:text-[var(--color-primary)]" title="Download PDF" onClick={(e) => { e.stopPropagation(); handleDownloadNotePdf(note.id); }}><Download size={12} /></button>
+        <button className="p-1 text-[var(--color-text-secondary)] hover:text-emerald-600" title="Email to client" onClick={(e) => { e.stopPropagation(); openNoteEmail(note); }}><Mail size={12} /></button>
+        <button className="p-1 text-[var(--color-text-secondary)] hover:text-violet-600" title="Fax to Physician" onClick={(e) => { e.stopPropagation(); setFaxDocumentId(note.id); setFaxDocType('note'); setShowFaxModal(true); }}><Printer size={12} /></button>
       </div>
     );
   };
@@ -1664,6 +1795,8 @@ const ClientDetailPage: React.FC = () => {
       </div>
       </div>{/* end sticky header unit */}
 
+      <DxCodeAlert client={client} onUpdated={handleClientSaved} />
+
       {/* unsigned-notes banner removed — now surfaced in the Documentation kanban (Draft column + stat) */}
 
       {/* ══════════ CLINICAL TAB ══════════ */}
@@ -1671,13 +1804,16 @@ const ClientDetailPage: React.FC = () => {
 
       {/* ══════════ TWO COLUMN: CLINICAL DATA ══════════ */}
       <div className="grid md:grid-cols-[7fr_3fr] gap-6 items-start">
-        {/* LEFT (70%): Treatment plan + Documentation */}
+        {/* LEFT (70%): Plan of Care + Documentation */}
         <div className="space-y-6">
-          <StoryBar title="Treatment plan" stats={treatmentStats} color="violet" icon={<ClipboardList size={16} />} defaultExpanded>
-            <div className="p-3 space-y-4">
-              {/* Evaluations — front and center until one is signed, then quiet */}
-              <div className={!hasSignedEval ? 'rounded-xl border-2 border-violet-300 bg-violet-50/40 p-3 shadow-sm' : ''}>
-                <div className="flex items-center justify-between mb-2">
+          <StoryBar title="Plan of Care" stats={treatmentStats} color="violet" icon={<ClipboardList size={16} />} defaultExpanded>
+            {/* Order: before the first signed eval the Evaluation box leads; after that the
+                recert steps lead, then Goals, then Evaluations as a quiet fold line. */}
+            <div className="p-3 flex flex-col gap-3">
+              {/* Evaluations — front and center until one is signed; after that they live in the cert periods list */}
+              {!hasSignedEval && (
+              <div className={!hasSignedEval ? 'order-1 rounded-xl border-2 border-violet-300 bg-violet-50/40 p-3 shadow-sm' : 'order-3 border-t border-[var(--color-border)] pt-3'}>
+                <div className={`flex items-center justify-between min-h-[30px] ${evalOpen ? 'mb-2' : ''}`}>
                   {hasSignedEval ? (
                     <button
                       className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)] hover:text-[var(--color-text)] transition-colors"
@@ -1698,11 +1834,13 @@ const ClientDetailPage: React.FC = () => {
                       </span>
                     </h4>
                   )}
+                  {/* Quiet once an eval is signed: the buttons show only while the list is open */}
+                  {(evalOpen || !hasSignedEval) && (
                   <div className="flex items-center gap-2">
                     {evaluations.some(e => e.signed_at) && (
                       <button
                         className="btn-secondary btn-sm gap-1.5"
-                        onClick={() => { if (guardAction()) navigate(`/clients/${clientId}/eval/new`, { state: { reassessment: true } }); }}
+                        onClick={() => { if (guardAction()) setRecertPopup({}); }}
                       >
                         <RefreshCw size={14} /> Reassessment
                       </button>
@@ -1714,6 +1852,7 @@ const ClientDetailPage: React.FC = () => {
                       <Plus size={14} /> New Eval
                     </button>
                   </div>
+                  )}
                 </div>
                 {evalOpen && (
                 <div className="rounded-lg border border-[var(--color-border)] overflow-hidden">
@@ -1798,36 +1937,67 @@ const ClientDetailPage: React.FC = () => {
                 </div>
                 )}
               </div>
+              )}
 
-              {/* Sending progression (eval → MD signature) — tucked under the eval section,
-                  collapsed until an eval is signed */}
-              <div>
-                <button
-                  className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)] hover:text-[var(--color-text)] transition-colors mb-2"
-                  onClick={() => setRecertStepperOpen(!stepperOpen)}
-                >
-                  {stepperOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                  <Send size={12} className="text-teal-500" /> Sending progress
-                  <span className="font-normal normal-case text-[var(--color-text-tertiary)]">eval → MD signature</span>
-                </button>
-                {/* keep mounted so ComplianceSection doesn't refetch on every toggle */}
-                <div className={stepperOpen ? '' : 'hidden'}>
-                  <ComplianceSection clientId={clientId} card="recert" />
-                </div>
+              {/* Recert steps (Start → Sign → Fax → Doctor signs): one headline, one button.
+                  Start / Finish open the re-eval as a popup over the chart. */}
+              <div className={`empty:hidden ${hasSignedEval ? 'order-1' : 'order-2'}`}>
+                <ComplianceSection
+                  clientId={clientId}
+                  card="recert"
+                  refreshKey={recertRefresh}
+                  onStartRecert={() => { if (guardAction()) setRecertPopup({}); }}
+                  onOpenEval={(evalId) => { if (guardAction()) setRecertPopup({ evalId }); }}
+                  onEmailEval={(evalId) => { const ev = evaluations.find((e) => e.id === evalId); if (ev) openEvalEmail(ev); }}
+                  onPdfEval={handleDownloadEvalPdf}
+                  onChanged={() => loadData({ background: true })}
+                />
               </div>
 
-              {/* Goals — the substance of the plan */}
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <h4 className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)] flex items-center gap-1.5">
+              {/* Cert periods and the evals / recerts behind them, as one list: what is covered,
+                  any stretch with no cert on file, and drafts. Rows open over the chart. */}
+              {hasSignedEval && (
+                <div className="order-1">
+                  <CertPeriods
+                    spans={certSpans}
+                    evaluations={evaluations}
+                    today={todayIso}
+                    statusFor={certStatusFor}
+                    stepsFor={certStepsFor}
+                    onPdf={(ev) => handleDownloadEvalPdf(ev.id)}
+                    hasRecertDraft={Boolean(recertDraft)}
+                    hideEvalId={certInCardId}
+                    onOpenEval={(ev) => { if (guardAction()) setRecertPopup({ evalId: ev.id }); }}
+                    onFillGap={fillCertGap}
+                    onStartRecert={() => { if (guardAction()) setRecertPopup(recertDraft ? { evalId: recertDraft.id } : {}); }}
+                    onNewEval={() => { if (guardAction()) navigate(`/clients/${clientId}/eval/new`); }}
+                    onFax={(ev) => { setFaxDocumentId(ev.id); setFaxDocType('eval'); setShowFaxModal(true); }}
+                    onEmail={openEvalEmail}
+                    onDeleteDraft={(ev) => handleDeleteEval(ev.id)}
+                    deletingEvalId={deletingEvalId}
+                    onContextMenu={(e, ev) => setEvalContextMenu({ x: e.clientX, y: e.clientY, eval: ev })}
+                  />
+                </div>
+              )}
+
+              {/* Goals — the substance of the plan; a fold line until opened */}
+              <div className={`border-t border-[var(--color-border)] pt-3 ${hasSignedEval ? 'order-2' : 'order-3'}`}>
+                <div className={`flex items-center justify-between ${goalsOpen ? 'mb-2' : ''}`}>
+                  <button
+                    type="button"
+                    className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)] hover:text-[var(--color-text)] transition-colors flex items-center gap-1.5"
+                    onClick={() => { if (!goalsOpen) setShowActiveGoals(true); setGoalsOpen(!goalsOpen); }}
+                    aria-expanded={goalsOpen}
+                  >
+                    {goalsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                     <Target size={13} className="text-amber-500" /> Goals
                     <span className="font-normal normal-case text-[var(--color-text-tertiary)]">({goals.length}){establishedActive.length > 0 ? ` · ${establishedActive.length} established${pendingActive.length > 0 ? `, ${pendingActive.length} pending` : ''}` : ''}</span>
-                  </h4>
-                  <button className="btn-primary btn-sm gap-1.5" onClick={() => { if (guardAction()) openAddGoal(); }}>
+                  </button>
+                  <button className="btn-secondary btn-sm gap-1.5" onClick={() => { if (guardAction()) openAddGoal(); }}>
                     <Plus size={14} /> Add Goal
                   </button>
                 </div>
-                <div className="rounded-lg border border-[var(--color-border)] overflow-hidden">
+                <div className={`rounded-lg border border-[var(--color-border)] overflow-hidden ${goalsOpen ? '' : 'hidden'}`}>
             {goals.length === 0 ? (
               <div className="p-6 text-center text-sm text-[var(--color-text-secondary)]">
                 No goals set yet. Add one to track progress.
@@ -2063,6 +2233,9 @@ const ClientDetailPage: React.FC = () => {
             )}
                 </div>
               </div>
+
+              {/* Progress over time — goals plus any skills / tasks tracked by hand */}
+              <ProgressOverTime clientId={clientId} goals={[...allActiveGoals, ...inactiveGoals]} histories={goalHistories} />
             </div>
           </StoryBar>
 
@@ -2071,271 +2244,154 @@ const ClientDetailPage: React.FC = () => {
             color="emerald"
             icon={<FileText size={16} />}
             defaultExpanded
-            stats={[
-              ...(dueCount > 0 ? [{ label: `Due: ${dueCount}`, tone: 'amber' as const }] : []),
-              ...(unsignedNotes.length > 0 ? [{ label: `Draft: ${unsignedNotes.length}`, tone: 'orange' as const }] : []),
-              ...(signedNotes.length > 0 ? [{ label: `Signed: ${signedNotes.length}`, tone: 'green' as const }] : []),
-            ]}
+            stats={owedAll.length === 0 ? [{ label: '✓ All caught up', tone: 'green' as const }] : []}
             action={
-              <button className="text-xs text-emerald-700 font-semibold hover:underline" onClick={() => { if (guardAction()) navigate(`/clients/${clientId}/note/new`); }}>
-                + Note
-              </button>
+              <div className="flex items-center gap-1.5">
+                {/* The counts are the filters */}
+                {owedAll.length > 0 && ([
+                  ['all', 'To do', owedAll.length],
+                  ['draft', 'Drafts', unsignedNotes.length],
+                  ['new', 'Not started', missingNoteAppts.length],
+                ] as const).map(([key, label, count]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`px-2.5 py-0.5 rounded-full border text-[11px] font-semibold transition-colors ${
+                      owedFilter === key
+                        ? 'bg-slate-800 border-slate-800 text-white'
+                        : 'bg-white border-[var(--color-border)] text-[var(--color-text-secondary)] hover:bg-gray-50'
+                    }`}
+                    onClick={() => { setOwedFilter(key); setOwedShowAll(false); }}
+                  >
+                    {label}: {count}
+                  </button>
+                ))}
+                <button className="text-xs text-emerald-700 font-semibold hover:underline ml-1.5" onClick={() => { if (guardAction()) navigate(`/clients/${clientId}/note/new`); }}>
+                  + Note
+                </button>
+              </div>
             }
           >
-            <div className="p-3">
-              {/* toolbar: board/list · compact/detailed (list only) · packet */}
-              <div className="flex items-center justify-between mb-2.5">
-                <div className="flex items-center gap-2">
-                  <div className="flex items-center bg-gray-100 rounded-md p-0.5 text-[11px] font-semibold">
-                    <button className={`px-2 py-0.5 rounded ${notesView === 'kanban' ? 'bg-white shadow-sm text-[var(--color-text)]' : 'text-[var(--color-text-secondary)]'}`} onClick={() => setNotesView('kanban')}>Board</button>
-                    <button className={`px-2 py-0.5 rounded ${notesView === 'list' ? 'bg-white shadow-sm text-[var(--color-text)]' : 'text-[var(--color-text-secondary)]'}`} onClick={() => setNotesView('list')}>List</button>
-                  </div>
-                  {notesView === 'list' && (
-                    <div className="flex items-center bg-gray-100 rounded-md p-0.5">
-                      <button className={`p-1 rounded ${notesCompact ? 'bg-white shadow-sm text-[var(--color-text)]' : 'text-[var(--color-text-secondary)]'}`} onClick={() => setNotesCompact(true)} title="Compact"><List size={14} /></button>
-                      <button className={`p-1 rounded ${!notesCompact ? 'bg-white shadow-sm text-[var(--color-text)]' : 'text-[var(--color-text-secondary)]'}`} onClick={() => setNotesCompact(false)} title="Detailed"><LayoutGrid size={14} /></button>
-                    </div>
-                  )}
-                </div>
-                {signedNotes.length > 0 && (
-                  <button className="btn-secondary btn-sm gap-1.5" onClick={handleDownloadNotesPacket} title={`Download all ${signedNotes.length} signed note${signedNotes.length === 1 ? '' : 's'} as one PDF packet`}>
-                    <Download size={14} /> Packet ({signedNotes.length})
-                  </button>
-                )}
-              </div>
-              {notesView === 'kanban' ? (
-                <div className="flex gap-2 overflow-x-auto pb-1">
-                  {/* Due */}
-                  <div className="min-w-[130px] flex-1 bg-gray-50 border border-[var(--color-border)] rounded-lg p-1.5">
-                    <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wide text-[var(--color-text-secondary)] mb-1.5 px-0.5">
-                      <span className="w-2 h-2 rounded-full bg-amber-400" /> Due <span className="ml-auto text-amber-700">{dueCount}</span>
-                    </div>
-                    {missingNoteAppts.map((appt) => (
-                      <div key={appt.id} className="bg-white border border-[var(--color-border)] rounded-lg px-2 py-1.5 mb-1.5 cursor-pointer hover:shadow-sm transition-shadow flex items-center gap-2" onClick={() => { void openAppointmentDoc(appt, navigate); }} title="Create note (eval appointments and first visits open the evaluation)">
-                        <div className="min-w-0 flex-1">
-                          <div className="font-medium text-xs text-[var(--color-text)]">{formatDate(appt.scheduled_date)}</div>
-                          {appt.scheduled_time && <div className="text-[11px] text-[var(--color-text-secondary)]">{fmtTime12(appt.scheduled_time)}</div>}
-                        </div>
-                        <span className="shrink-0 w-6 h-6 grid place-items-center rounded-md text-emerald-700 bg-emerald-50 text-lg font-semibold leading-none">+</span>
-                      </div>
-                    ))}
-                    {progressRemaining !== null && (
-                      <div className="rounded-lg border border-dashed border-[var(--color-border)] px-2 py-1.5 mb-1.5 opacity-80">
-                        <div className="font-medium text-xs text-[var(--color-text)]">📄 Progress report</div>
-                        <div className="text-[11px] text-[var(--color-text-secondary)]">coming due · in {progressRemaining} visit{progressRemaining === 1 ? '' : 's'}</div>
-                      </div>
-                    )}
-                    {recertDueSoon && (
-                      <div className="rounded-lg border border-dashed border-[var(--color-border)] px-2 py-1.5 mb-1.5 opacity-80">
-                        <div className="font-medium text-xs text-[var(--color-text)]">📄 Recertification</div>
-                        <div className="text-[11px] text-[var(--color-text-secondary)]">due {certThru ? certThru.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : ''}</div>
-                      </div>
-                    )}
-                    {dueCount === 0 && <div className="text-[11px] text-[var(--color-text-tertiary)] px-1 py-2">Nothing due</div>}
-                  </div>
-                  {/* Draft */}
-                  <div className="min-w-[130px] flex-1 bg-gray-50 border border-[var(--color-border)] rounded-lg p-1.5">
-                    <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wide text-[var(--color-text-secondary)] mb-1.5 px-0.5">
-                      <span className="w-2 h-2 rounded-full bg-orange-400" /> Draft <span className="ml-auto text-orange-600">{unsignedNotes.length}</span>
-                    </div>
-                    {unsignedNotes.map(renderNoteCard)}
-                    {unsignedNotes.length === 0 && <div className="text-[11px] text-[var(--color-text-tertiary)] px-1 py-2">—</div>}
-                  </div>
-                  {/* Signed — clinically complete (billing lives in the Billing tab) */}
-                  <div className="min-w-[130px] flex-1 bg-gray-50 border border-[var(--color-border)] rounded-lg p-1.5">
-                    <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wide text-[var(--color-text-secondary)] mb-1.5 px-0.5">
-                      <span className="w-2 h-2 rounded-full bg-emerald-400" /> Signed <span className="ml-auto text-emerald-600">{signedFiltered.length}</span>
-                      {rangeSelect(docRange, (v) => setDocRange(v as 'all' | '365' | '90' | '30'))}
-                    </div>
-                    {signedFiltered.map(renderNoteCard)}
-                    {signedFiltered.length === 0 && <div className="text-[11px] text-[var(--color-text-tertiary)] px-1 py-2">{signedNotes.length > 0 ? 'none in range' : '—'}</div>}
-                  </div>
-                  {/* → handoff into the Billing tab's get-paid pipeline */}
-                  <div className="flex items-center justify-center shrink-0 w-24 px-1">
-                    <button
-                      className="flex flex-col items-center gap-1 px-3 py-2.5 rounded-lg border border-[var(--color-border)] bg-white hover:border-emerald-300 hover:bg-emerald-50 hover:shadow-sm transition-all"
-                      onClick={() => handleTabChange('billing')}
-                      title="Go to Billing"
-                    >
-                      <span className="text-[var(--color-text-secondary)] text-lg leading-none">→</span>
-                      <span className="text-[10px] font-semibold text-[var(--color-primary)] leading-tight text-center">
-                        {readySessions.length > 0 ? `${readySessions.length} to bill` : 'Billing'}
-                      </span>
-                    </button>
-                  </div>
+            <div>
+              {/* What is owed: drafts to finish and visits with no note, in one sortable table */}
+              {owedRows.length === 0 ? (
+                <div className="px-4 py-4 text-sm text-[var(--color-text-secondary)] border-b border-[var(--color-border)]">
+                  {owedAll.length === 0 ? 'No notes to finish.' : 'Nothing in this group.'}
                 </div>
               ) : (
-                <>
-            {notes.length === 0 ? (
-              <div className="p-8 text-center text-sm text-[var(--color-text-secondary)]">
-                No SOAP notes yet. Create one to get started.
-              </div>
-            ) : notesCompact ? (
-              <div className="divide-y divide-[var(--color-border)]">
-                {displayNotes.map((note) => {
-                  let cptCode = '';
-                  try {
-                    const parsed = JSON.parse(note.cpt_codes || '[]');
-                    if (Array.isArray(parsed) && parsed.length > 0) cptCode = parsed[0].code;
-                  } catch {}
-                  if (!cptCode && note.cpt_code) cptCode = note.cpt_code;
-                  return (
-                    <div
-                      key={note.id}
-                      className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50 cursor-pointer transition-colors text-xs"
-                      onClick={() => navigate(`/clients/${clientId}/note/${note.id}`)}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        setNoteContextMenu({ x: e.clientX, y: e.clientY, note });
-                      }}
-                    >
-                      <span className="text-[var(--color-text)] font-medium shrink-0">{formatDate(note.date_of_service)}</span>
-                      <span className="text-[var(--color-text-secondary)]">&middot;</span>
-                      <span className="text-[var(--color-text-secondary)]">SOAP</span>
-                      {cptCode && <>
-                        <span className="text-[var(--color-text-secondary)]">&middot;</span>
-                        <span className="text-[var(--color-text-secondary)]">{cptCode}</span>
-                      </>}
-                      <span className="text-[var(--color-text-secondary)]">&middot;</span>
-                      {note.signed_at ? (
-                        <span className="text-emerald-600 flex items-center gap-0.5"><CheckCircle size={10} /> Signed</span>
-                      ) : (
-                        <span className="text-amber-600">Draft</span>
-                      )}
-                      <span className="flex-1" />
-                      {note.signed_at && (
-                        <>
-                          <button
-                            className="p-0.5 btn-ghost text-[var(--color-text-secondary)] hover:text-[var(--color-primary)]"
-                            title="Download PDF"
-                            onClick={(e) => { e.stopPropagation(); handleDownloadNotePdf(note.id); }}
-                          >
-                            <Download size={11} />
-                          </button>
-                          <button
-                            className="p-0.5 btn-ghost text-[var(--color-text-secondary)] hover:text-violet-600"
-                            title="Fax to Physician"
-                            onClick={(e) => { e.stopPropagation(); setFaxDocumentId(note.id); setFaxDocType('note'); setShowFaxModal(true); }}
-                          >
-                            <Printer size={11} />
-                          </button>
-                          {noteFaxMap.get(note.id)?.sent && (
-                            <span className="text-green-600" title="Faxed"><Check size={10} /></span>
-                          )}
-                          {noteFaxMap.get(note.id)?.receivedBack && (
-                            <span className="text-blue-600" title="Signed copy received"><Inbox size={10} /></span>
-                          )}
-                        </>
-                      )}
-                      {!note.signed_at && (
-                        <button
-                          className={`p-0.5 ${deletingNoteId === note.id ? 'bg-red-600 text-white rounded' : 'btn-ghost text-red-500'}`}
-                          onClick={(e) => { e.stopPropagation(); handleDeleteNote(note.id); }}
-                        >
-                          <Trash2 size={11} />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="divide-y divide-[var(--color-border)]">
-                {displayNotes.map((note) => {
-                  let cptBadges: Array<{ code: string; units: number }> = [];
-                  try {
-                    const parsed = JSON.parse(note.cpt_codes || '[]');
-                    if (Array.isArray(parsed) && parsed.length > 0) cptBadges = parsed;
-                  } catch {}
-                  if (cptBadges.length === 0 && note.cpt_code) {
-                    cptBadges = [{ code: note.cpt_code, units: note.units || 1 }];
-                  }
-                  return (
-                    <div
-                      key={note.id}
-                      className="flex items-center justify-between px-4 py-3 hover:bg-gray-50 cursor-pointer transition-colors"
-                      onClick={() => navigate(`/clients/${clientId}/note/${note.id}`)}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        setNoteContextMenu({ x: e.clientX, y: e.clientY, note });
-                      }}
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span className="text-sm font-medium text-[var(--color-text)] w-24 shrink-0">
-                          {formatDate(note.date_of_service)}
-                        </span>
-                        {cptBadges.slice(0, 2).map((line, i) => (
-                          <span key={i} className="badge bg-gray-100 text-gray-600 text-xs">
-                            {line.code} ({line.units}u)
+                <table className="w-full text-xs" data-owed-notes>
+                  <thead>
+                    <tr className="text-left text-[10.5px] uppercase tracking-wide text-[var(--color-text-secondary)] bg-gray-50/70 border-b border-[var(--color-border)]">
+                      <th className="px-4 py-2 font-bold cursor-pointer select-none hover:text-[var(--color-text)]" onClick={() => sortOwed('date')}>Visit{owedArrow('date')}</th>
+                      <th className="px-2 py-2 font-bold cursor-pointer select-none hover:text-[var(--color-text)]" onClick={() => sortOwed('status')}>Status{owedArrow('status')}</th>
+                      <th className="px-2 py-2 font-bold cursor-pointer select-none hover:text-[var(--color-text)]" onClick={() => sortOwed('late')}>Late{owedArrow('late')}</th>
+                      <th className="px-4 py-2" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {owedShown.map((row) => (
+                      <tr
+                        key={row.key}
+                        className="border-b border-[var(--color-border)] hover:bg-gray-50"
+                        onContextMenu={row.note ? (e) => { e.preventDefault(); setNoteContextMenu({ x: e.clientX, y: e.clientY, note: row.note! }); } : undefined}
+                      >
+                        <td className="px-4 py-2 whitespace-nowrap">
+                          <span className="font-semibold text-[var(--color-text)]">
+                            {new Date(row.date.slice(0, 10) + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short' })} {formatDate(row.date)}
                           </span>
-                        ))}
-                        <span className="text-xs text-[var(--color-text-secondary)] truncate">
-                          {truncate(note.subjective || '', 40)}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {note.signed_at ? (
-                          <>
-                            <span className="flex items-center gap-1 text-xs text-emerald-600">
-                              <CheckCircle size={12} /> Signed
-                            </span>
+                          {row.time && <span className="text-[var(--color-text-secondary)]"> · {fmtTime12(row.time)}</span>}
+                        </td>
+                        <td className="px-2 py-2">
+                          {row.kind === 'draft' ? (
                             <button
-                              className="btn-ghost btn-sm text-xs px-1.5 py-0.5 text-[var(--color-text-secondary)] hover:text-[var(--color-primary)]"
-                              title="Download PDF"
-                              onClick={(e) => { e.stopPropagation(); handleDownloadNotePdf(note.id); }}
+                              type="button"
+                              data-owed-draft
+                              className="inline-flex items-center gap-1 rounded-md border border-blue-300 bg-blue-50 text-blue-700 font-bold px-2 py-0.5 hover:bg-blue-100 transition-colors"
+                              title="Open this draft to finish it"
+                              onClick={() => navigate(`/clients/${clientId}/note/${row.note!.id}`)}
                             >
-                              <Download size={12} />
+                              <Edit size={12} /> Draft
                             </button>
+                          ) : (
                             <button
-                              className="btn-ghost btn-sm text-xs px-1.5 py-0.5 text-[var(--color-text-secondary)] hover:text-violet-600"
-                              title="Fax to Physician"
-                              onClick={(e) => { e.stopPropagation(); setFaxDocumentId(note.id); setFaxDocType('note'); setShowFaxModal(true); }}
+                              type="button"
+                              className="inline-flex items-center gap-1 rounded-md border-[1.5px] border-dashed border-amber-400 bg-white text-amber-700 font-bold pl-1.5 pr-2 py-0.5 hover:bg-amber-50 transition-colors"
+                              title="Start this note (eval appointments and first visits open the evaluation)"
+                              onClick={() => { void openAppointmentDoc(row.appt!, navigate); }}
                             >
-                              <Printer size={12} />
+                              <Plus size={12} strokeWidth={2.6} /> Not started
                             </button>
-                            {noteFaxMap.get(note.id)?.sent && (
-                              <span className="flex items-center gap-0.5 text-[10px] text-green-600" title="Faxed">
-                                <Check size={10} /> Sent
-                              </span>
-                            )}
-                            {noteFaxMap.get(note.id)?.receivedBack && (
-                              <span className="flex items-center gap-0.5 text-[10px] text-blue-600" title="Signed copy received back">
-                                <Inbox size={10} /> Received
-                              </span>
-                            )}
-                          </>
-                        ) : (
-                          <span className="flex items-center gap-1 text-xs text-amber-600">
-                            <Clock size={12} /> Draft
-                          </span>
-                        )}
-                        {!note.signed_at && (
-                          <button
-                            className={`btn-sm text-xs px-1.5 py-0.5 ${
-                              deletingNoteId === note.id ? 'bg-red-600 text-white' : 'btn-ghost text-red-500'
-                            }`}
-                            onClick={(e) => { e.stopPropagation(); handleDeleteNote(note.id); }}
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            {notes.length > 5 && (
-              <button
-                className="w-full py-2 text-xs text-[var(--color-primary)] font-medium hover:bg-gray-50 flex items-center justify-center gap-1"
-                onClick={() => setShowAllNotes(!showAllNotes)}
-              >
-                {showAllNotes ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                {showAllNotes ? 'Show less' : `Show all ${notes.length} notes`}
-              </button>
-            )}
-                </>
+                          )}
+                        </td>
+                        <td className={`px-2 py-2 whitespace-nowrap ${row.late > NOTE_LATE_DAYS ? 'text-red-700 font-bold' : 'text-[var(--color-text-secondary)]'}`}>
+                          {row.late === 0 ? 'today' : `${row.late} day${row.late === 1 ? '' : 's'}`}
+                        </td>
+                        <td className="px-4 py-1.5 text-right whitespace-nowrap">
+                          {row.note && (
+                            <button
+                              className={`p-1 rounded ${deletingNoteId === row.note.id ? 'bg-red-600 text-white' : 'text-red-400 hover:text-red-600 hover:bg-red-50'}`}
+                              title={deletingNoteId === row.note.id ? 'Click again to delete this draft' : 'Delete draft'}
+                              onClick={() => handleDeleteNote(row.note!.id)}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               )}
+              {owedRows.length > owedShown.length && (
+                <button
+                  className="w-full py-2 text-xs text-[var(--color-primary)] font-semibold hover:bg-gray-50 border-b border-[var(--color-border)]"
+                  onClick={() => setOwedShowAll(true)}
+                >
+                  Show all {owedRows.length}
+                </button>
+              )}
+              {progressRemaining !== null && (
+                <div className="px-4 py-2 text-[11px] text-[var(--color-text-secondary)] border-b border-[var(--color-border)]">
+                  Progress report {progressRemaining === 0 ? 'is due now' : `due in ${progressRemaining} visit${progressRemaining === 1 ? '' : 's'}`}
+                </div>
+              )}
+
+              {/* What is finished: signed notes, folded away */}
+              <div className="px-4 py-2.5">
+                <div className="flex items-center gap-2 min-h-[28px]">
+                  <button
+                    type="button"
+                    className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)] hover:text-[var(--color-text)] transition-colors"
+                    onClick={() => setSignedOpen(!signedOpen)}
+                    aria-expanded={signedOpen}
+                  >
+                    {signedOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    Signed notes
+                    <span className="font-normal normal-case text-[var(--color-text-tertiary)]">({signedNotes.length})</span>
+                  </button>
+                  <span className="flex-1" />
+                  {signedOpen && signedNotes.length > 0 && (
+                    <>
+                      {rangeSelect(docRange, (v) => setDocRange(v as 'all' | '365' | '90' | '30'))}
+                      <button className="btn-secondary btn-sm gap-1.5" onClick={handleDownloadNotesPacket} title={`Download all ${signedNotes.length} signed note${signedNotes.length === 1 ? '' : 's'} as one PDF packet`}>
+                        <Download size={14} /> Packet ({signedNotes.length})
+                      </button>
+                    </>
+                  )}
+                  <button className="text-xs font-semibold text-[var(--color-primary)] hover:underline" onClick={() => handleTabChange('billing')} title="Go to Billing">
+                    {readySessions.length > 0 ? `${readySessions.length} to bill →` : 'Billing →'}
+                  </button>
+                </div>
+                {signedOpen && (
+                  <div className="mt-2 rounded-lg border border-[var(--color-border)] divide-y divide-[var(--color-border)] overflow-hidden">
+                    {signedFiltered.length === 0 ? (
+                      <div className="px-3 py-3 text-xs text-[var(--color-text-secondary)]">
+                        {signedNotes.length > 0 ? 'None in this time range.' : 'No signed notes yet.'}
+                      </div>
+                    ) : signedFiltered.map(renderSignedRow)}
+                  </div>
+                )}
+              </div>
             </div>
           </StoryBar>
         </div>{/* end left 70% */}
@@ -2350,8 +2406,8 @@ const ClientDetailPage: React.FC = () => {
               if (appt.evaluation_id) navigate(`/clients/${clientId}/eval/${appt.evaluation_id}`);
               else if (appt.note_id) navigate(`/clients/${clientId}/note/${appt.note_id}`);
             }}
-            onComplianceChanged={loadData}
-            onAppointmentChanged={loadData}
+            onComplianceChanged={() => loadData()}
+            onAppointmentChanged={() => loadData()}
             onMoreOptions={(date, time, duration) => {
               setApptDraft({
                 client_id: clientId,
@@ -2804,6 +2860,15 @@ const ClientDetailPage: React.FC = () => {
               >
                 <Mail size={14} /> Send to client
               </button>
+              <button
+                type="button"
+                className="btn-secondary btn-sm gap-1.5"
+                onClick={() => setShowIntakeFax(true)}
+                title="Fax the blank intake packet to this client, with their name and DOB on it"
+                data-testid="chart-fax-intake"
+              >
+                <Printer size={14} /> Fax intake
+              </button>
               <label className="btn-primary btn-sm gap-1.5 cursor-pointer">
                 <Upload size={14} /> Upload
                 <input
@@ -3044,6 +3109,18 @@ const ClientDetailPage: React.FC = () => {
         </div>
       )}
 
+      {/* Fax the intake packet to the client */}
+      {client && (
+        <IntakeFaxModal
+          isOpen={showIntakeFax}
+          onClose={() => setShowIntakeFax(false)}
+          clientId={clientId}
+          clientName={`${client.first_name} ${client.last_name}`}
+          clientFax={client.fax || ''}
+          onSent={() => { loadData({ background: true }); }}
+        />
+      )}
+
       {/* Send Documents (bulk email to client) */}
       {client && (
         <SendDocumentsModal
@@ -3136,6 +3213,27 @@ const ClientDetailPage: React.FC = () => {
         onSend={handleSendEmail}
         onConfigureEmail={() => navigate('/settings?section=email')}
       />
+
+      {/* Recert popup — the re-eval form over the chart, so starting / finishing a recert never leaves it.
+          The panel's transform keeps the form's own fixed pieces (section outline, toast, sign and fax
+          dialogs) inside the panel. */}
+      {recertPopup && createPortal(
+        <div className="fixed inset-0 z-40 bg-slate-900/50 flex items-center justify-center p-3" data-recert-popup>
+          <div className="relative w-[min(1240px,100%)] h-full max-h-[96vh] rounded-2xl overflow-hidden shadow-2xl bg-[var(--color-bg,#f1f5f9)]" style={{ transform: 'translateZ(0)' }}>
+            <EvalFormPage
+              key={recertPopup.evalId ?? `new-${recertPopup.date ?? ''}`}
+              embed={{
+                clientId,
+                evalId: recertPopup.evalId,
+                reassessment: recertPopup.evalId == null,
+                date: recertPopup.date,
+                onClose: closeRecertPopup,
+              }}
+            />
+          </div>
+        </div>,
+        document.body,
+      )}
 
       {/* Trial Expired Modal */}
       {showExpiredModal && <TrialExpiredModal onClose={dismissExpiredModal} />}

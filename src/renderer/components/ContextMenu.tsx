@@ -6,6 +6,8 @@ export interface ContextMenuItem {
   onClick: () => void;
   className?: string;
   dividerBefore?: boolean;
+  /** Small buttons shown under the label (for example session lengths). With choices, the row itself does nothing. */
+  choices?: Array<{ label: string; onClick: () => void }>;
 }
 
 interface ContextMenuProps {
@@ -21,7 +23,7 @@ export default function ContextMenu({ x, y, items, onClose }: ContextMenuProps) 
   // Adjust position if menu would overflow viewport
   const getPosition = useCallback(() => {
     const menuWidth = 200;
-    const menuHeight = items.length * 36 + 8;
+    const menuHeight = items.length * 36 + items.filter((it) => it.choices?.length).length * 26 + 8;
     const adjX = x + menuWidth > window.innerWidth ? x - menuWidth : x;
     const adjY = y + menuHeight > window.innerHeight ? Math.max(4, y - menuHeight) : y;
     return { top: adjY, left: adjX };
@@ -57,16 +59,39 @@ export default function ContextMenu({ x, y, items, onClose }: ContextMenuProps) 
           {item.dividerBefore && (
             <div className="border-t border-[var(--color-border)] my-1" />
           )}
-          <button
-            className={`w-full text-left px-3 py-2 text-sm hover:bg-gray-50 flex items-center gap-2 transition-colors ${item.className || ''}`}
-            onClick={() => {
-              item.onClick();
-              onClose();
-            }}
-          >
-            {item.icon}
-            {item.label}
-          </button>
+          {item.choices?.length ? (
+            <div className={`px-3 py-2 text-sm ${item.className || ''}`}>
+              <div className="flex items-center gap-2">
+                {item.icon}
+                {item.label}
+              </div>
+              <div className="flex gap-1 mt-1.5 pl-[22px]">
+                {item.choices.map((choice) => (
+                  <button
+                    key={choice.label}
+                    className="px-2 py-0.5 rounded border border-indigo-200 text-xs font-medium bg-white hover:bg-indigo-50 transition-colors"
+                    onClick={() => {
+                      choice.onClick();
+                      onClose();
+                    }}
+                  >
+                    {choice.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <button
+              className={`w-full text-left px-3 py-2 text-sm hover:bg-gray-50 flex items-center gap-2 transition-colors ${item.className || ''}`}
+              onClick={() => {
+                item.onClick();
+                onClose();
+              }}
+            >
+              {item.icon}
+              {item.label}
+            </button>
+          )}
         </React.Fragment>
       ))}
     </div>

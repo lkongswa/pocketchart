@@ -61,6 +61,8 @@ const VALID_TABLES = new Set([
   'eligibility_checks', 'denial_codes',
   // GFE & goal history
   'good_faith_estimates', 'goal_progress_history',
+  // Progress over time: skills / tasks tracked outside the goals
+  'progress_tasks', 'progress_task_entries',
   // Review prompt tracking
   'review_prompts',
 ]);
@@ -1984,10 +1986,10 @@ function runMigrations(): void {
 
         // Seed default intake form templates
         const insertTemplate = db.prepare(
-          'INSERT OR IGNORE INTO intake_form_templates (name, slug, description, sections, is_active, sort_order) VALUES (?, ?, ?, ?, 1, ?)'
+          'INSERT OR IGNORE INTO intake_form_templates (name, slug, description, sections, is_active, sort_order) VALUES (?, ?, ?, ?, ?, ?)'
         );
         for (const tmpl of DEFAULT_INTAKE_TEMPLATES) {
-          insertTemplate.run(tmpl.name, tmpl.slug, tmpl.description, JSON.stringify(tmpl.sections), tmpl.sort_order);
+          insertTemplate.run(tmpl.name, tmpl.slug, tmpl.description, JSON.stringify(tmpl.sections), tmpl.starts_off ? 0 : 1, tmpl.sort_order);
         }
       },
     },
@@ -2753,6 +2755,130 @@ function runMigrations(): void {
         `);
       },
     },
+    {
+      version: 84,
+      description: "Contract patient's own CPT code (pre-fills their notes; wins over the agency's code)",
+      up: () => {
+        if (!columnExists('contractor_patients', 'default_cpt_code')) {
+          db.prepare("ALTER TABLE contractor_patients ADD COLUMN default_cpt_code TEXT DEFAULT ''").run();
+        }
+      },
+    },
+    {
+      version: 85,
+      description: 'Progress over time: skills / tasks a clinician tracks beside the goals (level + accuracy per date)',
+      up: () => {
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS progress_tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_id INTEGER NOT NULL REFERENCES clients(id),
+            name TEXT NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            practice_id INTEGER DEFAULT NULL,
+            created_by_user_id INTEGER DEFAULT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            deleted_at TEXT DEFAULT NULL
+          )
+        `);
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS progress_task_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id INTEGER NOT NULL REFERENCES progress_tasks(id),
+            client_id INTEGER NOT NULL REFERENCES clients(id),
+            recorded_date TEXT NOT NULL,
+            level TEXT NOT NULL DEFAULT '',
+            accuracy REAL DEFAULT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            practice_id INTEGER DEFAULT NULL,
+            created_by_user_id INTEGER DEFAULT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            deleted_at TEXT DEFAULT NULL
+          )
+        `);
+        db.exec('CREATE INDEX IF NOT EXISTS idx_progress_tasks_client ON progress_tasks(client_id, deleted_at)');
+        db.exec('CREATE INDEX IF NOT EXISTS idx_progress_task_entries_task ON progress_task_entries(task_id, recorded_date, deleted_at)');
+      },
+    },
+    {
+      version: 86,
+      description: 'Who pays for a visit (insurance or private pay), ABN on file, and the Policies & Procedures intake page',
+      up: () => {
+        // payer_type: 'insurance' | 'private' | NULL. NULL means "not chosen": the visit follows the
+        // patient (insurance when a payer is on file, otherwise private pay), so old rows keep working.
+        for (const table of ['appointments', 'notes']) {
+          if (!columnExists(table, 'payer_type')) {
+            db.exec(`ALTER TABLE ${table} ADD COLUMN payer_type TEXT DEFAULT NULL`);
+          }
+          if (!columnExists(table, 'abn_on_file')) {
+            db.exec(`ALTER TABLE ${table} ADD COLUMN abn_on_file INTEGER DEFAULT 0`);
+          }
+          if (!columnExists(table, 'abn_date')) {
+            db.exec(`ALTER TABLE ${table} ADD COLUMN abn_date TEXT DEFAULT NULL`);
+          }
+        }
+        // New intake page for databases seeded before it existed. Left switched off so nobody's
+        // intake packet changes until they have read it and filled in their own fee.
+        const tmpl = DEFAULT_INTAKE_TEMPLATES.find((t) => t.slug === 'policies_procedures');
+        if (tmpl) {
+          db.prepare(
+            'INSERT OR IGNORE INTO intake_form_templates (name, slug, description, sections, is_active, sort_order) VALUES (?, ?, ?, ?, 0, ?)'
+          ).run(tmpl.name, tmpl.slug, tmpl.description, JSON.stringify(tmpl.sections), tmpl.sort_order);
+        }
+      },
+    },
+    {
+      version: 87,
+      description: "Practice's own blank intake PDFs as intake forms, and a fax number on the client",
+      up: () => {
+        // An uploaded form keeps the practice's own PDF as is. Stored in the database (not a loose
+        // file) so it travels with backups and restores. sections stays '[]' for these.
+        if (!columnExists('intake_form_templates', 'pdf_data')) {
+          db.exec('ALTER TABLE intake_form_templates ADD COLUMN pdf_data BLOB DEFAULT NULL');
+        }
+        if (!columnExists('intake_form_templates', 'pdf_filename')) {
+          db.exec("ALTER TABLE intake_form_templates ADD COLUMN pdf_filename TEXT DEFAULT ''");
+        }
+        if (!columnExists('intake_form_templates', 'pdf_page_count')) {
+          db.exec('ALTER TABLE intake_form_templates ADD COLUMN pdf_page_count INTEGER DEFAULT 0');
+        }
+        // The client's own fax number (some patients ask to get their intake by fax).
+        if (!columnExists('clients', 'fax')) {
+          db.exec("ALTER TABLE clients ADD COLUMN fax TEXT DEFAULT ''");
+        }
+      },
+    },
+    {
+      version: 88,
+      description: 'Track faxes that should come back signed (intake packets, ABNs)',
+      up: () => {
+        // return_expected: 1 when the practice is waiting for a signed copy back.
+        // returned_at: set when it came back (marked by hand, or by filing the returned fax).
+        // sent_label: what went out, in words ("Intake packet: ... + Medicare ABN").
+        if (!columnExists('fax_log', 'return_expected')) db.exec('ALTER TABLE fax_log ADD COLUMN return_expected INTEGER DEFAULT 0');
+        if (!columnExists('fax_log', 'returned_at')) db.exec('ALTER TABLE fax_log ADD COLUMN returned_at TEXT DEFAULT NULL');
+        if (!columnExists('fax_log', 'return_note')) db.exec("ALTER TABLE fax_log ADD COLUMN return_note TEXT DEFAULT ''");
+        if (!columnExists('fax_log', 'sent_label')) db.exec("ALTER TABLE fax_log ADD COLUMN sent_label TEXT DEFAULT ''");
+        if (!columnExists('fax_log', 'abn_included')) db.exec('ALTER TABLE fax_log ADD COLUMN abn_included INTEGER DEFAULT 0');
+        // Intake packets faxed before this (v87) are waiting for their signed copy too.
+        db.exec(`
+          UPDATE fax_log SET return_expected = 1, sent_label = 'Intake packet'
+          WHERE direction = 'outbound' AND eval_id IS NULL AND note_id IS NULL
+            AND COALESCE(return_expected, 0) = 0
+            AND document_id IN (SELECT id FROM client_documents WHERE original_name LIKE 'Intake\\_Packet\\_%' ESCAPE '\\')
+        `);
+      },
+    },
+    {
+      version: 89,
+      description: "Fill an uploaded intake PDF's own fill-in boxes from the client's chart",
+      up: () => {
+        // pdf_fields: JSON list of the PDF's boxes (NULL = not looked at yet).
+        // pdf_field_map: JSON box name -> chart field; only used once pdf_map_confirmed = 1.
+        if (!columnExists('intake_form_templates', 'pdf_fields')) db.exec('ALTER TABLE intake_form_templates ADD COLUMN pdf_fields TEXT DEFAULT NULL');
+        if (!columnExists('intake_form_templates', 'pdf_field_map')) db.exec("ALTER TABLE intake_form_templates ADD COLUMN pdf_field_map TEXT DEFAULT '{}'");
+        if (!columnExists('intake_form_templates', 'pdf_map_confirmed')) db.exec('ALTER TABLE intake_form_templates ADD COLUMN pdf_map_confirmed INTEGER DEFAULT 0');
+      },
+    },
   ];
 
   const pendingMigrations = migrations.filter((m) => m.version > currentVersion);
@@ -3010,8 +3136,9 @@ function createTables(): void {
 
 // ── Backup, Restore & Integrity Functions ──
 
-// Must track the highest migration version above — used by the backup restore-compatibility check.
-const LATEST_SCHEMA_VERSION = 77;
+// Must equal the highest migration version above: bump it with every new migration. If it lags,
+// the restore check refuses backups made by this same version of the app.
+const LATEST_SCHEMA_VERSION = 88;
 
 /**
  * Run PRAGMA quick_check — a fast consistency check on every launch.

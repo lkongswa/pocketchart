@@ -53,6 +53,10 @@ paths = [
 regexes = [
   '''REPLACE_ME''',
   '''YOUR_[A-Z_]+_HERE''',
+  # Airtable base and table IDs for in-app feedback (src/main/main.ts). Not secrets: writing
+  # needs the AIRTABLE_FEEDBACK_PAT token, which comes from the environment and is never committed.
+  '''appcWqWC6UTtB0T1O''',
+  '''tblgF2plUJQvqDD6j''',
 ]
 # Historical commits with known + rotated leaks. Skipping these prevents
 # post-merge full-history scans from re-flagging credentials we've

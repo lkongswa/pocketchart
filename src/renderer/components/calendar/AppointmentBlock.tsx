@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { FilePlus2, FileText, Send } from 'lucide-react';
 import type { Appointment, AppointmentStatus, VisitType, SessionType } from '../../../shared/types';
 import { VISIT_TYPE_LABELS, SESSION_TYPE_LABELS } from '../../../shared/types';
+import { isPrivatePayException } from '../../../shared/billingOptions';
 import AppointmentHoverCard from './AppointmentHoverCard';
 import LocationTag from './LocationTag';
 
@@ -361,6 +362,21 @@ export default function AppointmentBlock({
   // Tall enough for its own line under the name? Otherwise it rides next to the time.
   const locationOwnLine = Boolean(locationTag) && heightPx >= 56;
 
+  // Only an insured patient's private-pay visit is tagged, so the calendar does not fill up with labels.
+  const privatePayTag = isPrivatePayException(appointment.payer_type, !!(appointment.client_insurance_payer || '').trim()) ? (
+    <span
+      className="inline-flex items-center px-1 rounded text-[10px] font-semibold leading-4 bg-indigo-100 text-indigo-700 whitespace-nowrap flex-shrink-0"
+      title="Private pay: not sent to insurance. This visit goes on the patient's invoice."
+      data-testid="private-pay-tag"
+    >
+      Private pay
+    </span>
+  ) : null;
+  // The tag sits under the name with the location when the block is tall enough; in a short
+  // block it rides next to the time.
+  const privateOwnLine = Boolean(privatePayTag) && heightPx >= 56;
+  const tagLine = locationOwnLine || privateOwnLine;
+
   // Compact mode: inline rendering for month view
   if (compact) {
     return (
@@ -379,6 +395,7 @@ export default function AppointmentBlock({
           {formatTime12(appointment.scheduled_time)}
         </span>
         <span className="truncate">{clientName}</span>
+        {privatePayTag}
         {locationTag && <span className="min-w-0 flex-shrink-[2] flex">{locationTag}</span>}
         {sessionBadge}
         {visitBadge}
@@ -416,6 +433,7 @@ export default function AppointmentBlock({
               ? `${formatTime12(appointment.scheduled_time)} → ${computeEndTimeCompact(appointment.scheduled_time, effectiveDuration)}`
               : formatTime12(appointment.scheduled_time)}
           </span>
+          {privatePayTag && !privateOwnLine && !isResizing && privatePayTag}
           {locationTag && !locationOwnLine && !isResizing && <span className="min-w-0 flex">{locationTag}</span>}
         </div>
         <div className="flex items-center gap-0.5 flex-shrink-0">
@@ -434,15 +452,18 @@ export default function AppointmentBlock({
       >
         {clientName}
       </div>
-      {locationOwnLine && (
-        <div className="flex pr-6 mt-px">{locationTag}</div>
+      {tagLine && (
+        <div className="flex items-center gap-1 pr-6 mt-px">
+          {locationOwnLine && locationTag}
+          {privateOwnLine && privatePayTag}
+        </div>
       )}
-      {secondaryLabel && heightPx >= (locationOwnLine ? 68 : 40) && (
+      {secondaryLabel && heightPx >= (tagLine ? 68 : 40) && (
         <div className="text-[10px] text-[var(--color-text-secondary)] truncate leading-tight">
           {secondaryLabel}
         </div>
       )}
-      {heightPx >= (locationOwnLine ? 78 : 48) && appointment.client_discipline && (
+      {heightPx >= (tagLine ? 78 : 48) && appointment.client_discipline && (
         <div className="mt-0.5">
           <span
             className={`${

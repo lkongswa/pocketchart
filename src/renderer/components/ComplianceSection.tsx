@@ -2,12 +2,26 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Shield, AlertTriangle, CheckCircle, RotateCcw, Settings } from 'lucide-react';
 import type { ComplianceTracking, CompliancePreset, RecertSignatureStatus } from '@shared/types';
 import RecertStepper from './RecertStepper';
+import RecertTrack, { type TrackEval } from './RecertTrack';
+import { evalStartsCertPeriod } from '../../shared/recert';
 import FaxSendModal from './FaxSendModal';
+import type { StepFax } from './CertSteps';
 
 interface ComplianceSectionProps {
   clientId: number;
   /** Show only a specific card: 'progress', 'recert', or undefined for both + settings bar */
   card?: 'progress' | 'recert';
+  /** Recert card: start a new recert (the chart opens the re-eval as a popup). */
+  onStartRecert?: () => void;
+  /** Recert card: open an unsigned re-eval to finish it. */
+  onOpenEval?: (evalId: number) => void;
+  /** Recert card: email / save the signed eval the current cert rests on. */
+  onEmailEval?: (evalId: number) => void;
+  onPdfEval?: (evalId: number) => void;
+  /** Change this number to make the section re-read its data (e.g. after the popup closes). */
+  refreshKey?: number;
+  /** Called after anything here changes the recert dates or signature status. */
+  onChanged?: () => void;
 }
 
 const PRESET_LABELS: Record<CompliancePreset, string> = {
@@ -16,7 +30,7 @@ const PRESET_LABELS: Record<CompliancePreset, string> = {
   none: 'Disabled',
 };
 
-export default function ComplianceSection({ clientId, card }: ComplianceSectionProps) {
+export default function ComplianceSection({ clientId, card, onStartRecert, onOpenEval, onEmailEval, onPdfEval, refreshKey, onChanged }: ComplianceSectionProps) {
   const [compliance, setCompliance] = useState<ComplianceTracking | null>(null);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(false);
@@ -24,6 +38,11 @@ export default function ComplianceSection({ clientId, card }: ComplianceSectionP
 
   // Fax-to-MD wiring for the Send step of the recert stepper
   const [latestEvalId, setLatestEvalId] = useState<number | null>(null);
+  // Recert card: the signed eval the plan of care rests on, and a re-eval started but not signed.
+  const [governingEval, setGoverningEval] = useState<TrackEval | null>(null);
+  const [draftReEval, setDraftReEval] = useState<TrackEval | null>(null);
+  // Faxes on record for the governing eval — shown when the card's Fax step is clicked.
+  const [governingFax, setGoverningFax] = useState<StepFax | null>(null);
   const [referringPhysicianId, setReferringPhysicianId] = useState<number | null>(null);
   const [referringPhysicianName, setReferringPhysicianName] = useState<string>('');
   const [referringFax, setReferringFax] = useState<string>('');
@@ -42,16 +61,26 @@ export default function ComplianceSection({ clientId, card }: ComplianceSectionP
       // or the whole section unmounts to the "Loading…" div and tears down the open
       // FaxSendModal before its success screen can show.
       if (!opts?.background) setLoading(true);
-      const [data, evals, client] = await Promise.all([
+      const [data, evals, client, faxes] = await Promise.all([
         window.api.compliance.getByClient(clientId),
         window.api.evaluations.listByClient(clientId),
         window.api.clients.get(clientId).catch(() => null),
+        window.api.fax.getOutboundByClient(clientId).catch(() => []),
       ]);
       setCompliance(data);
       const evalList = Array.isArray(evals) ? evals : [];
       setHasEval(evalList.length > 0);
       // Evals come back ordered by eval_date DESC — [0] is the most recent, the one to fax.
       setLatestEvalId(evalList.length > 0 ? (evalList[0] as any).id ?? null : null);
+      const typed = evalList as unknown as TrackEval[];
+      const governing = typed.find((e) => e.signed_at && evalStartsCertPeriod(e.eval_type)) ?? null;
+      setGoverningEval(governing);
+      // Newest first, as the fax log returns them.
+      const mine = (Array.isArray(faxes) ? faxes : []).filter((f) => governing && f.eval_id === governing.id);
+      setGoverningFax(mine.length > 0
+        ? { count: mine.length, lastSentAt: mine[0].sent_at, lastStatus: mine[0].status, receivedBack: mine.some((f) => f.has_received_back > 0) }
+        : null);
+      setDraftReEval(typed.find((e) => !e.signed_at && e.eval_type === 'reassessment') ?? null);
       if (client) {
         setReferringPhysicianId((client as any).referring_physician_id ?? null);
         setReferringPhysicianName((client as any).referring_physician || '');
@@ -74,6 +103,13 @@ export default function ComplianceSection({ clientId, card }: ComplianceSectionP
   useEffect(() => {
     loadCompliance();
   }, [loadCompliance]);
+
+  // The chart asks for a quiet re-read (no "Loading…" flash) when its recert popup closes.
+  const firstRefresh = useRef(true);
+  useEffect(() => {
+    if (firstRefresh.current) { firstRefresh.current = false; return; }
+    loadCompliance({ background: true });
+  }, [refreshKey, loadCompliance]);
 
   const handlePresetChange = (newPreset: CompliancePreset) => {
     setPreset(newPreset);
@@ -149,6 +185,7 @@ export default function ComplianceSection({ clientId, card }: ComplianceSectionP
     try {
       await window.api.compliance.resetRecertCounter(clientId);
       loadCompliance();
+      onChanged?.();
     } catch (err) {
       console.error('Failed to reset recert:', err);
     }
@@ -158,6 +195,7 @@ export default function ComplianceSection({ clientId, card }: ComplianceSectionP
     try {
       await window.api.compliance.setRecertDue(clientId, dueDate);
       loadCompliance();
+      onChanged?.();
     } catch (err) {
       console.error('Failed to set recert due date:', err);
     }
@@ -167,13 +205,16 @@ export default function ComplianceSection({ clientId, card }: ComplianceSectionP
     try {
       await window.api.compliance.updateSignatureStatus(clientId, newStatus);
       loadCompliance();
+      onChanged?.();
     } catch (err) {
       console.error('Failed to update signature status:', err);
     }
   };
 
+  // Fax the signed eval the plan rests on; fall back to the newest eval on file.
+  const faxEvalId = governingEval?.id ?? latestEvalId;
   const handleOpenFax = () => {
-    if (!latestEvalId) {
+    if (!faxEvalId) {
       window.alert('No evaluation found to fax. Create and sign an eval first.');
       return;
     }
@@ -189,6 +230,7 @@ export default function ComplianceSection({ clientId, card }: ComplianceSectionP
     }
     // Background refresh so the FaxSendModal stays mounted and shows its "Fax queued!" screen.
     loadCompliance({ background: true });
+    onChanged?.();
   };
 
   const handleClearEvalGate = async () => {
@@ -355,24 +397,39 @@ export default function ComplianceSection({ clientId, card }: ComplianceSectionP
   }
 
   if (card === 'recert') {
+    // Nothing to track yet: no signed eval, no re-eval started, no due date.
+    if (!governingEval && !draftReEval && !compliance.next_recert_due) {
+      return (
+        <p className="text-xs text-[var(--color-text-secondary)]">
+          Recert tracking starts when an evaluation is signed.{' '}
+          <button type="button" className="text-teal-600 hover:underline font-medium" onClick={() => setEditing(true)}>Recert settings</button>
+        </p>
+      );
+    }
     return (
       <>
-        <RecertStepper
+        <RecertTrack
           compliance={compliance}
-          hasEval={hasEval}
-          compact
+          governing={governingEval}
+          draft={draftReEval}
+          physicianName={referringPhysicianName}
+          fax={governingFax}
+          onStart={onStartRecert}
+          onOpenDraft={onOpenEval}
+          onFax={handleOpenFax}
+          onOpenDoc={onOpenEval}
+          onEmail={onEmailEval}
+          onPdf={onPdfEval}
           onAdvanceStatus={handleUpdateSignatureStatus}
-          onClearEvalGate={handleClearEvalGate}
           onResetRecert={handleResetRecertCounter}
           onSetDueDate={handleSetRecertDue}
           onEditSettings={() => setEditing(true)}
-          onFax={handleOpenFax}
         />
         <FaxSendModal
           isOpen={faxModalOpen}
           onClose={() => setFaxModalOpen(false)}
           clientId={clientId}
-          documentId={latestEvalId ?? undefined}
+          documentId={faxEvalId ?? undefined}
           docType="eval"
           referringPhysicianId={referringPhysicianId}
           referringPhysicianName={referringPhysicianName}

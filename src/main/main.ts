@@ -23,18 +23,24 @@ import { parseCSVFile, autoDetectColumns as autoDetectCSVColumns, matchClients a
 import type { CSVColumnMapping, CSVPaymentRow } from './csvPaymentImport';
 import type { AppTier, NoteFormat, DischargeData, DischargeGoalStatus, SignatureLog } from '../shared/types';
 import { generateIntakePdf } from './intakeFormGenerator';
+import { assembleIntakePacket, checkIntakePdf, listPdfFields, type PacketPart } from './intakeOwnPdf';
+import { CHART_FIELD_KEYS, buildFieldValues, guessFieldMap, type PdfFieldInfo, type PdfFieldMap } from '../shared/intakeAutofill';
+import { abnProblems, fillAbn, readAbnTemplate } from './abnForm';
 import { buildNotePdf, buildEvalPdf, buildBulkNotesPdf, buildSignatureLogPdf } from './notePdfGenerator';
 import { allTimeSegments, totalSegmentMinutes } from '../shared/timeSegments';
 import { listUnbilledSessions } from './unbilledSessions';
 import { recalcInvoiceStatus, suggestMatches as suggestPaymentMatches, applyMatches as applyPaymentMatches, planOldestFirst, applyOldestFirst } from './paymentMatching';
 import type { NoteRow, EvalRow, PatientInfo, EntityInfo, GoalInfo } from './notePdfGenerator';
 import { DEFAULT_INTAKE_TEMPLATES } from '../shared/intakeTemplates';
-import { computeRecertDue, evalStartsCertPeriod } from '../shared/recert';
-import { FaxRouter, matchFaxToClient, normalizeFaxNumber, type FaxProviderType } from './fax';
+import { SQL_NOTE_IS_CLAIMABLE } from '../shared/billingOptions';
+import { addDays, computeRecertDue, DEFAULT_RECERT_DAYS, evalStartsCertPeriod } from '../shared/recert';
+import { readSecondaryDx } from '../shared/dxCheck';
+import { FaxRouter, matchFaxToClient, normalizeFaxNumber, receivedFaxName, type FaxProviderType } from './fax';
 import { MessagingRouter, sendDueReminders, sendReminderForAppointment, DEFAULT_REMINDER_TEMPLATES, DEFAULT_INVOICE_EMAIL_TEMPLATE, mergeInvoiceTemplate, buildInvoiceEmailHtml, DEFAULT_INTAKE_EMAIL_TEMPLATE, mergeIntakeTemplate, buildIntakeEmailHtml, buildDocumentsEmailHtml, type EmailProviderType, type SmsProviderType } from './messaging';
 import { NOTE_FORMAT_SECTIONS, DISCHARGE_REASON_LABELS, DISCHARGE_GOAL_STATUS_LABELS, DISCHARGE_RECOMMENDATION_LABELS, INVOICE_COLUMNS, ENTITY_INVOICE_DEFAULT_COLUMNS, CLIENT_INVOICE_DEFAULT_COLUMNS, parseInvoiceColumns, entityInvoiceColumns, clientCcList, LOCATION_TAG_COLOR_COUNT } from '../shared/types';
 import type { InvoiceColumnKey } from '../shared/types';
 import { ClearinghouseRouter, type ClearinghouseProviderType } from './clearinghouse';
+import { interpretLicenseValidation, isInconclusiveLicenseCheck, type LicenseValidationResult } from './licenseValidation';
 import { generate837P, assemble837PInput } from './edi837Generator';
 
 // ── Secure Storage Helpers ──
@@ -1221,8 +1227,8 @@ function registerIpcHandlers() {
         prior_auth_number, additional_claim_info, service_facility_name, service_facility_npi,
         status, discipline,
         send_appointment_reminders, reminder_channel, sms_consent_at, additional_emails,
-        default_place_of_service, default_modifiers)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        default_place_of_service, default_modifiers, fax)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       data.first_name, data.last_name, data.dob, data.phone, data.email, data.address,
       data.city || '', data.state || '', data.zip || '', data.gender || '', data.mrn || '',
@@ -1244,7 +1250,8 @@ function registerIpcHandlers() {
       data.status || 'active', data.discipline,
       data.send_appointment_reminders ? 1 : 0, data.reminder_channel || 'sms', data.sms_consent_at || null,
       data.additional_emails || '',
-      data.default_place_of_service || '', data.default_modifiers || ''
+      data.default_place_of_service || '', data.default_modifiers || '',
+      String(data.fax || '').trim()
     );
     const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(result.lastInsertRowid) as any;
     auditLog({ actionType: 'client_created', entityType: 'client', entityId: client.id, clientId: client.id });
@@ -1267,6 +1274,7 @@ function registerIpcHandlers() {
       for (const key of auditKeys) {
         if (before[key] !== data[key]) changedFields.push(key);
       }
+      if (data.fax !== undefined && (before.fax || '') !== String(data.fax || '').trim()) changedFields.push('fax');
     }
 
     db.prepare(`
@@ -1282,7 +1290,7 @@ function registerIpcHandlers() {
         prior_auth_number=?, additional_claim_info=?, service_facility_name=?, service_facility_npi=?,
         status=?, discipline=?,
         send_appointment_reminders=?, reminder_channel=?, sms_consent_at=?, additional_emails=?,
-        default_place_of_service=?, default_modifiers=?,
+        default_place_of_service=?, default_modifiers=?, fax=?,
         updated_at=CURRENT_TIMESTAMP
       WHERE id=? AND deleted_at IS NULL
     `).run(
@@ -1308,6 +1316,8 @@ function registerIpcHandlers() {
       data.additional_emails ?? before?.additional_emails ?? '',
       data.default_place_of_service ?? before?.default_place_of_service ?? '',
       data.default_modifiers ?? before?.default_modifiers ?? '',
+      // Callers that don't send a fax number leave the one on file alone.
+      data.fax !== undefined ? String(data.fax || '').trim() : (before?.fax ?? ''),
       id
     );
 
@@ -1549,6 +1559,84 @@ function registerIpcHandlers() {
            data.instrument || '', data.source_type, data.source_document_id);
 
     return { id: result.lastInsertRowid };
+  });
+
+  // ── Progress over time: skills / tasks tracked beside the goals ──
+  // Each task has at most one entry per date: a level, an accuracy (percent) and a short note.
+
+  safeHandle('progressTasks:listByClient', (_event, clientId: number) => {
+    const tasks = db.prepare(
+      'SELECT id, client_id, name, position, created_at FROM progress_tasks WHERE client_id = ? AND deleted_at IS NULL ORDER BY position, id'
+    ).all(clientId) as any[];
+    const entries = db.prepare(
+      'SELECT id, task_id, recorded_date, level, accuracy, note FROM progress_task_entries WHERE client_id = ? AND deleted_at IS NULL ORDER BY recorded_date, id'
+    ).all(clientId) as any[];
+    return tasks.map((t) => ({ ...t, entries: entries.filter((e) => e.task_id === t.id) }));
+  });
+
+  safeHandle('progressTasks:create', (_event, data: { client_id: number; name: string }) => {
+    const name = String(data?.name || '').trim().slice(0, 80);
+    if (!name) throw new Error('Give the skill or task a name.');
+    const client = db.prepare('SELECT id FROM clients WHERE id = ? AND deleted_at IS NULL').get(data.client_id) as any;
+    if (!client) throw new Error('Client not found');
+    const last = db.prepare('SELECT MAX(position) AS p FROM progress_tasks WHERE client_id = ? AND deleted_at IS NULL').get(data.client_id) as any;
+    const result = db.prepare('INSERT INTO progress_tasks (client_id, name, position) VALUES (?, ?, ?)').run(data.client_id, name, (last?.p ?? -1) + 1);
+    auditLog({ actionType: 'progress_task_created', entityType: 'progress_task', entityId: Number(result.lastInsertRowid), clientId: data.client_id, detail: { name } });
+    return { id: Number(result.lastInsertRowid), client_id: data.client_id, name, position: (last?.p ?? -1) + 1, entries: [] };
+  });
+
+  safeHandle('progressTasks:rename', (_event, id: number, rawName: string) => {
+    const name = String(rawName || '').trim().slice(0, 80);
+    if (!name) throw new Error('Give the skill or task a name.');
+    const task = db.prepare('SELECT id, client_id, name FROM progress_tasks WHERE id = ? AND deleted_at IS NULL').get(id) as any;
+    if (!task) throw new Error('Skill or task not found');
+    db.prepare('UPDATE progress_tasks SET name = ? WHERE id = ?').run(name, id);
+    auditLog({ actionType: 'progress_task_renamed', entityType: 'progress_task', entityId: id, clientId: task.client_id, detail: { from: task.name, to: name } });
+    return { id, name };
+  });
+
+  safeHandle('progressTasks:delete', (_event, id: number) => {
+    const task = db.prepare('SELECT id, client_id, name FROM progress_tasks WHERE id = ? AND deleted_at IS NULL').get(id) as any;
+    if (!task) throw new Error('Skill or task not found');
+    const remove = db.transaction(() => {
+      db.prepare("UPDATE progress_task_entries SET deleted_at = datetime('now') WHERE task_id = ? AND deleted_at IS NULL").run(id);
+      db.prepare("UPDATE progress_tasks SET deleted_at = datetime('now') WHERE id = ?").run(id);
+    });
+    remove();
+    auditLog({ actionType: 'progress_task_deleted', entityType: 'progress_task', entityId: id, clientId: task.client_id, detail: { name: task.name } });
+    return { success: true };
+  });
+
+  // Save what was done on one date. An entry with nothing in it is removed.
+  safeHandle('progressTasks:saveEntry', (_event, data: { task_id: number; recorded_date: string; level?: string; accuracy?: number | null; note?: string }) => {
+    const task = db.prepare('SELECT id, client_id FROM progress_tasks WHERE id = ? AND deleted_at IS NULL').get(data?.task_id) as any;
+    if (!task) throw new Error('Skill or task not found');
+    const date = String(data.recorded_date || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(new Date(date + 'T00:00:00').getTime())) throw new Error('Pick a full date.');
+    const level = String(data.level || '').trim().slice(0, 40);
+    const note = String(data.note || '').trim().slice(0, 200);
+    const hasAccuracy = data.accuracy !== null && data.accuracy !== undefined && String(data.accuracy) !== '';
+    const accuracy = hasAccuracy ? Number(data.accuracy) : null;
+    if (accuracy !== null && (!Number.isFinite(accuracy) || accuracy < 0 || accuracy > 100)) throw new Error('Accuracy is a percent from 0 to 100.');
+
+    const existing = db.prepare(
+      'SELECT id FROM progress_task_entries WHERE task_id = ? AND recorded_date = ? AND deleted_at IS NULL'
+    ).get(task.id, date) as any;
+    const empty = !level && !note && accuracy === null;
+    if (empty) {
+      if (existing) db.prepare("UPDATE progress_task_entries SET deleted_at = datetime('now') WHERE id = ?").run(existing.id);
+      return null;
+    }
+    let entryId: number;
+    if (existing) {
+      db.prepare('UPDATE progress_task_entries SET level = ?, accuracy = ?, note = ? WHERE id = ?').run(level, accuracy, note, existing.id);
+      entryId = existing.id;
+    } else {
+      entryId = Number(db.prepare(
+        'INSERT INTO progress_task_entries (task_id, client_id, recorded_date, level, accuracy, note) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run(task.id, task.client_id, date, level, accuracy, note).lastInsertRowid);
+    }
+    return { id: entryId, task_id: task.id, recorded_date: date, level, accuracy, note };
   });
 
   // ── Staged Goals ──
@@ -1824,6 +1912,47 @@ function registerIpcHandlers() {
     return filePath;
   });
 
+  // ── Who pays for a visit (v86) ──
+  // 'insurance' | 'private' | null. Null = not chosen: the visit follows the patient.
+  const cleanPayerType = (v: unknown): 'insurance' | 'private' | null =>
+    v === 'insurance' || v === 'private' ? v : null;
+  const cleanAbnDate = (v: unknown): string | null =>
+    typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null;
+  // The ABN belongs to a private-pay visit only; an insurance visit never carries one.
+  const payerFields = (data: any): { payer: 'insurance' | 'private' | null; abn: number; abnDate: string | null } => {
+    const payer = cleanPayerType(data?.payer_type);
+    const abn = payer === 'private' && data?.abn_on_file ? 1 : 0;
+    return { payer, abn, abnDate: abn ? cleanAbnDate(data?.abn_date) : null };
+  };
+  // A private-pay note is never offered for, put on, or marked as billed on an insurance claim.
+  const NOT_PRIVATE_PAY = "COALESCE(payer_type, 'insurance') != 'private'";
+  const ALREADY_ON_CLAIM_FORM = 'A claim form has already been made for this visit, so it cannot be changed to private pay.';
+
+  // Who pays is saved beside the note rather than inside the big INSERT/UPDATE, and only when the
+  // caller sent it: other screens that save a note without these fields leave them as they are.
+  const saveNotePayer = (noteId: number, data: any): void => {
+    if (!data || data.payer_type === undefined) return;
+    const pf = payerFields(data);
+    const row = db.prepare('SELECT cms1500_generated_at FROM notes WHERE id = ?').get(noteId) as any;
+    if (pf.payer === 'private' && row?.cms1500_generated_at) return; // already on a claim form: keep it as it is
+    db.prepare('UPDATE notes SET payer_type = ?, abn_on_file = ?, abn_date = ? WHERE id = ?')
+      .run(pf.payer, pf.abn, pf.abnDate, noteId);
+  };
+
+  // Change who pays on a note that is already saved (signed or not). It is billing information,
+  // not clinical content, so a signed note can still be corrected; every change is audited.
+  safeHandle('notes:setPayer', (_event, noteId: number, data: { payer_type: string | null; abn_on_file?: boolean | number; abn_date?: string | null }) => {
+    const note = db.prepare('SELECT id, client_id, payer_type, cms1500_generated_at FROM notes WHERE id = ? AND deleted_at IS NULL').get(noteId) as any;
+    if (!note) throw new Error('Note not found');
+    const pf = payerFields(data);
+    if (pf.payer === 'private' && note.cms1500_generated_at) throw new Error(ALREADY_ON_CLAIM_FORM);
+    db.prepare('UPDATE notes SET payer_type = ?, abn_on_file = ?, abn_date = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+      .run(pf.payer, pf.abn, pf.abnDate, noteId);
+    auditLog({ actionType: 'note_payer_changed', entityType: 'note', entityId: noteId, clientId: note.client_id,
+      detail: { from: note.payer_type ?? null, to: pf.payer, abn_on_file: !!pf.abn, abn_date: pf.abnDate } });
+    return db.prepare('SELECT * FROM notes WHERE id = ?').get(noteId);
+  });
+
   safeHandle('notes:create', (_event, data) => {
     // Auto-stamp rendering provider NPI from practice settings if not provided
     let renderingNpi = data.rendering_provider_npi || '';
@@ -1854,6 +1983,7 @@ function registerIpcHandlers() {
       data.frequency_notes || '', data.note_type || 'soap', data.patient_name || '',
       data.progress_report_data || '', data.discharge_data || ''
     );
+    saveNotePayer(Number(result.lastInsertRowid), data);
 
     const note = db.prepare('SELECT * FROM notes WHERE id = ?').get(result.lastInsertRowid) as any;
 
@@ -2000,6 +2130,7 @@ function registerIpcHandlers() {
       data.patient_name || '', data.progress_report_data || '', data.discharge_data || '',
       id
     );
+    saveNotePayer(id, data);
 
     // Audit logging
     const clientId = existingNote?.client_id || data.client_id;
@@ -2234,11 +2365,46 @@ function registerIpcHandlers() {
       }
     }
 
+    // The certification period this eval / recert covers: its date through its recert due date.
+    // For the document recert tracking follows, the tracked due date wins (it can be set by hand).
+    let certPeriod: { from: string; through: string } | null = null;
+    const certFrom = String(evaluation.eval_date || '').slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(certFrom) && evalStartsCertPeriod(evaluation.eval_type)) {
+      const tracking = evaluation.client_id
+        ? db.prepare('SELECT last_recert_date, next_recert_due, recert_day_threshold FROM compliance_tracking WHERE client_id = ?')
+            .get(evaluation.client_id) as { last_recert_date?: string | null; next_recert_due?: string | null; recert_day_threshold?: number | null } | undefined
+        : undefined;
+      let through = computeRecertDue(certFrom, evaluation.content, tracking?.recert_day_threshold);
+      const trackedDue = String(tracking?.next_recert_due || '').slice(0, 10);
+      if (evaluation.signed_at && trackedDue >= certFrom && String(tracking?.last_recert_date || '').slice(0, 10) === certFrom) through = trackedDue;
+      certPeriod = { from: certFrom, through };
+    }
+
+    // The client's diagnoses as they stand now, primary first.
+    const diagnoses: Array<{ code?: string; description?: string }> = [];
+    if (evaluation.client_id) {
+      const dx = db.prepare('SELECT primary_dx_code, primary_dx_description, secondary_dx FROM clients WHERE id = ?').get(evaluation.client_id) as
+        { primary_dx_code?: string | null; primary_dx_description?: string | null; secondary_dx?: string | null } | undefined;
+      if (dx?.primary_dx_code || dx?.primary_dx_description) {
+        diagnoses.push({ code: dx.primary_dx_code || '', description: dx.primary_dx_description || '' });
+      }
+      try {
+        const more = JSON.parse(dx?.secondary_dx || '[]');
+        if (Array.isArray(more)) {
+          for (const d of more) {
+            if (d && (d.code || d.description)) diagnoses.push({ code: String(d.code || ''), description: String(d.description || '') });
+          }
+        }
+      } catch { /* secondary diagnoses are skipped if they cannot be read */ }
+    }
+
     return buildEvalPdf({
       evaluation,
       patient,
       practice,
       physician,
+      certPeriod,
+      diagnoses,
       logoBase64: getLogoBase64(),
     });
   });
@@ -2437,6 +2603,161 @@ function registerIpcHandlers() {
     return db.prepare('SELECT * FROM evaluations WHERE id = ?').get(id);
   });
 
+  /**
+   * After a signed eval / recert changed (date correction or amendment): recert tracking follows,
+   * but only when that document started the period being tracked. Tracking then points at the
+   * newest signed cert-starting eval. An amendment also puts the doctor's signature back to
+   * "not sent" when the amended document is that newest one, because it has to be faxed again.
+   * Returns the new due date, or null when tracking was left alone. Call inside a transaction.
+   */
+  function repointRecertTracking(ev: any, tracking: any, oldDate: string, resetDoctorSignature: boolean): string | null {
+    if (!tracking || !ev?.client_id || !evalStartsCertPeriod(ev.eval_type)) return null;
+    if (String(tracking.last_recert_date || '').slice(0, 10) !== oldDate) return null;
+    const signed = db.prepare(`
+      SELECT id, eval_date, eval_type, content FROM evaluations
+      WHERE client_id = ? AND signed_at IS NOT NULL AND signed_at != '' AND deleted_at IS NULL
+      ORDER BY eval_date DESC, id DESC
+    `).all(ev.client_id) as any[];
+    const newest = signed.find((e) => e.eval_date && evalStartsCertPeriod(e.eval_type));
+    if (!newest) return null;
+    const due = computeRecertDue(newest.eval_date, newest.content, tracking.recert_day_threshold);
+    db.prepare('UPDATE compliance_tracking SET last_recert_date = ?, next_recert_due = ?, updated_at = CURRENT_TIMESTAMP WHERE client_id = ?')
+      .run(String(newest.eval_date).slice(0, 10), due, ev.client_id);
+    if (resetDoctorSignature && newest.id === ev.id) {
+      db.prepare(`
+        UPDATE compliance_tracking
+        SET recert_md_signature_received = 0, recert_md_signature_status = 'not_sent', recert_md_signature_sent_at = NULL
+        WHERE client_id = ?
+      `).run(ev.client_id);
+    }
+    return due;
+  }
+
+  // Amend a SIGNED evaluation / recert: the clinician edits the document and signs it again.
+  // A reason is required. The version that was signed before (its date, signature time, typed
+  // signature, content hash and content) is kept inside the document (content.amendments), is
+  // named on its PDF, and the amendment goes in the audit log. Nothing is deleted.
+  safeHandle('evaluations:amend', (_event, id: number, data: any, reason: string) => {
+    const ev = db.prepare('SELECT * FROM evaluations WHERE id = ? AND deleted_at IS NULL').get(id) as any;
+    if (!ev) throw new Error('Evaluation not found.');
+    if (!ev.signed_at) throw new Error('This document is not signed yet. Edit the draft instead.');
+    const why = String(reason || '').trim();
+    if (!why) throw new Error('A reason is required to amend a signed document.');
+    if (!data?.signed_at) throw new Error('An amendment has to be signed.');
+    const newDate = String(data.eval_date || '').slice(0, 10);
+    if (!/^2\d{3}-\d{2}-\d{2}$/.test(newDate)) throw new Error('Enter a full date.');
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    if (newDate > today) throw new Error('The date cannot be in the future.');
+
+    let next: any;
+    try { next = JSON.parse(data.content || ''); } catch { next = null; }
+    if (!next || typeof next !== 'object') throw new Error('The amended document could not be read, so nothing was saved.');
+    // The earlier version: parsed when possible, otherwise kept as the raw text.
+    let prev: any;
+    try { prev = JSON.parse(ev.content || '{}'); } catch { prev = null; }
+    const { amendments: earlier, ...prevBody } = (prev && typeof prev === 'object' ? prev : {}) as Record<string, any>;
+    const oldDate = String(ev.eval_date || '').slice(0, 10);
+
+    // The history is the backend's to keep: whatever the form sent for these two is replaced.
+    if (Array.isArray(prevBody.date_corrections)) next.date_corrections = prevBody.date_corrections;
+    else delete next.date_corrections;
+    next.amendments = [
+      ...(Array.isArray(earlier) ? earlier : []),
+      {
+        amended_at: now.toISOString(),
+        reason: why,
+        previous: {
+          eval_date: oldDate,
+          signed_at: ev.signed_at,
+          signature_typed: ev.signature_typed || '',
+          content_hash: ev.content_hash || null,
+          content: prev && typeof prev === 'object' ? prevBody : String(ev.content || ''),
+        },
+      },
+    ];
+    const hash = computeContentHash(next);
+    const tracking = ev.client_id ? ensureComplianceRow(ev.client_id) : null;
+
+    let newDue: string | null = null;
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE evaluations SET eval_date = ?, discipline = ?, content = ?, signed_at = ?,
+          signature_image = ?, signature_typed = ?, content_hash = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(newDate, data.discipline || ev.discipline, JSON.stringify(next), data.signed_at,
+        data.signature_image || '', data.signature_typed || '', hash, id);
+      newDue = repointRecertTracking(ev, tracking, oldDate, true);
+    })();
+
+    auditLog({ actionType: 'eval_amended', entityType: 'evaluation', entityId: id, clientId: ev.client_id, contentHash: hash,
+      detail: { reason: why, previous_date: oldDate, new_date: newDate, previous_signed_at: ev.signed_at, previous_content_hash: ev.content_hash || null } });
+    if (newDue !== null) {
+      auditLog({ actionType: 'recert_due_changed', entityType: 'compliance', clientId: ev.client_id,
+        detail: { previous_due: tracking?.next_recert_due || null, new_due: newDue, source: 'eval_amended', eval_id: id } });
+    }
+    return db.prepare('SELECT * FROM evaluations WHERE id = ?').get(id);
+  });
+
+  // Correct the date of a SIGNED evaluation / recert. The document stays signed and its clinical
+  // content is not opened for editing: only the date changes, a reason is required, and the old
+  // date, new date, reason and time are kept on the document (content.date_corrections, printed
+  // on its PDF) and in the audit log. Goal due dates that were lined up with the old date move
+  // with it, and recert tracking follows when this document started the current cert period.
+  safeHandle('evaluations:correctDate', (_event, id: number, newDate: string, reason: string) => {
+    const ev = db.prepare('SELECT * FROM evaluations WHERE id = ? AND deleted_at IS NULL').get(id) as any;
+    if (!ev) throw new Error('Evaluation not found.');
+    if (!ev.signed_at) throw new Error('This document is not signed yet. Change the date on the draft instead.');
+    const why = String(reason || '').trim();
+    if (!/^2\d{3}-\d{2}-\d{2}$/.test(String(newDate || ''))) throw new Error('Enter a full date.');
+    if (!why) throw new Error('A reason is required to correct the date of a signed document.');
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    if (newDate > today) throw new Error('The date cannot be in the future.');
+    const oldDate = String(ev.eval_date || '').slice(0, 10);
+    if (newDate === oldDate) return ev;
+
+    let content: any;
+    try { content = JSON.parse(ev.content || '{}'); } catch { content = null; }
+    if (!content || typeof content !== 'object') throw new Error('This document could not be read, so its date was not changed.');
+
+    const tracking = ev.client_id ? ensureComplianceRow(ev.client_id) : null;
+    const days = tracking?.recert_day_threshold > 0 ? tracking.recert_day_threshold : DEFAULT_RECERT_DAYS;
+    const fromDue = /^\d{4}-\d{2}-\d{2}$/.test(oldDate) ? addDays(oldDate, days) : '';
+    const toDue = addDays(newDate, days);
+    if (fromDue && Array.isArray(content.goal_entries)) {
+      content.goal_entries = content.goal_entries.map((g: any) => (g && g.target_date === fromDue ? { ...g, target_date: toDue } : g));
+    }
+    content.date_corrections = [
+      ...(Array.isArray(content.date_corrections) ? content.date_corrections : []),
+      { from: oldDate, to: newDate, reason: why, corrected_at: now.toISOString() },
+    ];
+    const hash = computeContentHash(content);
+
+    let goalsMoved = 0;
+    let newDue: string | null = null;
+    db.transaction(() => {
+      db.prepare('UPDATE evaluations SET eval_date = ?, content = ?, content_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+        .run(newDate, JSON.stringify(content), hash, id);
+
+      const goalIds: number[] = Array.isArray(content.created_goal_ids) ? content.created_goal_ids.filter((g: any) => Number.isInteger(g) && g > 0) : [];
+      if (fromDue && ev.client_id) {
+        const moveGoal = db.prepare("UPDATE goals SET target_date = ? WHERE id = ? AND client_id = ? AND target_date = ? AND status = 'active' AND deleted_at IS NULL");
+        for (const gid of goalIds) goalsMoved += moveGoal.run(toDue, gid, ev.client_id, fromDue).changes;
+      }
+
+      newDue = repointRecertTracking(ev, tracking, oldDate, false);
+    })();
+
+    auditLog({ actionType: 'eval_date_corrected', entityType: 'evaluation', entityId: id, clientId: ev.client_id, contentHash: hash,
+      detail: { previous_date: oldDate, new_date: newDate, reason: why, goals_moved: goalsMoved, previous_content_hash: ev.content_hash || null } });
+    if (newDue !== null) {
+      auditLog({ actionType: 'recert_due_changed', entityType: 'compliance', clientId: ev.client_id,
+        detail: { previous_due: tracking?.next_recert_due || null, new_due: newDue, source: 'eval_date_corrected', eval_id: id } });
+    }
+    return db.prepare('SELECT * FROM evaluations WHERE id = ?').get(id);
+  });
+
   // Soft delete — blocked for signed evaluations
   safeHandle('evaluations:delete', (_event, id: number) => {
     const evalRecord = db.prepare('SELECT signed_at, client_id FROM evaluations WHERE id = ? AND deleted_at IS NULL').get(id) as any;
@@ -2546,7 +2867,8 @@ function registerIpcHandlers() {
       c.first_name, c.last_name, c.discipline as client_discipline,
       e.name as entity_name, e.requires_notes as entity_requires_notes,
       cp.name as contractor_patient_name,
-      lt.color_index as location_color
+      lt.color_index as location_color,
+      c.insurance_payer as client_insurance_payer
     FROM appointments a
     LEFT JOIN clients c ON a.client_id = c.id AND c.deleted_at IS NULL
     LEFT JOIN contracted_entities e ON a.entity_id = e.id
@@ -2620,35 +2942,53 @@ function registerIpcHandlers() {
 
   safeHandle('appointments:create', (_event, data) => {
     ensureLocationTag(cleanLocationNote(data.location_note));
+    const pf = payerFields(data);
     const result = db.prepare(`
-      INSERT INTO appointments (client_id, scheduled_date, scheduled_time, duration_minutes, status, entity_id, entity_rate, patient_name, visit_type, session_type, contractor_patient_id, service_modality, location_note)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO appointments (client_id, scheduled_date, scheduled_time, duration_minutes, status, entity_id, entity_rate, patient_name, visit_type, session_type, contractor_patient_id, service_modality, location_note, payer_type, abn_on_file, abn_date)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(data.client_id || null, data.scheduled_date, data.scheduled_time,
       data.duration_minutes || 60, data.status || 'scheduled',
       data.entity_id || null, data.entity_rate || null, data.patient_name || '',
       data.visit_type || 'O', data.session_type || 'visit',
       data.contractor_patient_id || null, data.service_modality || '',
-      cleanLocationNote(data.location_note));
+      cleanLocationNote(data.location_note), pf.payer, pf.abn, pf.abnDate);
     return db.prepare(apptSelectQuery + ' AND a.id = ?').get(result.lastInsertRowid);
+  });
+
+  // The most recent signed ABN recorded for this patient (on a note or a visit), so a new
+  // private-pay visit can start with it instead of asking again. One ABN can cover a course of care.
+  safeHandle('appointments:lastAbn', (_event, clientId: number) => {
+    if (!clientId) return null;
+    const row = db.prepare(`
+      SELECT abn_date FROM (
+        SELECT abn_date FROM notes
+          WHERE client_id = ? AND deleted_at IS NULL AND abn_on_file = 1 AND abn_date IS NOT NULL
+        UNION ALL
+        SELECT abn_date FROM appointments
+          WHERE client_id = ? AND deleted_at IS NULL AND abn_on_file = 1 AND abn_date IS NOT NULL
+      ) ORDER BY abn_date DESC LIMIT 1
+    `).get(clientId, clientId) as { abn_date: string } | undefined;
+    return row ? { abn_date: row.abn_date } : null;
   });
 
   // Batch create for recurring appointments
   safeHandle('appointments:createBatch', (_event, items: any[]) => {
     const insert = db.prepare(`
-      INSERT INTO appointments (client_id, scheduled_date, scheduled_time, duration_minutes, status, entity_id, entity_rate, patient_name, visit_type, session_type, contractor_patient_id, service_modality, location_note)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO appointments (client_id, scheduled_date, scheduled_time, duration_minutes, status, entity_id, entity_rate, patient_name, visit_type, session_type, contractor_patient_id, service_modality, location_note, payer_type, abn_on_file, abn_date)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const created: any[] = [];
     const txn = db.transaction(() => {
       for (const data of items) {
         ensureLocationTag(cleanLocationNote(data.location_note));
+        const pf = payerFields(data);
         const result = insert.run(
           data.client_id || null, data.scheduled_date, data.scheduled_time,
           data.duration_minutes || 60, data.status || 'scheduled',
           data.entity_id || null, data.entity_rate || null, data.patient_name || '',
           data.visit_type || 'O', data.session_type || 'visit',
           data.contractor_patient_id || null, data.service_modality || '',
-          cleanLocationNote(data.location_note)
+          cleanLocationNote(data.location_note), pf.payer, pf.abn, pf.abnDate
         );
         const row = db.prepare(apptSelectQuery + ' AND a.id = ?').get(result.lastInsertRowid);
         if (row) created.push(row);
@@ -2674,12 +3014,16 @@ function registerIpcHandlers() {
     const pick = (key: string, fallbackEmpty = false) =>
       data[key] !== undefined ? data[key] : (fallbackEmpty ? (existing[key] ?? '') : existing[key]);
     ensureLocationTag(cleanLocationNote(pick('location_note', true)));
+    // Who pays: only touched when the caller sent it, so drag-moves and status changes keep it.
+    const pf = payerFields({
+      payer_type: pick('payer_type'), abn_on_file: pick('abn_on_file'), abn_date: pick('abn_date'),
+    });
 
     db.prepare(`
       UPDATE appointments SET client_id=?, scheduled_date=?, scheduled_time=?,
         duration_minutes=?, status=?, note_id=?, entity_id=?, entity_rate=?, patient_name=?,
         visit_type=?, session_type=?, evaluation_id=?, service_modality=?, contractor_patient_id=?,
-        location_note=?
+        location_note=?, payer_type=?, abn_on_file=?, abn_date=?
       WHERE id=? AND deleted_at IS NULL
     `).run(
       pick('client_id') || null,
@@ -2697,6 +3041,7 @@ function registerIpcHandlers() {
       pick('service_modality', true) || '',
       pick('contractor_patient_id') ?? null,
       cleanLocationNote(pick('location_note', true)),
+      pf.payer, pf.abn, pf.abnDate,
       id
     );
     return db.prepare(apptSelectQuery + ' AND a.id = ?').get(id);
@@ -3515,13 +3860,7 @@ function registerIpcHandlers() {
    * Validate a license key against the Lemon Squeezy API.
    * Returns the product variant name to determine tier (basic vs pro).
    */
-  async function validateLemonSqueezyLicense(licenseKey: string): Promise<{
-    valid: boolean;
-    tier: AppTier;
-    subscriptionStatus: string | null;
-    subscriptionExpiresAt: string | null;
-    error?: string;
-  }> {
+  async function validateLemonSqueezyLicense(licenseKey: string): Promise<LicenseValidationResult> {
     try {
       const response = await fetch('https://api.lemonsqueezy.com/v1/licenses/validate', {
         method: 'POST',
@@ -3534,59 +3873,17 @@ function registerIpcHandlers() {
 
       const data = await response.json() as any;
 
-      if (!data.valid) {
-        // Check if this is an expired/cancelled Pro key — they should fall to basic, not unlicensed
-        const keyStatus = data.license_key?.status;
-        if (keyStatus === 'expired' || keyStatus === 'disabled') {
-          const pName = (data.meta?.product_name || '').toLowerCase();
-          const vName = (data.meta?.variant_name || '').toLowerCase();
-          const wasPro = pName.includes('pro') || vName.includes('pro');
-          return {
-            valid: false,
-            tier: 'basic',
-            subscriptionStatus: keyStatus === 'expired' ? 'expired' : 'cancelled',
-            subscriptionExpiresAt: data.license_key?.expires_at || null,
-            error: wasPro
-              ? `Subscription ${keyStatus === 'expired' ? 'expired' : 'cancelled'}`
-              : data.error || 'License expired',
-          };
-        }
-        return { valid: false, tier: 'unlicensed', subscriptionStatus: null, subscriptionExpiresAt: null, error: data.error || 'Invalid license key' };
+      // Only an explicit verdict on the key (valid / expired / disabled) counts.
+      // Error bodies, "not found", or a retired license server come back as
+      // 'unverifiable' so an activated license is never taken away by them.
+      const result = interpretLicenseValidation(data);
+      if (result.error === 'unverifiable') {
+        console.warn(`License server gave no verdict (HTTP ${response.status}); keeping stored license`);
       }
-
-      // Determine tier from the product/variant name
-      const productName = (data.meta?.product_name || '').toLowerCase();
-      const variantName = (data.meta?.variant_name || '').toLowerCase();
-      let tier: AppTier = 'basic';
-
-      if (productName.includes('pro') || variantName.includes('pro')) {
-        tier = 'pro';
-      }
-
-      // Check subscription status for Pro (annual subscription)
-      let subscriptionStatus: string | null = null;
-      let subscriptionExpiresAt: string | null = null;
-
-      if (data.license_key?.status === 'active') {
-        subscriptionStatus = 'active';
-      } else if (data.license_key?.status === 'expired') {
-        subscriptionStatus = 'expired';
-        // Pro subscription expired → basic (they still own the documentation tool)
-        if (tier === 'pro') tier = 'basic';
-      } else if (data.license_key?.status === 'disabled') {
-        subscriptionStatus = 'cancelled';
-        // Pro subscription cancelled → basic (they still own the documentation tool)
-        if (tier === 'pro') tier = 'basic';
-      }
-
-      if (data.license_key?.expires_at) {
-        subscriptionExpiresAt = data.license_key.expires_at;
-      }
-
-      return { valid: true, tier, subscriptionStatus, subscriptionExpiresAt };
+      return result;
     } catch (err: any) {
       console.warn('Lemon Squeezy validation failed (offline?):', err?.message);
-      // Return null to indicate network failure — caller should use cached state
+      // Network failure or a non-JSON reply — caller should use cached state
       return { valid: false, tier: 'unlicensed', subscriptionStatus: null, subscriptionExpiresAt: null, error: 'network_error' };
     }
   }
@@ -3856,8 +4153,8 @@ function registerIpcHandlers() {
 
     const result = await validateLemonSqueezyLicense(licenseKey);
 
-    if (result.error === 'network_error') {
-      // Offline — check grace period (30 days)
+    if (isInconclusiveLicenseCheck(result)) {
+      // Offline, or the server gave no verdict — check grace period (30 days)
       if (lastValidated) {
         const daysSince = (Date.now() - new Date(lastValidated).getTime()) / (1000 * 60 * 60 * 24);
         if (daysSince > 30) {
@@ -3880,8 +4177,8 @@ function registerIpcHandlers() {
         setSetting('subscription_expires_at', result.subscriptionExpiresAt);
       }
     } else {
-      // License no longer valid — use the tier from validation
-      // (expired/cancelled Pro keys return 'basic', truly invalid keys return 'unlicensed')
+      // The server explicitly said the key expired or was disabled — use the tier
+      // from validation ('basic'). Anything less explicit returned above.
       setSetting('app_tier', result.tier);
       if (result.subscriptionStatus) {
         setSetting('subscription_status', result.subscriptionStatus);
@@ -3904,8 +4201,8 @@ function registerIpcHandlers() {
 
     const result = await validateLemonSqueezyLicense(licenseKey);
 
-    if (result.error === 'network_error') {
-      // Offline — fall through to cached tier; grace period handled by background check
+    if (isInconclusiveLicenseCheck(result)) {
+      // Offline, or the server gave no verdict — keep the cached tier; grace period handled by background check
       return;
     }
 
@@ -4364,20 +4661,12 @@ function registerIpcHandlers() {
       dxIndex++;
     }
 
-    let secondaryDxList: string[] = [];
-    try {
-      const parsed = JSON.parse(client.secondary_dx || '[]');
-      if (Array.isArray(parsed)) {
-        secondaryDxList = parsed;
-      }
-    } catch { /* ignore parse errors */ }
-
-    for (const sdx of secondaryDxList) {
+    for (const sdx of readSecondaryDx(client.secondary_dx)) {
       checkPageBreak(14);
       doc.setFont('helvetica', 'bold');
       doc.text(`Dx ${dxIndex}: `, marginLeft, y);
       doc.setFont('helvetica', 'normal');
-      doc.text(String(sdx), marginLeft + doc.getTextWidth(`Dx ${dxIndex}: `), y);
+      doc.text([sdx.code, sdx.description].filter(Boolean).join(' - '), marginLeft + doc.getTextWidth(`Dx ${dxIndex}: `), y);
       y += 13;
       dxIndex++;
     }
@@ -4807,8 +5096,11 @@ function registerIpcHandlers() {
     }
     const placeholders = data.noteIds.map(() => '?').join(',');
     const notesData = db.prepare(
-      `SELECT * FROM notes WHERE id IN (${placeholders}) AND client_id = ? AND deleted_at IS NULL ORDER BY date_of_service`
+      `SELECT * FROM notes WHERE id IN (${placeholders}) AND client_id = ? AND deleted_at IS NULL AND ${NOT_PRIVATE_PAY} ORDER BY date_of_service`
     ).all(...data.noteIds, data.clientId) as any[];
+    if (notesData.length === 0) {
+      throw new Error('These visits are marked private pay, so there is nothing to put on an insurance claim form.');
+    }
 
     const cms1500Data = assembleCMS1500Data({ client, practice, notes: notesData });
     const options = getCMS1500Options();
@@ -4845,7 +5137,8 @@ function registerIpcHandlers() {
   });
 
   safeHandle('cms1500:getUnbilledClients', () => {
-    // Get all clients who have at least one signed note with NULL cms1500_generated_at
+    // Clients with at least one signed note that belongs on an insurance claim and is not on one
+    // yet. Private-pay and non-billing notes are never offered here.
     const clients = db.prepare(`
       SELECT DISTINCT c.* FROM clients c
       INNER JOIN notes n ON n.client_id = c.id
@@ -4853,17 +5146,38 @@ function registerIpcHandlers() {
         AND n.deleted_at IS NULL
         AND n.signed_at IS NOT NULL
         AND n.cms1500_generated_at IS NULL
+        AND ${SQL_NOTE_IS_CLAIMABLE}
       ORDER BY c.last_name, c.first_name
     `).all() as any[];
 
     return clients.map((client: any) => {
       const unbilledNotes = db.prepare(`
-        SELECT id, date_of_service, cpt_code, cpt_codes, charge_amount, signed_at
-        FROM notes
-        WHERE client_id = ? AND deleted_at IS NULL
-          AND signed_at IS NOT NULL
-          AND cms1500_generated_at IS NULL
-        ORDER BY date_of_service
+        SELECT n.id, n.date_of_service, n.cpt_code, n.cpt_codes, n.charge_amount, n.signed_at, n.time_in
+        FROM notes n
+        WHERE n.client_id = ? AND n.deleted_at IS NULL
+          AND n.signed_at IS NOT NULL
+          AND n.cms1500_generated_at IS NULL
+          AND ${SQL_NOTE_IS_CLAIMABLE}
+        ORDER BY n.date_of_service, n.time_in
+      `).all(client.id) as any[];
+
+      // Shown for reference only ("1 private-pay visit is not offered here"): the private-pay
+      // visits that share a day with a note on this list, so a split day reads as a whole.
+      const privatePayNotes = db.prepare(`
+        SELECT n.id, n.date_of_service, n.cpt_code, n.cpt_codes, n.charge_amount, n.signed_at, n.time_in,
+               n.abn_on_file, n.abn_date
+        FROM notes n
+        WHERE n.client_id = ? AND n.deleted_at IS NULL
+          AND n.signed_at IS NOT NULL
+          AND n.payer_type = 'private'
+          AND n.date_of_service IN (
+            SELECT n2.date_of_service FROM notes n2
+            WHERE n2.client_id = n.client_id AND n2.deleted_at IS NULL AND n2.signed_at IS NOT NULL
+              AND n2.cms1500_generated_at IS NULL
+              AND COALESCE(n2.payer_type, 'insurance') != 'private'
+              AND COALESCE(n2.note_type, 'soap') != 'non_billing'
+          )
+        ORDER BY n.date_of_service, n.time_in
       `).all(client.id) as any[];
 
       return {
@@ -4875,6 +5189,7 @@ function registerIpcHandlers() {
         primary_dx_code: client.primary_dx_code || '',
         unbilledNoteCount: unbilledNotes.length,
         unbilledNotes,
+        privatePayNotes,
         // Pass full client for renderer-side readiness computation
         _fullClient: client,
       };
@@ -4905,7 +5220,7 @@ function registerIpcHandlers() {
 
         const placeholders = entry.noteIds.map(() => '?').join(',');
         const notesData = db.prepare(
-          `SELECT * FROM notes WHERE id IN (${placeholders}) AND client_id = ? AND deleted_at IS NULL ORDER BY date_of_service`
+          `SELECT * FROM notes WHERE id IN (${placeholders}) AND client_id = ? AND deleted_at IS NULL AND ${NOT_PRIVATE_PAY} ORDER BY date_of_service`
         ).all(...entry.noteIds, entry.clientId) as any[];
         if (!notesData.length) continue;
 
@@ -4915,7 +5230,7 @@ function registerIpcHandlers() {
         firstClient = false;
 
         renderCMS1500Pages(doc, cms1500Data, options);
-        allNoteIds.push(...entry.noteIds);
+        allNoteIds.push(...notesData.map((n: any) => n.id));
       }
 
       if (!firstClient) {
@@ -4930,7 +5245,7 @@ function registerIpcHandlers() {
 
         const placeholders = entry.noteIds.map(() => '?').join(',');
         const notesData = db.prepare(
-          `SELECT * FROM notes WHERE id IN (${placeholders}) AND client_id = ? AND deleted_at IS NULL ORDER BY date_of_service`
+          `SELECT * FROM notes WHERE id IN (${placeholders}) AND client_id = ? AND deleted_at IS NULL AND ${NOT_PRIVATE_PAY} ORDER BY date_of_service`
         ).all(...entry.noteIds, entry.clientId) as any[];
         if (!notesData.length) continue;
 
@@ -4942,7 +5257,7 @@ function registerIpcHandlers() {
           filename: `CMS1500_${client.last_name}_${client.first_name}_${dateStr}.pdf`,
           clientId: entry.clientId,
         });
-        allNoteIds.push(...entry.noteIds);
+        allNoteIds.push(...notesData.map((n: any) => n.id));
       }
     }
 
@@ -4953,7 +5268,7 @@ function registerIpcHandlers() {
     if (!noteIds.length) return;
     const now = new Date().toISOString();
     const placeholders = noteIds.map(() => '?').join(',');
-    db.prepare(`UPDATE notes SET cms1500_generated_at = ? WHERE id IN (${placeholders})`).run(now, ...noteIds);
+    db.prepare(`UPDATE notes SET cms1500_generated_at = ? WHERE id IN (${placeholders}) AND ${NOT_PRIVATE_PAY}`).run(now, ...noteIds);
   });
 
   safeHandle('cms1500:clearBilled', (_event, noteIds: number[]) => {
@@ -6954,8 +7269,8 @@ function registerIpcHandlers() {
 
     // Fetch signed notes
     const placeholders = noteIds.map(() => '?').join(',');
-    const notes = db.prepare(`SELECT * FROM notes WHERE id IN (${placeholders}) AND signed_at IS NOT NULL AND deleted_at IS NULL ORDER BY date_of_service`).all(...noteIds) as any[];
-    if (notes.length === 0) throw new Error('No signed notes found');
+    const notes = db.prepare(`SELECT * FROM notes WHERE id IN (${placeholders}) AND signed_at IS NOT NULL AND deleted_at IS NULL AND ${NOT_PRIVATE_PAY} ORDER BY date_of_service`).all(...noteIds) as any[];
+    if (notes.length === 0) throw new Error('No signed notes found that can go on an insurance claim (private-pay visits are left off).');
 
     // Sequential claim number: PC-YYYY-NNNN
     const year = new Date().getFullYear();
@@ -7868,14 +8183,18 @@ function registerIpcHandlers() {
       INSERT INTO invoice_items (invoice_id, appointment_id, description, cpt_code, service_date, units, unit_price, amount)
       VALUES (?, ?, ?, ?, ?, 1, ?, ?)
     `);
-    // The visit's note CPT wins (it may have been changed per visit); else the contract's code.
+    // The visit's note CPT wins (it may have been changed per visit); else the patient's
+    // own code; else the contract's code.
     const noteCpt = db.prepare("SELECT cpt_code FROM notes WHERE id = ? AND deleted_at IS NULL");
+    const patientCpt = db.prepare("SELECT default_cpt_code FROM contractor_patients WHERE id = ?");
 
     for (const appt of appts) {
       const patientLabel = appt.patient_name?.trim() || '';
       const rate = effRate(appt);
       const isFeeOnly = appt.status === 'cancelled' || appt.status === 'no-show';
-      const cpt = isFeeOnly ? '' : ((appt.note_id ? (noteCpt.get(appt.note_id) as any)?.cpt_code : '') || entityRow?.default_cpt_code || '');
+      const cpt = isFeeOnly ? '' : ((appt.note_id ? (noteCpt.get(appt.note_id) as any)?.cpt_code : '')
+        || (appt.contractor_patient_id ? (patientCpt.get(appt.contractor_patient_id) as any)?.default_cpt_code : '')
+        || entityRow?.default_cpt_code || '');
       insertItem.run(invoiceId, appt.id, patientLabel, cpt, appt.scheduled_date, rate, rate);
     }
 
@@ -7960,7 +8279,7 @@ function registerIpcHandlers() {
 
   safeHandle('contractorPatients:update', (_event, id: number, data: any) => {
     requireTier('pro');
-    const allowed = ['name', 'phone', 'address', 'dob', 'mrn', 'notes'];
+    const allowed = ['name', 'phone', 'address', 'dob', 'mrn', 'notes', 'default_cpt_code'];
     const fields = Object.keys(data).filter(k => allowed.includes(k));
     if (!fields.length) throw new Error('No valid fields to update');
     const set = fields.map(f => `${f} = ?`).join(', ');
@@ -7988,15 +8307,19 @@ function registerIpcHandlers() {
     `).all(contractorPatientId);
   });
 
-  safeHandle('contractorNotes:get', (_event, id: number) => {
-    requireTier('pro');
-    return db.prepare(`
+  // One contract note with its patient and agency names. Get, create and update all return
+  // this, so the note page keeps showing the names after an autosave.
+  const contractorNoteById = (id: number | bigint) => db.prepare(`
       SELECT n.*, cp.name as contractor_patient_name, e.name as entity_name
       FROM notes n
       LEFT JOIN contractor_patients cp ON n.contractor_patient_id = cp.id
       LEFT JOIN contracted_entities e ON n.entity_id = e.id
       WHERE n.id = ? AND n.deleted_at IS NULL
     `).get(id);
+
+  safeHandle('contractorNotes:get', (_event, id: number) => {
+    requireTier('pro');
+    return contractorNoteById(id);
   });
 
   safeHandle('contractorNotes:create', (_event, data: any) => {
@@ -8030,8 +8353,10 @@ function registerIpcHandlers() {
       data.discharge_data || '',
       data.signed_at || null,
       data.signature_typed || '',
-      // CPT: what the note sent, else the contract's required code.
-      (data.cpt_code ?? '') || (data.entity_id
+      // CPT: what the note sent, else this patient's own code, else the contract's required code.
+      (data.cpt_code ?? '') || (data.contractor_patient_id
+        ? ((db.prepare('SELECT default_cpt_code FROM contractor_patients WHERE id = ?').get(data.contractor_patient_id) as any)?.default_cpt_code || '')
+        : '') || (data.entity_id
         ? ((db.prepare('SELECT default_cpt_code FROM contracted_entities WHERE id = ?').get(data.entity_id) as any)?.default_cpt_code || '')
         : '')
     );
@@ -8039,7 +8364,7 @@ function registerIpcHandlers() {
     if (data.appointment_id) {
       db.prepare('UPDATE appointments SET note_id = ? WHERE id = ?').run(result.lastInsertRowid, data.appointment_id);
     }
-    return db.prepare('SELECT * FROM notes WHERE id = ?').get(result.lastInsertRowid);
+    return contractorNoteById(result.lastInsertRowid);
   });
 
   safeHandle('contractorNotes:update', (_event, id: number, data: any) => {
@@ -8049,7 +8374,7 @@ function registerIpcHandlers() {
     if (!fields.length) throw new Error('No valid fields to update');
     const set = fields.map(f => `${f} = ?`).join(', ') + ', updated_at = CURRENT_TIMESTAMP';
     db.prepare(`UPDATE notes SET ${set} WHERE id = ?`).run(...fields.map(f => data[f]), id);
-    return db.prepare('SELECT * FROM notes WHERE id = ?').get(id);
+    return contractorNoteById(id);
   });
 
   // Compute episode-summary defaults for a contractor discharge from existing history:
@@ -9104,19 +9429,145 @@ function registerIpcHandlers() {
   // ── Intake Forms ──
   // ══════════════════════════════════════════════════════════════════════
 
+  // A template row for the renderer. An uploaded form's PDF bytes stay in the main process.
+  const parseJson = <T,>(raw: any, fallback: T): T => { try { return raw ? JSON.parse(raw) : fallback; } catch { return fallback; } };
+  const intakeTemplateOut = (row: any) => {
+    if (!row) return row;
+    const { pdf_data: _pdf, ...rest } = row;
+    return {
+      ...rest,
+      sections: JSON.parse(row.sections || '[]'),
+      is_active: !!row.is_active,
+      pdf_fields: row.pdf_fields == null ? null : parseJson<PdfFieldInfo[]>(row.pdf_fields, []),
+      pdf_field_map: parseJson<PdfFieldMap>(row.pdf_field_map, {}),
+      pdf_map_confirmed: !!row.pdf_map_confirmed,
+    };
+  };
+
+  /** A new or replaced PDF: list its boxes and start from PocketChart's guesses (not yet confirmed). */
+  const fieldColumns = (fields: PdfFieldInfo[]) => ({
+    pdf_fields: JSON.stringify(fields),
+    pdf_field_map: JSON.stringify(guessFieldMap(fields)),
+  });
+
   safeHandle('intakeForms:listTemplates', () => {
     const rows = db.prepare('SELECT * FROM intake_form_templates ORDER BY sort_order ASC').all() as any[];
-    return rows.map((r: any) => ({
-      ...r,
-      sections: JSON.parse(r.sections || '[]'),
-      is_active: !!r.is_active,
-    }));
+    return rows.map(intakeTemplateOut);
   });
 
   safeHandle('intakeForms:getTemplate', (_event, id: number) => {
     const row = db.prepare('SELECT * FROM intake_form_templates WHERE id = ?').get(id) as any;
     if (!row) throw new Error('Template not found');
-    return { ...row, sections: JSON.parse(row.sections || '[]'), is_active: !!row.is_active };
+    return intakeTemplateOut(row);
+  });
+
+  // ── The practice's own blank intake PDFs ──
+  // Upload: the file is picked here in the main process (the renderer never passes a path).
+  safeHandle('intakeForms:uploadPdf', async (_event, opts?: { name?: string; active?: boolean }) => {
+    const win = BrowserWindow.getFocusedWindow();
+    const pick = await (win
+      ? dialog.showOpenDialog(win, { title: 'Choose your blank intake form (PDF)', filters: [{ name: 'PDF', extensions: ['pdf'] }], properties: ['openFile'] })
+      : dialog.showOpenDialog({ title: 'Choose your blank intake form (PDF)', filters: [{ name: 'PDF', extensions: ['pdf'] }], properties: ['openFile'] }));
+    if (pick.canceled || !pick.filePaths[0]) return null;
+    const filePath = pick.filePaths[0];
+    const bytes = new Uint8Array(fs.readFileSync(filePath));
+    const { pageCount, fields } = await checkIntakePdf(bytes);
+    const cols = fieldColumns(fields);
+
+    const fileName = path.basename(filePath);
+    const name = (opts?.name || '').trim() || fileName.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim() || 'My intake form';
+    const maxSort = (db.prepare('SELECT MAX(sort_order) AS m FROM intake_form_templates').get() as any)?.m ?? 0;
+    const slug = `own_pdf_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const result = db.prepare(`
+      INSERT INTO intake_form_templates (name, slug, description, sections, is_active, sort_order, pdf_data, pdf_filename, pdf_page_count,
+        pdf_fields, pdf_field_map, pdf_map_confirmed)
+      VALUES (?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, 0)
+    `).run(name, slug, `Your own form (${pageCount} page${pageCount === 1 ? '' : 's'})`, opts?.active === false ? 0 : 1, maxSort + 1, Buffer.from(bytes), fileName, pageCount,
+      cols.pdf_fields, cols.pdf_field_map);
+    auditLog({ actionType: 'intake_form_uploaded', entityType: 'intake_form_template', entityId: Number(result.lastInsertRowid), detail: { name, file: fileName, pages: pageCount, boxes: fields.length } });
+    return intakeTemplateOut(db.prepare('SELECT * FROM intake_form_templates WHERE id = ?').get(result.lastInsertRowid));
+  });
+
+  // Swap in a new version of an uploaded form (keeps its name, place in the list and on/off).
+  safeHandle('intakeForms:replacePdf', async (_event, id: number) => {
+    const row = db.prepare('SELECT id, pdf_filename FROM intake_form_templates WHERE id = ?').get(id) as any;
+    if (!row || !row.pdf_filename) throw new Error('Only an uploaded form can be replaced');
+    const win = BrowserWindow.getFocusedWindow();
+    const opts = { title: 'Choose the new version (PDF)', filters: [{ name: 'PDF', extensions: ['pdf'] }], properties: ['openFile' as const] };
+    const pick = await (win ? dialog.showOpenDialog(win, opts) : dialog.showOpenDialog(opts));
+    if (pick.canceled || !pick.filePaths[0]) return null;
+    const bytes = new Uint8Array(fs.readFileSync(pick.filePaths[0]));
+    const { pageCount, fields } = await checkIntakePdf(bytes);
+    const fileName = path.basename(pick.filePaths[0]);
+    // Keep choices already made for boxes with the same name; guess the new ones.
+    const prev = db.prepare('SELECT pdf_field_map, pdf_map_confirmed FROM intake_form_templates WHERE id = ?').get(id) as any;
+    const oldMap = parseJson<PdfFieldMap>(prev?.pdf_field_map, {});
+    const guessed = guessFieldMap(fields);
+    const newNames = fields.map((f) => f.name);
+    const sameBoxes = prev?.pdf_map_confirmed && newNames.length > 0 && newNames.every((n) => n in oldMap) && Object.keys(oldMap).every((n) => newNames.includes(n));
+    const map: PdfFieldMap = {};
+    for (const n of newNames) map[n] = n in oldMap ? oldMap[n] : guessed[n];
+    db.prepare(`UPDATE intake_form_templates SET pdf_data = ?, pdf_filename = ?, pdf_page_count = ?, description = ?,
+        pdf_fields = ?, pdf_field_map = ?, pdf_map_confirmed = ?, updated_at = datetime('now') WHERE id = ?`)
+      .run(Buffer.from(bytes), fileName, pageCount, `Your own form (${pageCount} page${pageCount === 1 ? '' : 's'})`,
+        JSON.stringify(fields), JSON.stringify(map), sameBoxes ? 1 : 0, id);
+    auditLog({ actionType: 'intake_form_replaced', entityType: 'intake_form_template', entityId: id, detail: { file: fileName, pages: pageCount, boxes: fields.length } });
+    return intakeTemplateOut(db.prepare('SELECT * FROM intake_form_templates WHERE id = ?').get(id));
+  });
+
+  /** Look for fill-in boxes in a form uploaded before PocketChart could fill them. */
+  safeHandle('intakeForms:scanPdfFields', async (_event, id: number) => {
+    const row = db.prepare('SELECT pdf_data, pdf_fields FROM intake_form_templates WHERE id = ?').get(id) as any;
+    if (!row?.pdf_data) throw new Error('This form has no PDF');
+    if (row.pdf_fields == null) {
+      const fields = listPdfFields(await PDFLibDocument.load(new Uint8Array(row.pdf_data)));
+      const cols = fieldColumns(fields);
+      db.prepare('UPDATE intake_form_templates SET pdf_fields = ?, pdf_field_map = ?, pdf_map_confirmed = 0 WHERE id = ?')
+        .run(cols.pdf_fields, cols.pdf_field_map, id);
+    }
+    return intakeTemplateOut(db.prepare('SELECT * FROM intake_form_templates WHERE id = ?').get(id));
+  });
+
+  /** The practice's checked mapping: from now on these boxes are filled from each client's chart. */
+  safeHandle('intakeForms:saveFieldMap', (_event, id: number, map: Record<string, string>) => {
+    const row = db.prepare('SELECT pdf_fields, pdf_field_map FROM intake_form_templates WHERE id = ?').get(id) as any;
+    if (!row || row.pdf_fields == null) throw new Error('This form has no fill-in boxes');
+    const fields = parseJson<PdfFieldInfo[]>(row.pdf_fields, []);
+    const clean: PdfFieldMap = {};
+    for (const f of fields) {
+      const key = String(map?.[f.name] || '');
+      clean[f.name] = f.kind === 'text' && CHART_FIELD_KEYS.has(key) ? (key as any) : '';
+    }
+    db.prepare("UPDATE intake_form_templates SET pdf_field_map = ?, pdf_map_confirmed = 1, updated_at = datetime('now') WHERE id = ?")
+      .run(JSON.stringify(clean), id);
+    auditLog({
+      actionType: 'intake_form_fields_mapped', entityType: 'intake_form_template', entityId: id,
+      detail: { filled: Object.entries(clean).filter(([, k]) => k).map(([b, k]) => `${b}=${k}`) },
+    });
+    return intakeTemplateOut(db.prepare('SELECT * FROM intake_form_templates WHERE id = ?').get(id));
+  });
+
+  // Remove an uploaded form. Built-in forms can only be switched off or reset, not deleted.
+  safeHandle('intakeForms:deleteOwnPdf', (_event, id: number) => {
+    const row = db.prepare('SELECT id, name, pdf_filename FROM intake_form_templates WHERE id = ?').get(id) as any;
+    if (!row || !row.pdf_filename) throw new Error('Only an uploaded form can be removed');
+    db.prepare('DELETE FROM intake_form_templates WHERE id = ?').run(id);
+    auditLog({ actionType: 'intake_form_removed', entityType: 'intake_form_template', entityId: id, detail: { name: row.name } });
+    return true;
+  });
+
+  // Open the blank uploaded form in the computer's PDF viewer (no patient data in it).
+  safeHandle('intakeForms:openPdf', async (_event, id: number) => {
+    const row = db.prepare('SELECT pdf_data, pdf_filename FROM intake_form_templates WHERE id = ?').get(id) as any;
+    if (!row?.pdf_data) throw new Error('This form has no PDF');
+    const safeName = String(row.pdf_filename || 'intake-form.pdf').replace(/[^\w. -]+/g, '_');
+    const tmpDir = path.join(app.getPath('temp'), 'pocketchart-intake-forms');
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const tmpPath = path.join(tmpDir, `${id}-${safeName.endsWith('.pdf') ? safeName : safeName + '.pdf'}`);
+    fs.writeFileSync(tmpPath, row.pdf_data);
+    const err = await shell.openPath(tmpPath);
+    if (err) throw new Error(err);
+    return true;
   });
 
   safeHandle('intakeForms:updateTemplate', (_event, id: number, data: any) => {
@@ -9136,7 +9587,7 @@ function registerIpcHandlers() {
     }
 
     const row = db.prepare('SELECT * FROM intake_form_templates WHERE id = ?').get(id) as any;
-    return { ...row, sections: JSON.parse(row.sections || '[]'), is_active: !!row.is_active };
+    return intakeTemplateOut(row);
   });
 
   safeHandle('intakeForms:resetTemplate', (_event, slug: string) => {
@@ -9155,11 +9606,14 @@ function registerIpcHandlers() {
   // Shared: build the intake packet PDF (+ filename) from selected templates, optionally
   // pre-filled for a client. Used by the download (generatePdf) and email flows.
   const buildIntakePacket = async (data: { templateIds: number[]; clientId?: number; fillable?: boolean }) => {
-    const templates = data.templateIds.map(id => {
+    const allSelected = data.templateIds.map(id => {
       const row = db.prepare('SELECT * FROM intake_form_templates WHERE id = ?').get(id) as any;
       if (!row) throw new Error(`Template ${id} not found`);
       return { ...row, sections: JSON.parse(row.sections || '[]') };
-    });
+    }).sort((a: any, b: any) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+    // Built-in text forms are drawn by PocketChart; uploaded forms are the practice's own PDF.
+    const templates = allSelected.filter((t: any) => !t.pdf_data);
+    const ownPdfs = allSelected.filter((t: any) => !!t.pdf_data);
 
     const practiceInfo = db.prepare('SELECT * FROM practice WHERE id = 1').get() as any || {};
 
@@ -9171,7 +9625,7 @@ function registerIpcHandlers() {
     const brandColorRow = db.prepare("SELECT value FROM settings WHERE key = 'brand_accent_color'").get() as any;
     const brandAccentColor = brandColorRow?.value || null;
 
-    const pdfBytes = await generateIntakePdf({
+    const textPdfBytes = templates.length === 0 ? null : await generateIntakePdf({
       templates,
       practiceInfo: {
         name: practiceInfo.name || '',
@@ -9189,11 +9643,36 @@ function registerIpcHandlers() {
       brandAccentColor,
     });
 
+    let pdfBytes: Uint8Array;
+    if (ownPdfs.length === 0 && textPdfBytes) {
+      pdfBytes = textPdfBytes;
+    } else {
+      // The built-in forms stay together, at the place of the first one in the list.
+      // Boxes the practice has mapped are filled from the chart (checked mappings only).
+      const doctor = clientInfo?.referring_physician_id
+        ? db.prepare('SELECT name, clinic_name, address, city, state, zip, phone FROM physicians WHERE id = ?').get(clientInfo.referring_physician_id) as any
+        : null;
+      const parts: PacketPart[] = ownPdfs.map((t: any) => {
+        const map = t.pdf_map_confirmed ? parseJson<PdfFieldMap>(t.pdf_field_map, {}) : {};
+        return {
+          sortOrder: t.sort_order ?? 0,
+          kind: 'pdf' as const,
+          bytes: new Uint8Array(t.pdf_data),
+          fill: clientInfo && t.pdf_map_confirmed ? buildFieldValues(map, clientInfo, doctor) : undefined,
+          nameBoxes: Object.keys(map).filter((b) => map[b] === 'patient_name' || map[b] === 'last_name'),
+        };
+      });
+      if (textPdfBytes) parts.push({ sortOrder: templates[0].sort_order ?? 0, kind: 'text', bytes: textPdfBytes });
+      pdfBytes = await assembleIntakePacket(parts, clientInfo
+        ? { name: `${clientInfo.first_name || ''} ${clientInfo.last_name || ''}`.trim(), dob: clientInfo.dob }
+        : undefined, { flatten: data.fillable === false });
+    }
+
     const base64Pdf = Buffer.from(pdfBytes).toString('base64');
     const clientName = clientInfo ? `${clientInfo.first_name}_${clientInfo.last_name}` : 'blank';
     const filename = `intake_packet_${clientName}_${new Date().toISOString().slice(0, 10)}.pdf`;
 
-    return { base64Pdf, filename, templates, clientInfo };
+    return { base64Pdf, filename, templates: allSelected.map(({ pdf_data: _pdf, ...t }: any) => t), clientInfo };
   };
 
   safeHandle('intakeForms:generatePdf', async (_event, data: { templateIds: number[]; clientId?: number; fillable?: boolean }) => {
@@ -9302,6 +9781,187 @@ function registerIpcHandlers() {
     return { success: result.success, error: result.error };
   });
 
+  // ── Fax an intake packet to the client ──
+  // Some patients ask for their paperwork by fax. Builds the same packet as print/email
+  // (pre-filled for the client, not fillable: a fax is a picture of the page), adds the
+  // practice's fax cover sheet, sends it through the connected fax service, logs it in the
+  // fax log and audit log, and keeps a copy of what was sent in the client's documents.
+  const ABN_NEEDS_PRACTICE = 'Add your practice name, address and phone in Settings first. They go at the top of the ABN.';
+  /** What the practice typed into the ABN boxes (see abnForm.ts for what stays blank). */
+  type AbnInput = { service: string; reason: string; cost: string; idNumber?: string; additionalInfo?: string };
+
+  /** Medicare ABN (CMS-R-131) filled for one client, flat, ready to fax. */
+  const buildClientAbn = async (clientId: number, abn: AbnInput): Promise<Buffer> => {
+    const client = db.prepare('SELECT first_name, last_name FROM clients WHERE id = ? AND deleted_at IS NULL').get(clientId) as any;
+    if (!client) throw new Error('Client not found');
+    const practice = (db.prepare('SELECT * FROM practice WHERE id = 1').get() as any) || {};
+    if (!String(practice.name || '').trim()) throw new Error(ABN_NEEDS_PRACTICE);
+    const cityLine = [practice.city, practice.state].filter(Boolean).join(', ') + (practice.zip ? ` ${practice.zip}` : '');
+    const bytes = await fillAbn(readAbnTemplate(app.getAppPath()), {
+      patientName: `${client.first_name || ''} ${client.last_name || ''}`.trim(),
+      idNumber: abn.idNumber,
+      notifierLines: [practice.name, practice.address, cityLine, practice.phone].map((l: any) => String(l || '').trim()),
+      service: String(abn.service || ''),
+      reason: String(abn.reason || ''),
+      cost: String(abn.cost || ''),
+      additionalInfo: abn.additionalInfo,
+    });
+    return Buffer.from(bytes);
+  };
+
+  /** Open the filled ABN in the PDF viewer so the practice can check it before sending. */
+  safeHandle('intakeForms:previewAbn', async (_event, args: { clientId: number; abn: AbnInput }) => {
+    const buf = await buildClientAbn(args.clientId, args.abn);
+    const tmpDir = path.join(app.getPath('temp'), 'pocketchart-intake-forms');
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const tmpPath = path.join(tmpDir, `ABN-preview-${args.clientId}-${Date.now()}.pdf`);
+    fs.writeFileSync(tmpPath, buf);
+    const err = await shell.openPath(tmpPath);
+    if (err) throw new Error(err);
+    return true;
+  });
+
+  /** Plain-words problems that would make the ABN invalid (blank boxes, ____ left, an SSN as ID). */
+  safeHandle('intakeForms:checkAbn', (_event, abn: AbnInput) => {
+    const practice = db.prepare('SELECT name FROM practice WHERE id = 1').get() as any;
+    const problems = String(practice?.name || '').trim() ? [] : [ABN_NEEDS_PRACTICE];
+    return problems.concat(abnProblems({
+      service: String(abn?.service || ''), reason: String(abn?.reason || ''), cost: String(abn?.cost || ''), idNumber: abn?.idNumber,
+    }));
+  });
+
+  safeHandle('intakeForms:fax', async (_event, args: {
+    templateIds: number[];
+    clientId: number;
+    faxNumber: string;
+    recipientName?: string;
+    coverNote?: string;
+    /** Save this number as the client's fax number for next time. */
+    saveFaxToClient?: boolean;
+    /** Add Medicare's ABN (CMS-R-131), filled for this client, after the forms. */
+    abn?: AbnInput | null;
+  }) => {
+    const provider = faxRouter.getProvider(); // throws if no fax service is connected
+    if (!args.clientId) throw new Error('Choose a client first');
+    const templateIds = Array.isArray(args.templateIds) ? args.templateIds : [];
+    if (!templateIds.length && !args.abn) throw new Error('No forms selected');
+    if (args.abn) {
+      const problems = abnProblems({ service: String(args.abn.service || ''), reason: String(args.abn.reason || ''), cost: String(args.abn.cost || ''), idNumber: args.abn.idNumber });
+      if (problems.length) throw new Error(`ABN: ${problems[0]}`);
+    }
+    const faxNumber = String(args.faxNumber || '').trim();
+    const digits = faxNumber.replace(/\D/g, '');
+    if (digits.length < 10 || digits.length > 11) throw new Error('Enter a 10-digit fax number');
+
+    const client = db.prepare('SELECT id, first_name, last_name, fax FROM clients WHERE id = ? AND deleted_at IS NULL').get(args.clientId) as any;
+    if (!client) throw new Error('Client not found');
+    const clientName = `${client.first_name || ''} ${client.last_name || ''}`.trim() || 'Patient';
+
+    // The forms (if any), then the ABN (if any), as one document.
+    let formNames: string[] = [];
+    const parts: Buffer[] = [];
+    if (templateIds.length) {
+      const { base64Pdf, templates } = await buildIntakePacket({ templateIds, clientId: args.clientId, fillable: false });
+      parts.push(Buffer.from(base64Pdf, 'base64'));
+      formNames = (templates as any[]).map((t) => t.name).filter(Boolean);
+    }
+    const abnBuffer = args.abn ? await buildClientAbn(args.clientId, args.abn) : null;
+    if (abnBuffer) parts.push(abnBuffer);
+    let packetBuffer = parts[0];
+    if (parts.length > 1) {
+      const merged = await PDFLibDocument.create();
+      for (const part of parts) {
+        const src = await PDFLibDocument.load(part);
+        const pages = await merged.copyPages(src, src.getPageIndices());
+        pages.forEach((pg) => merged.addPage(pg));
+      }
+      packetBuffer = Buffer.from(await merged.save());
+    }
+    const sentLabel = [
+      formNames.length ? `Intake packet: ${formNames.join(', ')}` : '',
+      abnBuffer ? 'Medicare ABN (CMS-R-131)' : '',
+    ].filter(Boolean).join(' + ');
+
+    let packetPages = 1;
+    try { packetPages = (await PDFLibDocument.load(packetBuffer)).getPageCount(); } catch { /* keep 1 */ }
+
+    const practice = db.prepare('SELECT * FROM practice WHERE id = 1').get() as any;
+    const coverNote = String(args.coverNote || '').trim().slice(0, 600);
+    const coverBuffer = buildFaxCoverPage({
+      practice,
+      recipientName: (args.recipientName || '').trim() || clientName,
+      recipientFax: faxNumber,
+      clientName,
+      documentLabel: formNames.length ? (abnBuffer ? 'Intake Packet and Medicare ABN' : 'Intake Packet') : 'Medicare ABN',
+      totalPages: packetPages + 1,
+      practiceFax: faxRouter.getProviderFaxNumber(),
+      note: coverNote,
+    });
+    const finalBuffer = await mergePdfs(coverBuffer, packetBuffer);
+    const fileName = `${formNames.length ? 'Intake_Packet' : 'ABN'}_${clientName.replace(/[^\w]+/g, '_')}_${new Date().toISOString().slice(0, 10)}.pdf`;
+
+    const result = await provider.sendFax({
+      toFaxNumber: faxNumber,
+      files: [{ fileName, contentBase64: finalBuffer.toString('base64') }],
+      senderName: practice?.name || '',
+    });
+    if (!result.success) {
+      auditLog({ actionType: 'intake_fax_failed', entityType: 'client', entityId: args.clientId, clientId: args.clientId, detail: { fax: faxNumber, forms: formNames, abn: abnBuffer ? true : undefined, error: result.error || undefined } });
+      throw new Error(result.error || 'Failed to send fax');
+    }
+
+    // Keep the exact copy that went out (cover sheet included) in the client's documents.
+    let documentId: number | null = null;
+    try {
+      const clientDocsDir = path.join(getDataPath(), 'documents', String(args.clientId));
+      fs.mkdirSync(clientDocsDir, { recursive: true });
+      const uuidName = `${uuidv4()}.pdf`;
+      fs.writeFileSync(path.join(clientDocsDir, uuidName), finalBuffer);
+      const docResult = db.prepare(`
+        INSERT INTO client_documents (client_id, filename, original_name, file_type, file_size, category, notes)
+        VALUES (?, ?, ?, 'pdf', ?, 'correspondence', ?)
+      `).run(args.clientId, uuidName, fileName, finalBuffer.length, `Faxed to the client at ${faxNumber}: ${sentLabel}`);
+      documentId = Number(docResult.lastInsertRowid);
+      // Medicare: keep the unsigned ABN on file while waiting for the signed one.
+      if (abnBuffer) {
+        const abnName = `${uuidv4()}.pdf`;
+        fs.writeFileSync(path.join(clientDocsDir, abnName), abnBuffer);
+        db.prepare(`
+          INSERT INTO client_documents (client_id, filename, original_name, file_type, file_size, category, notes)
+          VALUES (?, ?, ?, 'pdf', ?, 'correspondence', ?)
+        `).run(args.clientId, abnName, `ABN_unsigned_${clientName.replace(/[^\w]+/g, '_')}_${new Date().toISOString().slice(0, 10)}.pdf`, abnBuffer.length,
+          `Medicare ABN (CMS-R-131) faxed unsigned to ${faxNumber}. Waiting for the signed copy. Keep the signed ABN for 5 years.`);
+      }
+    } catch (err) {
+      console.error('[IntakeFax] Sent, but could not keep a copy in the chart:', err);
+    }
+
+    const insertResult = db.prepare(`
+      INSERT INTO fax_log (direction, client_id, physician_id, fax_number, document_id, srfax_id, provider_fax_id, fax_provider, status, pages, sent_at,
+        return_expected, sent_label, abn_included)
+      VALUES ('outbound', ?, NULL, ?, ?, ?, ?, ?, 'queued', ?, datetime('now', 'localtime'), 1, ?, ?)
+    `).run(args.clientId, faxNumber, documentId, result.faxId, result.faxId, faxRouter.getProviderType() || '', packetPages + 1, sentLabel, abnBuffer ? 1 : 0);
+    const faxLogId = Number(insertResult.lastInsertRowid);
+
+    auditLog({
+      actionType: 'intake_faxed',
+      entityType: 'fax',
+      entityId: faxLogId,
+      clientId: args.clientId,
+      detail: {
+        fax: faxNumber, forms: formNames, pages: packetPages + 1, note: coverNote || undefined,
+        abn: args.abn ? { service: args.abn.service, reason: args.abn.reason, cost: args.abn.cost } : undefined,
+      },
+    });
+
+    if (args.saveFaxToClient && (client.fax || '') !== faxNumber) {
+      db.prepare('UPDATE clients SET fax = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(faxNumber, args.clientId);
+      auditLog({ actionType: 'client_modified', entityType: 'client', entityId: args.clientId, clientId: args.clientId, detail: { fields_changed: ['fax'] } });
+    }
+
+    return db.prepare('SELECT * FROM fax_log WHERE id = ?').get(faxLogId);
+  });
+
   // Intake email template config (Settings → Intake Email). Subject + body are plain text
   // with {merge} fields; the HTML shell + attachment are added at send time.
   safeHandle('intakeEmail:getConfig', () => {
@@ -9358,7 +10018,9 @@ function registerIpcHandlers() {
     } else {
       const docRecord = db.prepare('SELECT * FROM client_documents WHERE id = ?').get(docId) as any;
       if (!docRecord) throw new Error('Document not found');
-      const docPath = path.join(getDataPath(), 'documents', docRecord.filename);
+      // Chart documents live under documents/<client id>/ (see documents:open); older code wrote some flat.
+      const inClientDir = path.join(getDataPath(), 'documents', String(docRecord.client_id), docRecord.filename);
+      const docPath = fs.existsSync(inClientDir) ? inClientDir : path.join(getDataPath(), 'documents', docRecord.filename);
       if (!fs.existsSync(docPath)) throw new Error('Document file not found on disk');
       const buffer = fs.readFileSync(docPath);
       return { buffer, label: docRecord.category?.replace(/_/g, ' ') || 'Document', fileName: docRecord.original_name || docRecord.filename, clientName: '' };
@@ -9374,8 +10036,11 @@ function registerIpcHandlers() {
     clientId?: number;
     requestSignature?: boolean;
     recipientName?: string;
+    /** A short note from the sender, printed on the cover sheet. */
+    coverNote?: string;
   }) => {
     const provider = faxRouter.getProvider(); // Throws if not configured
+    const coverNote = String(data.coverNote || '').trim().slice(0, 600);
 
     const practice = db.prepare('SELECT * FROM practice WHERE id = 1').get() as any;
     let clientName = 'Patient';
@@ -9465,6 +10130,7 @@ function registerIpcHandlers() {
       totalPages: docPageCount + 1, // +1 for cover page
       requestSignature: data.requestSignature,
       practiceFax,
+      note: coverNote,
     });
 
     // Merge cover page + document(s) into single PDF
@@ -9508,6 +10174,11 @@ function registerIpcHandlers() {
       currentProviderType
     );
 
+    // Keep what the cover sheet said with the record of the fax.
+    if (coverNote) {
+      auditLog({ actionType: 'fax_cover_note', entityType: 'fax', entityId: Number(insertResult.lastInsertRowid), clientId: data.clientId || null, detail: { note: coverNote } });
+    }
+
     return db.prepare('SELECT * FROM fax_log WHERE id = ?').get(insertResult.lastInsertRowid);
   });
 
@@ -9530,6 +10201,101 @@ function registerIpcHandlers() {
       WHERE fl.direction = 'inbound'
       ORDER BY fl.created_at DESC
     `).all();
+  });
+
+  /**
+   * Dashboard "Faxes out": everything faxed in the last `days` days, plus anything still waiting
+   * to come back signed (up to 120 days). "Back" means marked by hand, or a returned fax was
+   * filed to the chart and linked to this send.
+   */
+  safeHandle('fax:listTracked', (_event, opts?: { days?: number }) => {
+    const days = Math.max(1, Math.min(365, Number(opts?.days) || 30));
+    return db.prepare(`
+      SELECT fl.id, fl.client_id, fl.physician_id, fl.fax_number, fl.status, fl.pages, fl.error_message,
+        fl.sent_at, fl.created_at, fl.eval_id, fl.note_id, fl.document_id,
+        COALESCE(fl.return_expected, 0) AS return_expected, fl.returned_at, COALESCE(fl.return_note, '') AS return_note,
+        COALESCE(fl.sent_label, '') AS sent_label, COALESCE(fl.abn_included, 0) AS abn_included,
+        TRIM(COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, '')) AS client_name,
+        p.name AS physician_name,
+        cd.original_name AS document_name,
+        e.eval_type, n.note_type,
+        (SELECT MIN(COALESCE(inb.received_at, inb.created_at)) FROM fax_log inb
+          WHERE inb.linked_outbound_fax_id = fl.id AND inb.direction = 'inbound') AS received_back_at,
+        (SELECT COUNT(*) FROM fax_log r WHERE r.direction = 'outbound' AND r.id > fl.id
+          AND r.document_id = fl.document_id AND r.fax_number = fl.fax_number) AS resent
+      FROM fax_log fl
+      LEFT JOIN clients c ON fl.client_id = c.id
+      LEFT JOIN physicians p ON fl.physician_id = p.id
+      LEFT JOIN client_documents cd ON fl.document_id = cd.id
+      LEFT JOIN evaluations e ON e.id = fl.eval_id
+      LEFT JOIN notes n ON n.id = fl.note_id
+      WHERE fl.direction = 'outbound'
+        AND (
+          COALESCE(fl.sent_at, fl.created_at) >= datetime('now', 'localtime', ?)
+          OR (COALESCE(fl.return_expected, 0) = 1 AND fl.returned_at IS NULL AND fl.status != 'failed'
+              AND COALESCE(fl.sent_at, fl.created_at) >= datetime('now', 'localtime', '-120 days'))
+        )
+      ORDER BY COALESCE(fl.sent_at, fl.created_at) DESC
+      LIMIT 200
+    `).all(`-${days} days`);
+  });
+
+  /** "Got it": the signed copy came back some other way (in person, mail, email). Undo with returned=false. */
+  safeHandle('fax:markReturned', (_event, args: { faxLogId: number; returned: boolean; note?: string }) => {
+    const row = db.prepare("SELECT id, client_id FROM fax_log WHERE id = ? AND direction = 'outbound'").get(args.faxLogId) as any;
+    if (!row) throw new Error('Fax not found');
+    if (args.returned) {
+      db.prepare("UPDATE fax_log SET returned_at = datetime('now', 'localtime'), return_note = ? WHERE id = ?")
+        .run(String(args.note || '').trim().slice(0, 300), args.faxLogId);
+    } else {
+      db.prepare("UPDATE fax_log SET returned_at = NULL, return_note = '' WHERE id = ?").run(args.faxLogId);
+    }
+    auditLog({
+      actionType: args.returned ? 'fax_marked_returned' : 'fax_unmarked_returned',
+      entityType: 'fax', entityId: args.faxLogId, clientId: row.client_id ?? undefined,
+      detail: args.returned && args.note ? { note: String(args.note).slice(0, 300) } : undefined,
+    });
+    return db.prepare('SELECT * FROM fax_log WHERE id = ?').get(args.faxLogId);
+  });
+
+  /**
+   * Send a failed fax again, exactly as it went out the first time (the copy kept in the
+   * client's documents, cover sheet included). Only faxes that kept such a copy can be retried here.
+   */
+  safeHandle('fax:retry', async (_event, faxLogId: number) => {
+    const provider = faxRouter.getProvider();
+    const row = db.prepare("SELECT * FROM fax_log WHERE id = ? AND direction = 'outbound'").get(faxLogId) as any;
+    if (!row) throw new Error('Fax not found');
+    if (row.status !== 'failed') throw new Error('Only a failed fax can be sent again');
+    if (!row.document_id || !row.return_expected) throw new Error('Send this one again from the Fax Center');
+    const doc = db.prepare('SELECT client_id, filename, original_name FROM client_documents WHERE id = ?').get(row.document_id) as any;
+    if (!doc) throw new Error('The copy of this fax is no longer in the chart');
+    const nested = path.join(getDataPath(), 'documents', String(doc.client_id), doc.filename);
+    const filePath = fs.existsSync(nested) ? nested : path.join(getDataPath(), 'documents', doc.filename);
+    if (!fs.existsSync(filePath)) throw new Error('The copy of this fax is no longer in the chart');
+    const buf = fs.readFileSync(filePath);
+    const practice = db.prepare('SELECT name FROM practice WHERE id = 1').get() as any;
+    const result = await provider.sendFax({
+      toFaxNumber: row.fax_number,
+      files: [{ fileName: doc.original_name || 'fax.pdf', contentBase64: buf.toString('base64') }],
+      senderName: practice?.name || '',
+    });
+    if (!result.success) {
+      auditLog({ actionType: 'fax_retry_failed', entityType: 'fax', entityId: faxLogId, clientId: row.client_id ?? undefined, detail: { fax: row.fax_number, error: result.error || undefined } });
+      throw new Error(result.error || 'Failed to send fax');
+    }
+    const ins = db.prepare(`
+      INSERT INTO fax_log (direction, client_id, physician_id, fax_number, document_id, srfax_id, provider_fax_id, fax_provider, status, pages, sent_at,
+        return_expected, sent_label, abn_included, eval_id, note_id)
+      VALUES ('outbound', ?, ?, ?, ?, ?, ?, ?, 'queued', ?, datetime('now', 'localtime'), ?, ?, ?, ?, ?)
+    `).run(row.client_id, row.physician_id, row.fax_number, row.document_id, result.faxId, result.faxId, faxRouter.getProviderType() || '',
+      row.pages || 0, row.return_expected || 0, row.sent_label || '', row.abn_included || 0, row.eval_id ?? null, row.note_id ?? null);
+    const newId = Number(ins.lastInsertRowid);
+    // The failed attempt stays in the log but stops showing as something to act on.
+    db.prepare("UPDATE fax_log SET error_message = TRIM(COALESCE(error_message, '') || ' (sent again)') WHERE id = ?").run(faxLogId);
+    db.prepare("UPDATE fax_log SET return_expected = 0 WHERE id = ?").run(faxLogId);
+    auditLog({ actionType: 'fax_retried', entityType: 'fax', entityId: newId, clientId: row.client_id ?? undefined, detail: { fax: row.fax_number, retry_of: faxLogId } });
+    return db.prepare('SELECT * FROM fax_log WHERE id = ?').get(newId);
   });
 
   safeHandle('fax:listOutbox', () => {
@@ -9600,9 +10366,23 @@ function registerIpcHandlers() {
     const fileSize = fs.statSync(destPath).size;
 
     // 3. Create client_documents record
-    const dateStr = faxEntry.received_at || faxEntry.created_at || '';
-    const datePart = dateStr ? dateStr.split('T')[0] : new Date().toISOString().split('T')[0];
-    const originalName = `Received_Fax_${(faxEntry.fax_number || 'unknown').replace(/\D/g, '')}_${datePart}.pdf`;
+    // Named for what we were waiting on, so the chart says what the file is.
+    const awaited = data.linkToOutboundFaxId
+      ? db.prepare(`
+          SELECT ob.eval_id, ob.note_id, ob.sent_label, ob.abn_included,
+                 e.eval_type, e.eval_date, n.note_type, n.date_of_service AS note_date
+          FROM fax_log ob
+          LEFT JOIN evaluations e ON e.id = ob.eval_id
+          LEFT JOIN notes n ON n.id = ob.note_id
+          WHERE ob.id = ?
+        `).get(data.linkToOutboundFaxId) as any
+      : null;
+    const originalName = receivedFaxName({
+      awaited,
+      category: data.category,
+      faxNumber: faxEntry.fax_number,
+      receivedAt: faxEntry.received_at || faxEntry.created_at,
+    });
 
     const docResult = db.prepare(`
       INSERT INTO client_documents (client_id, filename, original_name, file_type, file_size, category)
@@ -9622,6 +10402,10 @@ function registerIpcHandlers() {
           linked_outbound_fax_id = ?, status = 'matched'
         WHERE id = ?
       `).run(docResult.lastInsertRowid, data.clientId, data.linkToOutboundFaxId, data.faxLogId);
+      db.prepare(`
+        UPDATE fax_log SET returned_at = COALESCE(returned_at, datetime('now', 'localtime'))
+        WHERE id = ? AND COALESCE(return_expected, 0) = 1
+      `).run(data.linkToOutboundFaxId);
     } else {
       db.prepare(`
         UPDATE fax_log SET document_id = ?, client_id = ?, matched_confidence = 'exact', status = 'matched'
@@ -9701,6 +10485,7 @@ function registerIpcHandlers() {
 
     const outbound = db.prepare(`
       SELECT ob.id, ob.fax_number, ob.sent_at, ob.created_at, ob.client_id, ob.eval_id, ob.note_id, ob.status,
+             ob.sent_label, COALESCE(ob.abn_included, 0) AS abn_included,
              c.first_name, c.last_name,
              p.name AS physician_name,
              e.eval_date, e.eval_type,
@@ -9712,7 +10497,8 @@ function registerIpcHandlers() {
       LEFT JOIN evaluations e ON e.id = ob.eval_id
       LEFT JOIN notes n ON n.id = ob.note_id
       WHERE ob.direction = 'outbound' AND ob.status != 'failed'
-        AND (ob.eval_id IS NOT NULL OR ob.note_id IS NOT NULL)
+        AND (ob.eval_id IS NOT NULL OR ob.note_id IS NOT NULL
+             OR (COALESCE(ob.return_expected, 0) = 1 AND ob.returned_at IS NULL))
     `).all() as any[];
     const awaiting = outbound.filter(o => !o.received_back);
     if (awaiting.length === 0) return [];
@@ -9734,7 +10520,11 @@ function registerIpcHandlers() {
         .map(o => {
           let label: string;
           let suggestedCategory: string;
-          if (o.eval_id) {
+          if (!o.eval_id && !o.note_id) {
+            // Intake packet and/or ABN faxed to the client, coming back signed.
+            label = `${o.abn_included && !String(o.sent_label || '').startsWith('Intake') ? 'Signed Medicare ABN' : o.abn_included ? 'Signed intake packet and ABN' : 'Signed intake packet'}`;
+            suggestedCategory = 'intake_form';
+          } else if (o.eval_id) {
             const kind = o.eval_type === 'reassessment' ? 'Recertification' : o.eval_type === 'discharge' ? 'Discharge' : 'Initial';
             label = `${kind} evaluation (${fmt(o.eval_date)})`;
             suggestedCategory = o.eval_type === 'reassessment' ? 'recertification' : 'signed_poc';
@@ -9743,7 +10533,7 @@ function registerIpcHandlers() {
             label = `${kind} (${fmt(o.note_date)})`;
             suggestedCategory = o.note_type === 'recertification' ? 'recertification' : o.note_type === 'progress_report' ? 'signed_poc' : 'correspondence';
           }
-          const catLabels: Record<string, string> = { signed_poc: 'Signed Plan of Care', recertification: 'Recertification', correspondence: 'Correspondence' };
+          const catLabels: Record<string, string> = { signed_poc: 'Signed Plan of Care', recertification: 'Recertification', correspondence: 'Correspondence', intake_form: 'Intake / Consent Forms' };
           return {
             outboundFaxId: o.id,
             clientId: o.client_id,
@@ -12464,8 +13254,10 @@ function buildFaxCoverPage(options: {
   totalPages: number; // including cover
   requestSignature?: boolean;
   practiceFax?: string;
+  /** A short note from the sender, printed in its own box. */
+  note?: string;
 }): Buffer {
-  const { practice, recipientName, recipientFax, clientName, documentLabel, totalPages, requestSignature, practiceFax } = options;
+  const { practice, recipientName, recipientFax, clientName, documentLabel, totalPages, requestSignature, practiceFax, note } = options;
   const doc = new jsPDF({ unit: 'pt', format: 'letter' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const marginLeft = 54;
@@ -12539,6 +13331,32 @@ function buildFaxCoverPage(options: {
   doc.setDrawColor(210, 216, 224);
   doc.line(marginLeft, y, marginLeft + maxWidth, y);
   y += 20;
+
+  // -- Note from the sender (optional) --
+  // The PDF's built-in font covers Latin-1 only, so typographic quotes and dashes are made plain.
+  const noteText = String(note || '')
+    .replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[\u2013\u2014]/g, '-').replace(/\u2026/g, '...')
+    .replace(/[^\x09\x0A\x20-\x7E\xA0-\xFF]/g, '')
+    .trim();
+  if (noteText) {
+    doc.setFontSize(10.5);
+    doc.setFont('helvetica', 'normal');
+    const noteLines: string[] = doc.splitTextToSize(noteText, maxWidth - 28);
+    const boxH = 30 + noteLines.length * 14 + 8;
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(44, 82, 130);
+    doc.setLineWidth(1.2);
+    doc.roundedRect(marginLeft, y, maxWidth, boxH, 4, 4, 'FD');
+    doc.setFontSize(11);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(44, 82, 130);
+    doc.text('NOTE FROM SENDER', marginLeft + 14, y + 19);
+    doc.setFontSize(10.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(51, 51, 51);
+    doc.text(noteLines, marginLeft + 14, y + 36);
+    y += boxH + 16;
+  }
 
   // -- Request Signature action box (conditional) --
   if (requestSignature) {

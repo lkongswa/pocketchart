@@ -1,48 +1,49 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
+import { PickButton, fieldClass } from './PickButton';
 
 interface FreqDurationEditorProps {
-  issueId: string;
-  currentValue: string;
-  onChange: (issueId: string, value: string) => void;
+  onChange: (value: string) => void;
 }
 
-export function FreqDurationEditor({ issueId, currentValue, onChange }: FreqDurationEditorProps) {
-  const [freq, setFreq] = useState<number>(0);
-  const [dur, setDur] = useState<number>(0);
+const FREQ = [1, 2, 3];
+const WEEKS = [4, 8, 12];
 
-  useEffect(() => {
-    if (freq > 0 && dur > 0) {
-      onChange(issueId, `${freq}x/week for ${dur} weeks`);
-    } else if (freq > 0) {
-      onChange(issueId, `${freq}x/week`);
-    }
-  }, [freq, dur]);
+/** Times a week and number of weeks, as the same one-tap choices the eval form has. */
+export function FreqDurationEditor({ onChange }: FreqDurationEditorProps) {
+  const [freq, setFreq] = useState(0);
+  const [weeks, setWeeks] = useState(0);
+
+  const set = (f: number, w: number) => {
+    setFreq(f);
+    setWeeks(w);
+    onChange(f > 0 && w > 0 ? `${f}x/week for ${w} weeks` : f > 0 ? `${f}x/week` : w > 0 ? `${w} weeks` : '');
+  };
 
   return (
-    <div className="mt-2 mb-1 flex items-center gap-3">
-      <div className="flex items-center gap-1.5">
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+      <div className="flex items-center gap-2">
+        {FREQ.map((f) => (
+          <PickButton key={f} active={freq === f} onClick={() => set(f, weeks)}>{f}x</PickButton>
+        ))}
         <input
-          type="number"
-          className="text-sm px-2 py-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-blue-400 w-16 text-center"
-          min="1"
-          max="7"
-          value={freq || ''}
-          onChange={(e) => setFreq(parseInt(e.target.value) || 0)}
-          placeholder="#"
+          type="number" min={1} max={7} placeholder="Other" aria-label="Other times per week"
+          className={`w-20 text-center ${fieldClass}`}
+          value={freq > 0 && !FREQ.includes(freq) ? freq : ''}
+          onChange={(e) => set(parseInt(e.target.value, 10) || 0, weeks)}
         />
-        <span className="text-sm text-[var(--color-text-secondary)]">x/week for</span>
+        <span className="text-xs text-[var(--color-text-secondary)]">a week</span>
       </div>
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-2">
+        {WEEKS.map((w) => (
+          <PickButton key={w} active={weeks === w} onClick={() => set(freq, w)}>{w} wks</PickButton>
+        ))}
         <input
-          type="number"
-          className="text-sm px-2 py-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-blue-400 w-16 text-center"
-          min="1"
-          max="52"
-          value={dur || ''}
-          onChange={(e) => setDur(parseInt(e.target.value) || 0)}
-          placeholder="#"
+          type="number" min={1} max={52} placeholder="Other" aria-label="Other number of weeks"
+          className={`w-20 text-center ${fieldClass}`}
+          value={weeks > 0 && !WEEKS.includes(weeks) ? weeks : ''}
+          onChange={(e) => set(freq, parseInt(e.target.value, 10) || 0)}
         />
-        <span className="text-sm text-[var(--color-text-secondary)]">weeks</span>
+        <span className="text-xs text-[var(--color-text-secondary)]">weeks</span>
       </div>
     </div>
   );

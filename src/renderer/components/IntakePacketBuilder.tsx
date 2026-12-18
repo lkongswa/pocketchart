@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { X, FileText, Download, Printer, User, Mail, Send } from 'lucide-react';
 import type { IntakeFormTemplate, Client } from '../../shared/types';
+import IntakeFaxModal from './IntakeFaxModal';
 
 interface IntakePacketBuilderProps {
   isOpen: boolean;
@@ -18,6 +19,7 @@ export default function IntakePacketBuilder({ isOpen, onClose, templates }: Inta
   const [generating, setGenerating] = useState(false);
   const [previewPdf, setPreviewPdf] = useState<string | null>(null);
   const [clientSearch, setClientSearch] = useState('');
+  const [faxing, setFaxing] = useState(false);
 
   // Email-packet dialog state (mirrors the invoice email dialog)
   const [emailing, setEmailing] = useState(false);
@@ -39,6 +41,7 @@ export default function IntakePacketBuilder({ isOpen, onClose, templates }: Inta
       setClientSearch('');
       setEmailing(false);
       setEmailSentTo(null);
+      setFaxing(false);
     }
   }, [isOpen, templates]);
 
@@ -177,11 +180,14 @@ export default function IntakePacketBuilder({ isOpen, onClose, templates }: Inta
                     onChange={() => toggleTemplate(tmpl.id)}
                     className="rounded border-gray-300 text-teal-600"
                   />
-                  <FileText size={14} className="text-teal-600 shrink-0" />
+                  <FileText size={14} className={`${tmpl.pdf_filename ? 'text-violet-600' : 'text-teal-600'} shrink-0`} />
                   <div className="flex-1 min-w-0">
                     <div className="text-sm font-medium">{tmpl.name}</div>
                     <div className="text-xs text-[var(--color-text-secondary)]">{tmpl.description}</div>
                   </div>
+                  {!tmpl.is_active && (
+                    <span className="text-[10px] text-[var(--color-text-tertiary)] whitespace-nowrap" title="Switched off in Intake Forms: not in packets unless you tick it here">off</span>
+                  )}
                 </label>
               ))}
             </div>
@@ -265,6 +271,17 @@ export default function IntakePacketBuilder({ isOpen, onClose, templates }: Inta
             <button
               type="button"
               className="btn-secondary flex items-center gap-2"
+              onClick={() => setFaxing(true)}
+              disabled={selectedIds.length === 0 || !selectedClientId}
+              title={selectedClientId ? 'Fax these forms to the client' : 'Choose a client in step 2 to fax'}
+              data-testid="packet-fax"
+            >
+              <Printer size={14} />
+              Fax
+            </button>
+            <button
+              type="button"
+              className="btn-secondary flex items-center gap-2"
               onClick={openEmail}
               disabled={selectedIds.length === 0}
               title="Email these forms to a client"
@@ -294,6 +311,20 @@ export default function IntakePacketBuilder({ isOpen, onClose, templates }: Inta
           </div>
         </div>
       </div>
+
+      {faxing && selectedClientId && (() => {
+        const c = clients.find(cl => cl.id === selectedClientId);
+        return (
+          <IntakeFaxModal
+            isOpen={faxing}
+            onClose={() => setFaxing(false)}
+            clientId={selectedClientId}
+            clientName={c ? `${c.first_name} ${c.last_name}` : 'Client'}
+            clientFax={c?.fax || ''}
+            initialTemplateIds={selectedIds}
+          />
+        );
+      })()}
 
       {/* Email dialog */}
       {emailing && (

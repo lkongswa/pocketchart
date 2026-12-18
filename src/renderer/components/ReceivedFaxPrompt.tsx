@@ -6,7 +6,7 @@ interface Props {
   suggestion: InboundFaxSuggestion;
   /** How many more are waiting behind this one (for the "1 of 3" hint). */
   remaining: number;
-  onFiled: (info: { clientName: string; label: string }) => void;
+  onFiled: (info: { clientId: number; clientName: string; label: string }) => void;
   onNotThis: () => void;
   onLater: () => void;
 }
@@ -71,7 +71,7 @@ export default function ReceivedFaxPrompt({ suggestion, remaining, onFiled, onNo
         category: chosen.suggestedCategory,
         linkToOutboundFaxId: chosen.outboundFaxId,
       });
-      onFiled({ clientName: chosen.clientName, label: chosen.label });
+      onFiled({ clientId: chosen.clientId, clientName: chosen.clientName, label: chosen.label });
     } catch (err: any) {
       setError(cleanIpcError(err, 'Could not file the fax to the chart.'));
     } finally {
@@ -81,7 +81,8 @@ export default function ReceivedFaxPrompt({ suggestion, remaining, onFiled, onNo
 
   return (
     <div className="fixed inset-0 z-[9000] flex items-center justify-center">
-      <div className="absolute inset-0 bg-black/40" onClick={onLater} />
+      {/* No click-away: coming back from the PDF preview, a stray click would drop the fax unfiled. */}
+      <div className="absolute inset-0 bg-black/40" />
       <div className="relative bg-white rounded-xl shadow-xl w-full max-w-lg mx-4">
         <div className="flex items-start justify-between px-6 py-4 border-b">
           <div className="flex items-center gap-3">
@@ -110,7 +111,7 @@ export default function ReceivedFaxPrompt({ suggestion, remaining, onFiled, onNo
           )}
 
           <p className="text-sm text-[var(--color-text)]">
-            The caller ID matches a number you faxed a document to that is still waiting on a physician signature.
+            The caller ID matches a number you faxed a document to that is still waiting to come back signed.
             {suggestion.candidates.length > 1 ? ' Which one might this be the signed copy of?' : ' It may be the signed copy.'}
           </p>
           <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
@@ -140,7 +141,7 @@ export default function ReceivedFaxPrompt({ suggestion, remaining, onFiled, onNo
 
           <p className="text-xs text-[var(--color-text-secondary)]">
             Filing saves the PDF to {chosen?.clientName || 'the client'}'s chart as <span className="font-medium">{chosen?.suggestedCategoryLabel}</span>,
-            links it to the original send, and marks the physician signature as received.
+            links it to the original send, and marks {chosen?.suggestedCategory === 'intake_form' ? 'it as back' : 'the physician signature as received'}.
           </p>
         </div>
 

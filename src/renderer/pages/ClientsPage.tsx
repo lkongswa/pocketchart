@@ -9,6 +9,7 @@ import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu';
 import { useTrialGuard } from '../hooks/useTrialGuard';
 import { useLocalPreference } from '../hooks/useLocalPreference';
 import { useTier } from '../hooks/useTier';
+import { dxProblems, dxProblemText } from '../../shared/dxCheck';
 
 const statusBadgeClass: Record<ClientStatus, string> = {
   active: 'badge-active',
@@ -366,6 +367,14 @@ const ClientsPage: React.FC = () => {
                   </td>
                   <td className="table-cell text-[var(--color-text-secondary)]">
                     {client.primary_dx_description || client.primary_dx_code || '--'}
+                    {client.status !== 'discharged' && dxProblems(client).length > 0 && (
+                      <span
+                        className="ml-2 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-medium whitespace-nowrap"
+                        title={`${dxProblems(client).map(dxProblemText).join('. ')}. Open the chart to fix it.`}
+                      >
+                        Check dx code
+                      </span>
+                    )}
                   </td>
                   <td className="table-cell">
                     <span className={statusBadgeClass[client.status]}>
@@ -459,14 +468,20 @@ const ClientsPage: React.FC = () => {
                   <tr
                     key={p.id}
                     className="group border-b border-[var(--color-border)] last:border-b-0 hover:bg-gray-50/50 cursor-pointer transition-colors"
-                    onClick={() => navigate(`/entities/${p.entity_id}`)}
+                    onClick={() => navigate(`/contract-patients/${p.id}`)}
+                    title="Open this patient's chart"
                   >
                     <td className="table-cell font-medium">{p.name}</td>
                     <td className="table-cell font-mono text-[var(--color-text-secondary)] text-xs">{p.mrn || '--'}</td>
                     <td className="table-cell">
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-50 text-purple-700 text-xs font-medium">
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-50 text-purple-700 text-xs font-medium hover:bg-purple-100 transition-colors"
+                        title="Open this agency's contract page"
+                        onClick={(e) => { e.stopPropagation(); navigate(`/entities/${p.entity_id}`); }}
+                      >
                         <Building2 size={11} /> {p.entity_name || '—'}
-                      </span>
+                      </button>
                     </td>
                     <td className="table-cell text-[var(--color-text-secondary)] text-sm">{p.phone || '--'}</td>
                     <td className="table-cell text-[var(--color-text-secondary)] text-sm">{formatVisitDate(p.last_visit_date)}</td>
@@ -507,8 +522,8 @@ const ClientsPage: React.FC = () => {
                         </button>
                         <button
                           className="btn-ghost p-1.5"
-                          title="View contract"
-                          onClick={(e) => { e.stopPropagation(); navigate(`/entities/${p.entity_id}`); }}
+                          title="Open chart"
+                          onClick={(e) => { e.stopPropagation(); navigate(`/contract-patients/${p.id}`); }}
                         >
                           <Eye size={14} />
                         </button>

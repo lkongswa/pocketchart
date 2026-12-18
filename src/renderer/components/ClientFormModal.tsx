@@ -105,6 +105,7 @@ interface FormData {
   last_name: string;
   dob: string;
   phone: string;
+  fax: string;
   email: string;
   additional_emails: ClientEmail[];
   address: string;
@@ -160,6 +161,7 @@ const emptyForm: FormData = {
   last_name: '',
   dob: '',
   phone: '',
+  fax: '',
   email: '',
   additional_emails: [],
   address: '',
@@ -253,6 +255,7 @@ const ClientFormModal: React.FC<ClientFormModalProps> = ({
         last_name: client.last_name,
         dob: client.dob,
         phone: client.phone,
+        fax: client.fax || '',
         email: client.email,
         additional_emails: parseClientEmails(client.additional_emails),
         address: client.address,
@@ -614,6 +617,18 @@ const ClientFormModal: React.FC<ClientFormModalProps> = ({
                   value={form.phone}
                   onChange={handleChange}
                   placeholder="(555) 123-4567"
+                />
+              </div>
+              <div>
+                <label className="label" htmlFor="fax">Fax <span className="text-xs text-[var(--color-text-secondary)] font-normal">(optional)</span></label>
+                <input
+                  id="fax"
+                  name="fax"
+                  type="tel"
+                  className="input"
+                  value={form.fax}
+                  onChange={handleChange}
+                  placeholder="If the client gets paperwork by fax"
                 />
               </div>
               <div>

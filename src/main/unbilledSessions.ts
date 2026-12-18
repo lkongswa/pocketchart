@@ -22,7 +22,11 @@ export interface UnbilledSession {
   appt_status: string | null;  // 'scheduled' = never marked done
   note_type: string | null;
   cpt_lines: Array<{ code: string; units: number }>; // from the note; empty for calendar-only
+  payer_type: 'insurance' | 'private' | null;        // as stored on the note, else the appointment; null = follows the patient
 }
+
+const payerOf = (v: unknown): 'insurance' | 'private' | null =>
+  v === 'insurance' || v === 'private' ? v : null;
 
 const LIVE_INVOICE = "i.status != 'void' AND i.deleted_at IS NULL";
 
@@ -58,7 +62,7 @@ export function listUnbilledSessions(db: any, clientId: number): { sessions: Unb
   `).all() as any[]).map((r) => r.id));
 
   const notes = (db.prepare(`
-    SELECT id, date_of_service, note_type, signed_at, cpt_code, cpt_codes, units, entity_id
+    SELECT id, date_of_service, note_type, signed_at, cpt_code, cpt_codes, units, entity_id, payer_type
     FROM notes
     WHERE client_id = ? AND deleted_at IS NULL AND (entity_id IS NULL)
       AND date_of_service IS NOT NULL AND date_of_service != '' AND date_of_service <= ?
@@ -68,7 +72,7 @@ export function listUnbilledSessions(db: any, clientId: number): { sessions: Unb
     .filter((n) => !(n.note_type === 'discharge' && noteCptLines(n).length === 0));
 
   const appts = db.prepare(`
-    SELECT id, scheduled_date, scheduled_time, status, note_id
+    SELECT id, scheduled_date, scheduled_time, status, note_id, payer_type
     FROM appointments
     WHERE client_id = ? AND deleted_at IS NULL AND entity_id IS NULL AND evaluation_id IS NULL
       AND status IN ('completed', 'scheduled') AND scheduled_date <= ?
@@ -89,7 +93,16 @@ export function listUnbilledSessions(db: any, clientId: number): { sessions: Unb
     appt_status: a?.status ?? null,
     note_type: n.note_type || null,
     cpt_lines: noteCptLines(n),
+    payer_type: payerOf(n.payer_type) ?? payerOf(a?.payer_type),
   });
+
+  // A side note for this appointment: an unlinked note on the same date. A patient can have two
+  // visits in one day (one for insurance, one private pay), so prefer the note with the same payer.
+  const sameDayNote = (a: any): any | undefined => {
+    const sameDay = notes.filter((n) => unusedNotes.has(n.id) && n.date_of_service === a.scheduled_date);
+    const isPrivate = (v: unknown) => payerOf(v) === 'private';
+    return sameDay.find((n) => isPrivate(n.payer_type) === isPrivate(a.payer_type)) ?? sameDay[0];
+  };
 
   // Pass 1: appointments explicitly linked to a note.
   const unlinkedAppts: any[] = [];
@@ -111,11 +124,11 @@ export function listUnbilledSessions(db: any, clientId: number): { sessions: Unb
   for (const a of unlinkedAppts) {
     if (billedApptIds.has(a.id)) {
       // Already billed from the calendar. A same-day side note for it must not be billed again.
-      const twin = notes.find((n) => unusedNotes.has(n.id) && n.date_of_service === a.scheduled_date);
+      const twin = sameDayNote(a);
       if (twin) unusedNotes.delete(twin.id);
       continue;
     }
-    const twin = notes.find((n) => unusedNotes.has(n.id) && n.date_of_service === a.scheduled_date);
+    const twin = sameDayNote(a);
     if (twin) {
       unusedNotes.delete(twin.id);
       if (billedNoteIds.has(twin.id)) continue; // billed via the note
@@ -124,6 +137,7 @@ export function listUnbilledSessions(db: any, clientId: number): { sessions: Unb
       sessions.push({
         key: `a${a.id}`, date: a.scheduled_date, time: a.scheduled_time ?? null, source: 'calendar',
         note_id: null, appointment_id: a.id, appt_status: a.status, note_type: null, cpt_lines: [],
+        payer_type: payerOf(a.payer_type),
       });
     }
   }

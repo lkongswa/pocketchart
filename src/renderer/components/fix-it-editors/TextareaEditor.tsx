@@ -1,33 +1,41 @@
-import React, { useState } from 'react';
+import React from 'react';
+import type { ChipOption } from '../../../shared/types/validation';
+import { PickButton, fieldClass } from './PickButton';
 
 interface TextareaEditorProps {
-  issueId: string;
-  currentValue: string;
+  value: string;
   placeholder?: string;
-  hint?: string;
-  rows?: number;
-  onChange: (issueId: string, value: string) => void;
+  /** Tap-to-add phrases; picked ones are joined with "; ", the same as on the form. */
+  chips?: ChipOption[];
+  autoFocus?: boolean;
+  onChange: (value: string) => void;
 }
 
-export function TextareaEditor({ issueId, currentValue, placeholder, hint, rows = 3, onChange }: TextareaEditorProps) {
-  const [value, setValue] = useState(currentValue);
-
-  const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setValue(e.target.value);
-    onChange(issueId, e.target.value);
-  };
+export function TextareaEditor({ value, placeholder, chips = [], autoFocus, onChange }: TextareaEditorProps) {
+  const parts = value.split(';').map((s) => s.trim()).filter(Boolean);
+  const has = (chip: string) => parts.some((p) => p.toLowerCase() === chip.toLowerCase());
+  const toggle = (chip: string) =>
+    onChange((has(chip) ? parts.filter((p) => p.toLowerCase() !== chip.toLowerCase()) : [...parts, chip]).join('; '));
 
   return (
-    <div className="mt-2 mb-1">
+    <div className="space-y-2">
+      {chips.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {chips.map((chip) => (
+            <PickButton key={chip.value} small active={has(chip.value)} onClick={() => toggle(chip.value)}>
+              {chip.label}
+            </PickButton>
+          ))}
+        </div>
+      )}
       <textarea
-        className="w-full text-sm px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-blue-400 resize-y"
-        rows={rows}
+        className={`w-full resize-y ${fieldClass}`}
+        rows={chips.length > 0 ? 2 : 3}
         placeholder={placeholder}
         value={value}
-        onChange={handleChange}
-        autoFocus={!currentValue}
+        onChange={(e) => onChange(e.target.value)}
+        autoFocus={autoFocus}
       />
-      {hint && <p className="text-xs text-[var(--color-text-tertiary)] mt-1">{hint}</p>}
     </div>
   );
 }
