@@ -517,6 +517,16 @@ const api = {
     openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),
   },
 
+  // Built-in PDF viewer / editor
+  pdfViewer: {
+    load: (ref: { kind: string; id: number }) => ipcRenderer.invoke('pdfViewer:load', ref),
+    saveEdited: (args: { ref: { kind: string; id: number }; bytes: Uint8Array }) => ipcRenderer.invoke('pdfViewer:saveEdited', args),
+    saveCopy: (args: { ref?: { kind: string; id: number } | null; bytes: Uint8Array; name: string }) => ipcRenderer.invoke('pdfViewer:saveCopy', args),
+    logPrint: (ref: { kind: string; id: number }) => ipcRenderer.invoke('pdfViewer:logPrint', ref),
+    openExternal: (ref: { kind: string; id: number }) => ipcRenderer.invoke('pdfViewer:openExternal', ref),
+    pickPdf: () => ipcRenderer.invoke('pdfViewer:pickPdf'),
+  },
+
   // Stripe Payment Integration
   stripe: {
     /** Get or create a Stripe customer for a client */
@@ -672,6 +682,7 @@ const api = {
     openPdf: (id: number) => ipcRenderer.invoke('intakeForms:openPdf', id),
     fax: (data: { templateIds: number[]; clientId: number; faxNumber: string; recipientName?: string; coverNote?: string; saveFaxToClient?: boolean; abn?: { service: string; reason: string; cost: string; idNumber?: string; additionalInfo?: string } | null }) => ipcRenderer.invoke('intakeForms:fax', data),
     previewAbn: (data: { clientId: number; abn: { service: string; reason: string; cost: string; idNumber?: string; additionalInfo?: string } }) => ipcRenderer.invoke('intakeForms:previewAbn', data),
+    buildAbnPdf: (data: { clientId: number; abn: { service: string; reason: string; cost: string; idNumber?: string; additionalInfo?: string } }) => ipcRenderer.invoke('intakeForms:buildAbnPdf', data),
     checkAbn: (abn: { service: string; reason: string; cost: string; idNumber?: string }) => ipcRenderer.invoke('intakeForms:checkAbn', abn),
   },
   // ── Intake Email template (Pro) ──

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, Inbox, Eye, AlertTriangle, Loader2, FolderInput } from 'lucide-react';
 import type { InboundFaxSuggestion, InboundFaxCandidate } from '../../shared/types';
+import { openPdf } from './pdf/openPdf';
 
 interface Props {
   suggestion: InboundFaxSuggestion;
@@ -51,7 +52,7 @@ export default function ReceivedFaxPrompt({ suggestion, remaining, onFiled, onNo
       setBusy('preview');
       setError(null);
       const result = await window.api.fax.retrieveFax(suggestion.providerFaxId);
-      await window.api.cms1500.openPreview({ base64Pdf: result.base64Pdf, filename: result.filename || `fax_${suggestion.providerFaxId}.pdf` });
+      openPdf({ base64: result.base64Pdf, name: result.filename || `fax_${suggestion.providerFaxId}.pdf` });
       setPreviewed(true);
     } catch (err: any) {
       setError(cleanIpcError(err, 'Could not download the fax for preview.'));

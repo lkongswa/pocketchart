@@ -116,6 +116,7 @@ import { evalSteps } from '../components/CertSteps';
 import { recertStage } from '../components/RecertTrack';
 import { PrivatePayTag } from '../components/WhoPaysField';
 import { hasInsuranceOnFile, isPrivatePayException } from '../../shared/billingOptions';
+import { openPdf, isPdfFile } from '../components/pdf/openPdf';
 
 // --- Badge helpers ---
 
@@ -817,6 +818,14 @@ const ClientDetailPage: React.FC = () => {
   };
 
   const handleOpenDocument = async (documentId: number) => {
+    const doc = documents.find((d) => d.id === documentId);
+    if (doc && (isPdfFile(doc.file_type) || isPdfFile(doc.original_name))) {
+      openPdf({
+        ref: { kind: 'client', id: documentId },
+        onSaved: () => { window.api.documents.list({ clientId }).then(setDocuments).catch(() => {}); },
+      });
+      return;
+    }
     try {
       await window.api.documents.open({ documentId });
     } catch (err) {
@@ -1024,8 +1033,7 @@ const ClientDetailPage: React.FC = () => {
     try {
       const noteIds = claimNotes.map(n => n.id);
       const result = await window.api.cms1500.generate({ clientId: client.id, noteIds });
-      // Open in system PDF viewer for preview
-      await window.api.cms1500.openPreview(result);
+      openPdf({ base64: result.base64Pdf, name: result.filename || 'CMS-1500.pdf' });
       setBillingToast('Claim form opened for preview');
     } catch (err: any) {
       console.error('Failed to generate claim form:', err);
@@ -2920,7 +2928,14 @@ const ClientDetailPage: React.FC = () => {
                   <div key={doc.id} className="flex items-center gap-3 px-6 py-3 hover:bg-gray-50 transition-colors">
                     <IconComp size={18} className="text-[var(--color-text-secondary)] shrink-0" />
                     <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium text-[var(--color-text)] truncate">{doc.original_name}</p>
+                      <p className="text-sm font-medium text-[var(--color-text)] truncate">
+                        {doc.original_name}
+                        {doc.edited_from_id ? (
+                          <span className="ml-2 align-middle text-[10px] font-semibold rounded-full px-2 py-0.5 bg-[var(--color-primary)]/10 text-[var(--color-primary-dark)]" title={`Made in the PDF editor from “${documents.find((d) => d.id === doc.edited_from_id)?.original_name || 'an earlier document'}”. The original is kept as it was.`}>
+                            Edited copy
+                          </span>
+                        ) : null}
+                      </p>
                       <p className="text-xs text-[var(--color-text-secondary)]">
                         {(CLIENT_DOCUMENT_CATEGORY_LABELS as any)[doc.category] || doc.category}
                         {doc.physician_name ? ` · ${doc.physician_name}` : ''}

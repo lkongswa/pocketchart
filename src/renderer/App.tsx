@@ -58,6 +58,7 @@ import IntegrityWarningDialog from './components/IntegrityWarningDialog';
 import RecoveryKeyCeremony from './components/RecoveryKeyCeremony';
 import UpdateNotification from './components/UpdateNotification';
 import FloatingWidget from './components/FloatingWidget';
+import PdfViewerHost from './components/pdf/PdfViewerHost';
 import UnlicensedLandingPage from './components/UnlicensedLandingPage';
 import TrialBadge from './components/TrialBadge';
 import ReceivedFaxPrompt from './components/ReceivedFaxPrompt';
@@ -1036,6 +1037,7 @@ const App: React.FC = () => {
       <RouterProvider router={router} />
       <FloatingWidget />
       <UpdateNotification />
+      <PdfViewerHost />
 
       {/* Inbound fax that looks like a signed copy of something we sent */}
       {faxSuggestions.length > 0 && (

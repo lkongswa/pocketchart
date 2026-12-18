@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { RefreshCw, Eye, UserPlus, Check, Download, Loader2, ChevronDown } from 'lucide-react';
 import type { FaxLogEntry, Client, FaxTrackingEntry, ClientDocumentCategory } from '../../shared/types';
 import { CLIENT_DOCUMENT_CATEGORY_LABELS } from '../../shared/types';
+import { openPdf } from './pdf/openPdf';
 
 interface FaxInboxProps {
   inbox: FaxLogEntry[];
@@ -97,12 +98,9 @@ export default function FaxInbox({ inbox, onRefresh, onMatchToClient, onSaveToCh
     setPreviewFaxId(fax.id);
     setPreviewLoading(true);
     try {
-      // Download fax PDF from provider, then open in default PDF viewer via shell.openPath
+      // Download fax PDF from provider, then show it in the built-in viewer
       const result = await window.api.fax.retrieveFax(faxId);
-      await window.api.cms1500.openPreview({
-        base64Pdf: result.base64Pdf,
-        filename: result.filename || `fax_${faxId}.pdf`,
-      });
+      openPdf({ base64: result.base64Pdf, name: result.filename || `fax_${faxId}.pdf` });
     } catch (err) {
       console.error('Failed to retrieve fax for preview:', err);
     } finally {

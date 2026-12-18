@@ -2879,6 +2879,16 @@ function runMigrations(): void {
         if (!columnExists('intake_form_templates', 'pdf_map_confirmed')) db.exec('ALTER TABLE intake_form_templates ADD COLUMN pdf_map_confirmed INTEGER DEFAULT 0');
       },
     },
+    {
+      version: 90,
+      description: 'Edited copies of PDFs (built-in PDF editor) point back at the original document',
+      up: () => {
+        // edited_from_id: the document this one was made from in the PDF editor. The original is never changed.
+        if (!columnExists('client_documents', 'edited_from_id')) db.exec('ALTER TABLE client_documents ADD COLUMN edited_from_id INTEGER DEFAULT NULL');
+        if (!columnExists('entity_documents', 'edited_from_id')) db.exec('ALTER TABLE entity_documents ADD COLUMN edited_from_id INTEGER DEFAULT NULL');
+        if (!columnExists('vault_documents', 'edited_from_id')) db.exec('ALTER TABLE vault_documents ADD COLUMN edited_from_id INTEGER DEFAULT NULL');
+      },
+    },
   ];
 
   const pendingMigrations = migrations.filter((m) => m.version > currentVersion);
@@ -3139,7 +3149,7 @@ function createTables(): void {
 // Must equal the highest migration version above: bump it with every new migration. If it lags,
 // the restore check refuses backups made by this same version of the app.
 // test/schema-version.check.js fails when the two disagree.
-const LATEST_SCHEMA_VERSION = 89;
+const LATEST_SCHEMA_VERSION = 90;
 
 /**
  * Run PRAGMA quick_check — a fast consistency check on every launch.

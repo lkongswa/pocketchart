@@ -3,6 +3,7 @@ import { FileText, Eye } from 'lucide-react';
 import type { IntakeFormTemplate, IntakeFormSection } from '../../shared/types';
 import { replaceVariablesForPreview, FIELD_PATTERNS } from '../../shared/intakeFormUtils';
 import type { PracticeInfo } from '../../shared/intakeFormUtils';
+import { openPdf } from './pdf/openPdf';
 
 interface IntakeFormPreviewProps {
   /** Single template for focused editing preview */
@@ -119,7 +120,7 @@ function OwnPdfPage({ template }: { template: IntakeFormTemplate }) {
           ? "For a client, the fill-in boxes you chose are filled from their chart, and pages without their name in a box get it in the top margin."
           : 'For a client, their name and date of birth are printed in the top margin of each page.'}
       </p>
-      <button type="button" className="btn-secondary btn-sm mt-4" onClick={() => window.api.intakeForms.openPdf(template.id).catch(() => {})}>
+      <button type="button" className="btn-secondary btn-sm mt-4" onClick={() => openPdf({ ref: { kind: 'intakeTemplate', id: template.id } })}>
         Open the PDF
       </button>
     </div>
