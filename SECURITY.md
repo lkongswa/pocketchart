@@ -36,7 +36,6 @@ future-Lyda, please do not unpin without thinking.
 |---|---|
 | `stripe` | Payments. Compromised SDK can leak customer cards or payment metadata. |
 | `better-sqlite3` | DB driver. Compromise means full PHI access at the storage layer. |
-| `@journeyapps/sqlcipher` | DB at-rest encryption. Compromise breaks the encryption guarantee SQLCipher provides. |
 | `electron-updater` | Auto-update channel. Compromised updater can ship arbitrary code as a "PocketChart update" to every installed user. Highest-stakes vector. |
 | `jspdf` | PDF generation. Touches every patient document; compromise can exfiltrate via embedded payload. |
 | `pdf-lib` | PDF generation (alternate). Same risk as `jspdf`. |
@@ -61,8 +60,9 @@ The following packages legitimately need install scripts (native compile
 or binary download) and are rebuilt explicitly via `npm run deps:setup`:
 
 - `better-sqlite3` — native SQLite build
-- `@journeyapps/sqlcipher` — native SQLCipher build
-- `electron` — downloads the Electron binary
+- `electron` — downloads the Electron binary. Since Electron 42 this is no
+  longer an install script; `deps:setup` runs Electron's own `install-electron`
+  instead (it does nothing when the binary is already there)
 - `electron-winstaller` — picks 7z arch for Windows installer
 - `lzma-native` — native LZMA compression (build pipeline)
 

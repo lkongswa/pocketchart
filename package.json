@@ -13,7 +13,7 @@
     "dev": "concurrently \"npm run dev:renderer\" \"npm run dev:electron\"",
     "start": "electron .",
     "rebuild": "electron-rebuild -f -w better-sqlite3",
-    "deps:setup": "npm rebuild better-sqlite3 @journeyapps/sqlcipher electron electron-winstaller --foreground-scripts --ignore-scripts=false",
+    "deps:setup": "npm rebuild better-sqlite3 electron-winstaller --foreground-scripts --ignore-scripts=false && install-electron",
     "dist": "npm run build && electron-builder --win",
     "dist:dir": "npm run build && electron-builder --win --dir",
     "deploy": "npm run dist:dir && xcopy /E /Y /I release\\win-unpacked\\* C:\\PocketChart\\ && copy /Y build\\icon.ico C:\\PocketChart\\icon.ico"
@@ -81,17 +81,16 @@
     ]
   },
   "dependencies": {
-    "@journeyapps/sqlcipher": "5.3.1",
     "@types/papaparse": "^5.5.2",
-    "adm-zip": "0.5.17",
+    "adm-zip": "0.6.1",
     "archiver": "7.0.1",
-    "better-sqlite3": "12.10.0",
+    "better-sqlite3": "12.11.1",
     "date-fns": "^4.4.0",
     "electron-store": "^11.0.2",
-    "electron-updater": "6.8.3",
+    "electron-updater": "6.8.11",
     "jspdf": "4.2.1",
     "lucide-react": "^0.563.0",
-    "nodemailer": "^8.0.10",
+    "nodemailer": "^10.6.7",
     "papaparse": "5.5.3",
     "pdf-lib": "1.17.1",
     "react": "^19.2.7",
@@ -106,7 +105,7 @@
     "@types/adm-zip": "^0.5.8",
     "@types/archiver": "^7.0.0",
     "@types/better-sqlite3": "^7.6.13",
-    "@types/nodemailer": "^8.0.0",
+    "@types/nodemailer": "^8.0.2",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@types/uuid": "^10.0.0",
@@ -114,7 +113,7 @@
     "concurrently": "^9.2.1",
     "cross-env": "^7.0.3",
     "css-loader": "^7.1.4",
-    "electron": "40.9.3",
+    "electron": "42.11.18",
     "electron-builder": "^26.4.0",
     "html-webpack-plugin": "^5.6.7",
     "mini-css-extract-plugin": "^2.10.2",
@@ -127,13 +126,14 @@
     "wait-on": "^9.0.10",
     "webpack": "^5.107.2",
     "webpack-cli": "^6.0.1",
-    "webpack-dev-server": "^5.2.3"
+    "webpack-dev-server": "^6.4.1"
   },
   "overrides": {
-    "tar": "7.5.13",
+    "tar": "^8.1.9",
     "uuid": "^13.0.0",
     "shell-quote": "^1.8.4",
     "dompurify": "^3.4.8",
-    "form-data": "^4.0.6"
+    "form-data": "^4.0.6",
+    "node-gyp": "^13.2.0"
   }
 }
