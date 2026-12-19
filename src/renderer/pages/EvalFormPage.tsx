@@ -22,6 +22,7 @@ import {
   AlertTriangle,
   Sparkles,
   Download,
+  Eye,
 } from 'lucide-react';
 import type { Client, Evaluation, Discipline, GoalType, EvalGoalEntry, RecertGoalStatus, CptLine, PlaceOfService, SOAPSection, MeasurementType, PatternOverride, Physician } from '../../shared/types';
 import FaxPrompt from '../components/FaxPrompt';
@@ -3935,6 +3936,26 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
           >
             Cancel
           </button>
+          {savedEvalId && (
+            <button
+              className="btn-ghost p-2 text-[var(--color-text-secondary)] hover:text-[var(--color-primary)]"
+              onClick={async () => {
+                // Opens in the app's own viewer; nothing is saved to disk.
+                try {
+                  const { base64Pdf, filename } = await window.api.evaluations.generatePdf(savedEvalId);
+                  await openPdf({ base64: base64Pdf, name: filename });
+                } catch (err) {
+                  console.error('Failed to open eval PDF:', err);
+                  setToast('The PDF could not be opened.');
+                }
+              }}
+              title="View PDF"
+              aria-label="View PDF"
+              data-view-pdf
+            >
+              <Eye className="w-4 h-4" />
+            </button>
+          )}
           {savedEvalId && (
             <button
               className="btn-ghost flex items-center gap-2 text-[var(--color-text-secondary)] hover:text-[var(--color-primary)]"
