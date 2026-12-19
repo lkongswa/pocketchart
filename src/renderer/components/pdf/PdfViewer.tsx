@@ -175,7 +175,9 @@ export default function PdfViewer({ source: initialSource, onClose }: { source: 
   const prevScale = useRef(effScale);
   if (prevScale.current !== effScale && scrollRef.current) {
     const el = scrollRef.current;
-    scrollRatio.current = el.scrollHeight ? (el.scrollTop + el.clientHeight / 2) / el.scrollHeight : null;
+    // At the very top, stay at the top. (Otherwise the first fit-to-width on opening, measured
+    // before the pages are laid out, dropped a long PDF on a middle page.)
+    scrollRatio.current = el.scrollHeight && el.scrollTop > 0 ? (el.scrollTop + el.clientHeight / 2) / el.scrollHeight : null;
     prevScale.current = effScale;
   }
   useLayoutEffect(() => {

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { X, FileText, Download, Printer, User, Mail, Send } from 'lucide-react';
 import type { IntakeFormTemplate, Client } from '../../shared/types';
 import IntakeFaxModal from './IntakeFaxModal';
+import { openPdf } from './pdf/openPdf';
 
 interface IntakePacketBuilderProps {
   isOpen: boolean;
@@ -59,6 +60,13 @@ export default function IntakePacketBuilder({ isOpen, onClose, templates }: Inta
     );
   };
 
+  const packetFilename = () => {
+    const clientName = selectedClientId
+      ? clients.find(c => c.id === selectedClientId)
+      : null;
+    return `intake_packet_${clientName ? `${clientName.first_name}_${clientName.last_name}` : 'blank'}_${new Date().toISOString().slice(0, 10)}.pdf`;
+  };
+
   const handleGenerate = async () => {
     if (selectedIds.length === 0) return;
     setGenerating(true);
@@ -69,6 +77,8 @@ export default function IntakePacketBuilder({ isOpen, onClose, templates }: Inta
         fillable,
       });
       setPreviewPdf(result.base64Pdf);
+      // Show the packet straight away, the way other PDFs in the app open (view, print, save a copy).
+      openPdf({ base64: result.base64Pdf, name: packetFilename() });
     } catch (err) {
       console.error('Failed to generate PDF:', err);
     } finally {
@@ -78,11 +88,7 @@ export default function IntakePacketBuilder({ isOpen, onClose, templates }: Inta
 
   const handleSave = async () => {
     if (!previewPdf) return;
-    const clientName = selectedClientId
-      ? clients.find(c => c.id === selectedClientId)
-      : null;
-    const filename = `intake_packet_${clientName ? `${clientName.first_name}_${clientName.last_name}` : 'blank'}_${new Date().toISOString().slice(0, 10)}.pdf`;
-    await window.api.intakeForms.savePdf({ base64Pdf: previewPdf, filename });
+    await window.api.intakeForms.savePdf({ base64Pdf: previewPdf, filename: packetFilename() });
   };
 
   // Open the email dialog: ask the backend to merge the saved template with this client's

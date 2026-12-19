@@ -121,6 +121,9 @@ const api = {
     generatePdf: (noteId: number) => ipcRenderer.invoke('notes:generatePdf', noteId),
     generateBulkPdf: (noteIds: number[]) => ipcRenderer.invoke('notes:generateBulkPdf', noteIds),
     savePdf: (data: { base64Pdf: string; filename: string }) => ipcRenderer.invoke('notes:savePdf', data),
+    listAmendments: (noteId: number) => ipcRenderer.invoke('notes:listAmendments', noteId),
+    amend: (noteId: number, data: any, reason: string) => ipcRenderer.invoke('notes:amend', noteId, data, reason),
+    generateVersionPdf: (noteId: number, amendmentId: number) => ipcRenderer.invoke('notes:generateVersionPdf', noteId, amendmentId),
   },
 
   // Evaluations
@@ -137,6 +140,7 @@ const api = {
     listIncomplete: () => ipcRenderer.invoke('evaluations:listIncomplete'),
     listAll: () => ipcRenderer.invoke('evaluations:listAll'),
     generatePdf: (evalId: number) => ipcRenderer.invoke('evaluations:generatePdf', evalId),
+    generateVersionPdf: (evalId: number, versionIndex: number) => ipcRenderer.invoke('evaluations:generateVersionPdf', evalId, versionIndex),
     signatureLog: (evalId: number) => ipcRenderer.invoke('evaluations:signatureLog', evalId),
     addSignatureFollowup: (data: any) => ipcRenderer.invoke('evaluations:addSignatureFollowup', data),
     signatureLogPdf: (evalId: number) => ipcRenderer.invoke('evaluations:signatureLogPdf', evalId),

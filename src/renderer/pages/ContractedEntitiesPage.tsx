@@ -511,10 +511,10 @@ const ContractedEntitiesPage: React.FC = () => {
       <div className="p-6 pb-24">
         {/* Header */}
         <div className="page-header">
-          <h1 className="page-title">Contracted Entities</h1>
+          <h1 className="page-title">Contracted Agencies</h1>
           <button className="btn-primary gap-2" onClick={handleAdd}>
             <Plus size={18} />
-            Add Entity
+            Add Contracted Agency
           </button>
         </div>
 
@@ -525,7 +525,7 @@ const ContractedEntitiesPage: React.FC = () => {
             <input
               type="text"
               className="input pl-9"
-              placeholder="Search entities..."
+              placeholder="Search agencies..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -593,22 +593,22 @@ const ContractedEntitiesPage: React.FC = () => {
 
         {/* Content */}
         {loading ? (
-          <div className="card p-12 text-center text-[var(--color-text-secondary)]">Loading entities...</div>
+          <div className="card p-12 text-center text-[var(--color-text-secondary)]">Loading agencies...</div>
         ) : filtered.length === 0 ? (
           <div className="card p-12 text-center">
             <Building2 size={48} className="mx-auto text-[var(--color-text-secondary)] mb-4 opacity-40" />
             <h3 className="text-lg font-semibold text-[var(--color-text)] mb-2">
-              {search ? 'No matching entities' : 'No contracted entities yet'}
+              {search ? 'No matching agencies' : 'No contracted agencies yet'}
             </h3>
             <p className="text-sm text-[var(--color-text-secondary)] mb-6">
               {search
                 ? 'Try adjusting your search.'
-                : 'Add your first contracted entity to start tracking agency visits, rates, and invoicing.'}
+                : 'Add your first contracted agency to start tracking visits, rates, and invoicing.'}
             </p>
             {!search && (
               <button className="btn-primary gap-2" onClick={handleAdd}>
                 <Plus size={18} />
-                Add Entity
+                Add Contracted Agency
               </button>
             )}
           </div>

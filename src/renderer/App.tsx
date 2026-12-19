@@ -98,7 +98,7 @@ const navGroups: NavGroup[] = [
     items: [
       { to: '/billing', label: 'Billing', icon: <DollarSign size={18} /> },
       { to: '/fax', label: 'Fax Center', icon: <Send size={18} /> },
-      { to: '/entities', label: 'Contracts', icon: <Building2 size={18} />, matchPrefix: '/entities' },
+      { to: '/entities', label: 'Contracted Agencies', icon: <Building2 size={18} />, matchPrefix: '/entities' },
       { to: '/mileage', label: 'Mileage', icon: <Car size={18} /> },
       { to: '/reports', label: 'Year-End Summary', icon: <FileSpreadsheet size={18} /> },
     ],

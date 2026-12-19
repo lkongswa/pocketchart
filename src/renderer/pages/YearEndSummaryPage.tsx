@@ -90,7 +90,7 @@ export default function YearEndSummaryPage() {
             <div className="card p-5">
               <div className="flex items-center gap-2 mb-2">
                 <Briefcase size={18} className="text-blue-500" />
-                <p className="text-xs text-[var(--color-text-secondary)]">Entity Revenue</p>
+                <p className="text-xs text-[var(--color-text-secondary)]">Agency Revenue</p>
               </div>
               <p className="text-2xl font-bold text-blue-600">{formatCurrency(totalEntityRevenue)}</p>
             </div>
@@ -106,12 +106,12 @@ export default function YearEndSummaryPage() {
           {/* Revenue by Entity */}
           {data.revenueByEntity.length > 0 && (
             <div className="card p-5">
-              <h3 className="section-title mb-3">Revenue by Entity</h3>
+              <h3 className="section-title mb-3">Revenue by Contracted Agency</h3>
               <div className="card overflow-hidden">
                 <table className="w-full">
                   <thead>
                     <tr className="border-b border-[var(--color-border)]">
-                      <th className="table-header">Entity</th>
+                      <th className="table-header">Agency</th>
                       <th className="table-header text-right">Revenue</th>
                       <th className="table-header text-right">Visits</th>
                     </tr>
@@ -158,7 +158,7 @@ export default function YearEndSummaryPage() {
           {/* Visits by Entity */}
           {data.visitsByEntity.length > 0 && (
             <div className="card p-5">
-              <h3 className="section-title mb-3">Visits by Entity</h3>
+              <h3 className="section-title mb-3">Visits by Contracted Agency</h3>
               <div className="space-y-2">
                 {data.visitsByEntity.map((entry) => (
                   <div key={entry.entity_id} className="flex items-center justify-between p-2 rounded-lg bg-[var(--color-bg)]">

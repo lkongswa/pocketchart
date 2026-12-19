@@ -21,7 +21,8 @@ import { generateCMS1500, assembleCMS1500Data, renderCMS1500Pages, generateAlign
 import type { CMS1500Options, CMS1500PrintMode } from './cms1500Generator';
 import { parseCSVFile, autoDetectColumns as autoDetectCSVColumns, matchClients as matchCSVClients, prepareImportRows, executeImport as executeCSVImport } from './csvPaymentImport';
 import type { CSVColumnMapping, CSVPaymentRow } from './csvPaymentImport';
-import type { AppTier, NoteFormat, DischargeData, DischargeGoalStatus, SignatureLog } from '../shared/types';
+import type { AppTier, NoteFormat, DischargeData, DischargeGoalStatus, SignatureLog, NoteAmendment } from '../shared/types';
+import { describeNoteChanges, describeEvalChanges } from './amendChanges';
 import { generateIntakePdf } from './intakeFormGenerator';
 import { assembleIntakePacket, checkIntakePdf, listPdfFields, type PacketPart } from './intakeOwnPdf';
 import { CHART_FIELD_KEYS, buildFieldValues, guessFieldMap, type PdfFieldInfo, type PdfFieldMap } from '../shared/intakeAutofill';
@@ -1065,6 +1066,14 @@ function cleanupTempDir(tempDir: string | null): void {
   } catch {}
 }
 
+/** A saved timestamp as the local date and time it happened ("Dec 19, 2026, 3:10 PM"). */
+function formatStamp(stamp: unknown): string {
+  const d = stamp ? new Date(String(stamp)) : null;
+  return d && !isNaN(d.getTime())
+    ? d.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })
+    : '';
+}
+
 function registerIpcHandlers() {
   const db = getDatabase();
 
@@ -1885,20 +1894,28 @@ function registerIpcHandlers() {
   // Hydrates a note with patient/entity/practice/goals, then builds a downloadable PDF.
   // Works for both client SOAP notes and contractor notes (the note's contractor_patient_id
   // and entity_id discriminate which join branch we take).
-  function loadNoteForPdf(noteId: number): {
+  function loadNoteForPdf(noteId: number, earlierVersion?: Record<string, any>, beforeAmendmentId?: number): {
     note: NoteRow;
     patient: PatientInfo | null;
     entity: EntityInfo | null;
     goals: GoalInfo[];
+    amendments: NoteAmendment[];
   } | null {
-    const note = db.prepare(`
+    const current = db.prepare(`
       SELECT n.*, cp.name as contractor_patient_name, e.name as entity_name
       FROM notes n
       LEFT JOIN contractor_patients cp ON n.contractor_patient_id = cp.id
       LEFT JOIN contracted_entities e ON n.entity_id = e.id
       WHERE n.id = ? AND n.deleted_at IS NULL
     `).get(noteId) as NoteRow & { entity_id?: number | null; client_id?: number | null } | undefined;
-    if (!note) return null;
+    if (!current) return null;
+    // An earlier signed version (kept by an amendment) prints with the values it had then.
+    const note = earlierVersion ? { ...current, ...earlierVersion } as typeof current : current;
+    if (earlierVersion && earlierVersion.entity_id !== current.entity_id) {
+      note.entity_name = earlierVersion.entity_id
+        ? (db.prepare('SELECT name FROM contracted_entities WHERE id = ?').get(earlierVersion.entity_id) as any)?.name || ''
+        : '';
+    }
 
     let patient: PatientInfo | null = null;
     if (note.client_id) {
@@ -1936,7 +1953,7 @@ function registerIpcHandlers() {
       }
     } catch { /* ignore */ }
 
-    return { note, patient, entity, goals };
+    return { note, patient, entity, goals, amendments: listNoteAmendments(noteId, beforeAmendmentId) };
   }
 
   safeHandle('notes:generatePdf', (_event, noteId: number) => {
@@ -1949,13 +1966,14 @@ function registerIpcHandlers() {
       practice,
       entity: loaded.entity,
       goals: loaded.goals,
+      amendments: loaded.amendments,
       logoBase64: getLogoBase64(),
     });
   });
 
   safeHandle('notes:generateBulkPdf', (_event, noteIds: number[]) => {
     if (!Array.isArray(noteIds) || noteIds.length === 0) throw new Error('No notes specified');
-    const loaded = noteIds.map(loadNoteForPdf).filter((x): x is NonNullable<ReturnType<typeof loadNoteForPdf>> => x !== null);
+    const loaded = noteIds.map((noteId) => loadNoteForPdf(noteId)).filter((x): x is NonNullable<ReturnType<typeof loadNoteForPdf>> => x !== null);
     if (loaded.length === 0) throw new Error('No valid notes found');
 
     // Verify all notes belong to the same patient (client_id OR contractor_patient_id).
@@ -1971,7 +1989,8 @@ function registerIpcHandlers() {
 
     const practice = db.prepare('SELECT * FROM practice WHERE id = 1').get() || null;
     const goalsByNoteId: Record<number, GoalInfo[]> = {};
-    for (const { note, goals } of loaded) goalsByNoteId[note.id] = goals;
+    const amendmentsByNoteId: Record<number, NoteAmendment[]> = {};
+    for (const { note, goals, amendments } of loaded) { goalsByNoteId[note.id] = goals; amendmentsByNoteId[note.id] = amendments; }
 
     return buildBulkNotesPdf({
       notes: loaded.map(l => l.note),
@@ -1979,6 +1998,7 @@ function registerIpcHandlers() {
       practice,
       entity: loaded[0].entity,
       goalsByNoteId,
+      amendmentsByNoteId,
       logoBase64: getLogoBase64(),
     });
   });
@@ -2033,6 +2053,158 @@ function registerIpcHandlers() {
     auditLog({ actionType: 'note_payer_changed', entityType: 'note', entityId: noteId, clientId: note.client_id,
       detail: { from: note.payer_type ?? null, to: pf.payer, abn_on_file: !!pf.abn, abn_date: pf.abnDate } });
     return db.prepare('SELECT * FROM notes WHERE id = ?').get(noteId);
+  });
+
+  // ── Amending a SIGNED note ──────────────────────────────────────────
+  // The clinician opens the signed note, fixes it and signs it again, with a reason. Each
+  // amendment is a row in note_amendments: what changed (plain lines built from the old and
+  // the new values), the reason, who signed it and when, and a full copy of the note as it
+  // was signed before (original_text), with its signature time and fingerprint. Nothing is
+  // thrown away: the first version is kept by the first amendment, the next by the second,
+  // and the note row is the latest. The amendment prints at the bottom of the note (screen
+  // and PDF) and goes in the audit log.
+  function listNoteAmendments(noteId: number, beforeAmendmentId?: number): NoteAmendment[] {
+    const rows = db.prepare(`
+      SELECT id, note_id, content, original_text, reason, signed_at, signature_typed
+      FROM note_amendments WHERE note_id = ? ORDER BY id
+    `).all(noteId) as any[];
+    return rows
+      .filter((row) => beforeAmendmentId == null || row.id < beforeAmendmentId)
+      .map((row) => {
+        let changes: string[];
+        try {
+          const parsed = JSON.parse(row.content || '[]');
+          changes = Array.isArray(parsed) ? parsed.map(String) : [String(row.content)];
+        } catch { changes = row.content ? [String(row.content)] : []; }
+        let previousSignedAt = '';
+        try { previousSignedAt = String(JSON.parse(row.original_text || '{}')?.signed_at || ''); } catch { /* no earlier version kept */ }
+        return {
+          id: row.id, note_id: row.note_id, signed_at: row.signed_at || '', signature_typed: row.signature_typed || '',
+          reason: row.reason || '', changes, previous_signed_at: previousSignedAt,
+        };
+      });
+  }
+
+  safeHandle('notes:listAmendments', (_event, noteId: number) => listNoteAmendments(noteId));
+
+  safeHandle('notes:amend', (_event, id: number, data: any, reason: string) => {
+    const old = db.prepare('SELECT * FROM notes WHERE id = ? AND deleted_at IS NULL').get(id) as any;
+    if (!old) throw new Error('Note not found.');
+    if (!old.signed_at) throw new Error('This note is not signed yet. Edit the draft instead.');
+    if (old.note_type === 'progress_report' || old.note_type === 'discharge') {
+      // Signing those also updates goals, visit counts and the client's status.
+      throw new Error('Progress reports and discharge summaries cannot be amended yet.');
+    }
+    const why = String(reason || '').trim();
+    if (!why) throw new Error('A reason is required to amend a signed note.');
+    if (!data?.signed_at) throw new Error('An amendment has to be signed.');
+    const signer = String(data.signature_typed || '').trim();
+    if (!signer) throw new Error('Type your name to sign the amendment.');
+    const newDate = String(data.date_of_service || '').slice(0, 10);
+    if (!/^2\d{3}-\d{2}-\d{2}$/.test(newDate)) throw new Error('Enter a full date of service.');
+
+    // What an amendment can change, as notes:update would store it. Everything else on the
+    // note (client, kind of note, payer, appointment, claim details) stays as it is.
+    const next = {
+      date_of_service: newDate,
+      time_in: data.time_in || '',
+      time_out: data.time_out || '',
+      units: Number(data.units) || 0,
+      cpt_code: data.cpt_code || '',
+      cpt_codes: data.cpt_codes || '[]',
+      cpt_modifiers: data.cpt_modifiers || '[]',
+      place_of_service: data.place_of_service || '11',
+      charge_amount: Number(data.charge_amount) || 0,
+      subjective: data.subjective || '',
+      objective: data.objective || '',
+      assessment: data.assessment || '',
+      plan: data.plan || '',
+      goals_addressed: data.goals_addressed || '[]',
+      goal_progress: data.goal_progress || '{}',
+      entity_id: data.entity_id || null,
+      rate_override: data.rate_override || null,
+      rate_override_reason: data.rate_override_reason || '',
+      patient_name: data.patient_name || '',
+    };
+
+    const format = (db.prepare("SELECT value FROM settings WHERE key = 'note_format'").get() as any)?.value as NoteFormat | undefined;
+    const sectionLabels: Record<string, string> = {};
+    for (const s of NOTE_FORMAT_SECTIONS[format && NOTE_FORMAT_SECTIONS[format] ? format : 'SOAP']) {
+      if (s.label !== '(unused)') sectionLabels[s.field] = s.label;
+    }
+    const changes = describeNoteChanges(old, next, {
+      sectionLabels: sectionLabels as any,
+      goalText: (goalId) => (db.prepare('SELECT goal_text FROM goals WHERE id = ?').get(goalId) as any)?.goal_text || '',
+      agencyName: (entityId) => (db.prepare('SELECT name FROM contracted_entities WHERE id = ?').get(entityId) as any)?.name || 'an agency',
+    });
+    if (changes.length === 0) throw new Error('Nothing was changed, so there is nothing to amend.');
+
+    // Same fingerprint the integrity check recomputes for a signed note.
+    const hash = computeContentHash({ subjective: next.subjective, objective: next.objective, assessment: next.assessment, plan: next.plan });
+    let amendmentId = 0;
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE notes SET date_of_service=?, time_in=?, time_out=?, units=?, cpt_code=?, cpt_codes=?, cpt_modifiers=?,
+          place_of_service=?, charge_amount=?, subjective=?, objective=?, assessment=?, plan=?,
+          goals_addressed=?, goal_progress=?, entity_id=?, rate_override=?, rate_override_reason=?,
+          patient_name=?, signed_at=?, signature_image=?, signature_typed=?, content_hash=?, updated_at=CURRENT_TIMESTAMP
+        WHERE id=?
+      `).run(
+        next.date_of_service, next.time_in, next.time_out, next.units, next.cpt_code, next.cpt_codes, next.cpt_modifiers,
+        next.place_of_service, next.charge_amount, next.subjective, next.objective, next.assessment, next.plan,
+        next.goals_addressed, next.goal_progress, next.entity_id, next.rate_override, next.rate_override_reason,
+        next.patient_name, data.signed_at, data.signature_image || '', signer, hash, id,
+      );
+      const info = db.prepare(`
+        INSERT INTO note_amendments (note_id, amendment_type, content, original_text, reason, signed_at, signature_typed, signature_image, content_hash)
+        VALUES (?, 'amendment', ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, JSON.stringify(changes), JSON.stringify(old), why, data.signed_at, signer, data.signature_image || '', hash);
+      amendmentId = Number(info.lastInsertRowid);
+
+      // A goal result this note no longer reports leaves that goal's trend. (Results it still
+      // reports are written again by the note form, which updates them in place.)
+      let stillReported: number[] = [];
+      try {
+        const results = JSON.parse(next.goal_progress || '{}') || {};
+        stillReported = (JSON.parse(next.goals_addressed || '[]') as any[]).map(Number).filter((goalId) => goalId && results[goalId]?.value);
+      } catch { /* nothing reported */ }
+      const history = db.prepare(`
+        SELECT id, goal_id FROM goal_progress_history
+        WHERE source_document_id = ? AND source_type = 'session' AND deleted_at IS NULL
+      `).all(id) as Array<{ id: number; goal_id: number }>;
+      for (const entry of history) {
+        if (!stillReported.includes(entry.goal_id)) {
+          db.prepare("UPDATE goal_progress_history SET deleted_at = datetime('now') WHERE id = ?").run(entry.id);
+        }
+      }
+    })();
+
+    auditLog({ actionType: 'note_amended', entityType: 'note', entityId: id, clientId: old.client_id, contentHash: hash,
+      detail: { amendment_id: amendmentId, reason: why, changes, previous_signed_at: old.signed_at, previous_content_hash: old.content_hash || null } });
+    return { note: db.prepare('SELECT * FROM notes WHERE id = ?').get(id), amendments: listNoteAmendments(id) };
+  });
+
+  // The note as it was signed before an amendment, as a PDF (the "View original" link).
+  safeHandle('notes:generateVersionPdf', (_event, noteId: number, amendmentId: number) => {
+    const row = db.prepare('SELECT * FROM note_amendments WHERE id = ? AND note_id = ?').get(amendmentId, noteId) as any;
+    if (!row) throw new Error('Amendment not found.');
+    let earlier: any = null;
+    try { earlier = JSON.parse(row.original_text || ''); } catch { earlier = null; }
+    if (!earlier || typeof earlier !== 'object') throw new Error('The earlier version of this note was not kept, so it cannot be shown.');
+    const loaded = loadNoteForPdf(noteId, earlier, amendmentId);
+    if (!loaded) throw new Error('Note not found');
+    const practice = db.prepare('SELECT * FROM practice WHERE id = 1').get() || null;
+    const built = buildNotePdf({
+      note: loaded.note,
+      patient: loaded.patient,
+      practice,
+      entity: loaded.entity,
+      goals: loaded.goals,
+      amendments: loaded.amendments,
+      versionNote: `EARLIER VERSION. This is the note as it was signed before the amendment of ${formatStamp(row.signed_at)}.`,
+      logoBase64: getLogoBase64(),
+    });
+    return { base64Pdf: built.base64Pdf, filename: built.filename.replace(/\.pdf$/i, '_earlier-version.pdf') };
   });
 
   safeHandle('notes:create', (_event, data) => {
@@ -2416,9 +2588,29 @@ function registerIpcHandlers() {
     return db.prepare('SELECT * FROM evaluations WHERE id = ? AND deleted_at IS NULL').get(id);
   });
 
-  safeHandle('evaluations:generatePdf', (_event, evalId: number) => {
-    const evaluation = db.prepare('SELECT * FROM evaluations WHERE id = ? AND deleted_at IS NULL').get(evalId) as EvalRow & { client_id?: number | null } | undefined;
-    if (!evaluation) throw new Error('Evaluation not found');
+  // versionIndex: build the PDF of the version an amendment replaced (content.amendments[versionIndex].previous).
+  const buildEvalPdfFor = (evalId: number, versionIndex?: number) => {
+    const current = db.prepare('SELECT * FROM evaluations WHERE id = ? AND deleted_at IS NULL').get(evalId) as EvalRow & { client_id?: number | null } | undefined;
+    if (!current) throw new Error('Evaluation not found');
+    let evaluation = current;
+    let versionNote: string | null = null;
+    if (versionIndex != null) {
+      let all: any[] = [];
+      try { all = JSON.parse(current.content || '{}')?.amendments || []; } catch { all = []; }
+      const amendment = Array.isArray(all) ? all[versionIndex] : null;
+      const earlier = amendment?.previous;
+      if (!earlier || typeof earlier.content !== 'object' || !earlier.content) {
+        throw new Error('The earlier version of this document was not kept in a form that can be shown.');
+      }
+      evaluation = {
+        ...current,
+        eval_date: earlier.eval_date || current.eval_date,
+        signed_at: earlier.signed_at || '',
+        signature_typed: earlier.signature_typed || '',
+        content: JSON.stringify({ ...earlier.content, amendments: all.slice(0, versionIndex) }),
+      } as typeof current;
+      versionNote = `EARLIER VERSION. This is the document as it was signed before the amendment of ${formatStamp(amendment.amended_at)}.`;
+    }
 
     let patient: PatientInfo | null = null;
     if (evaluation.client_id) {
@@ -2480,15 +2672,26 @@ function registerIpcHandlers() {
       } catch { /* secondary diagnoses are skipped if they cannot be read */ }
     }
 
-    return buildEvalPdf({
+    const built = buildEvalPdf({
       evaluation,
       patient,
       practice,
       physician,
       certPeriod,
       diagnoses,
+      versionNote,
       logoBase64: getLogoBase64(),
     });
+    return versionNote ? { base64Pdf: built.base64Pdf, filename: built.filename.replace(/\.pdf$/i, '_earlier-version.pdf') } : built;
+  };
+
+  safeHandle('evaluations:generatePdf', (_event, evalId: number) => buildEvalPdfFor(evalId));
+
+  // The evaluation / recert as it was signed before an amendment (the "View original" link).
+  safeHandle('evaluations:generateVersionPdf', (_event, evalId: number, versionIndex: number) => {
+    const index = Number(versionIndex);
+    if (!Number.isInteger(index) || index < 0) throw new Error('Amendment not found.');
+    return buildEvalPdfFor(evalId, index);
   });
 
   // ── Physician signature tracking (per eval): fax attempts + follow-up contacts + audit PDF ──
@@ -2744,11 +2947,18 @@ function registerIpcHandlers() {
     // The history is the backend's to keep: whatever the form sent for these two is replaced.
     if (Array.isArray(prevBody.date_corrections)) next.date_corrections = prevBody.date_corrections;
     else delete next.date_corrections;
+    delete next.amendments;
+    // What changed, in plain words, from the signed values and the new ones.
+    const changes = describeEvalChanges(prev && typeof prev === 'object' ? prevBody : null, next, oldDate, newDate,
+      ev.discipline, data.discipline || ev.discipline);
+    if (changes.length === 0) throw new Error('Nothing was changed, so there is nothing to amend.');
     next.amendments = [
       ...(Array.isArray(earlier) ? earlier : []),
       {
         amended_at: now.toISOString(),
         reason: why,
+        signature_typed: String(data.signature_typed || ''),
+        changes,
         previous: {
           eval_date: oldDate,
           signed_at: ev.signed_at,
@@ -2773,7 +2983,7 @@ function registerIpcHandlers() {
     })();
 
     auditLog({ actionType: 'eval_amended', entityType: 'evaluation', entityId: id, clientId: ev.client_id, contentHash: hash,
-      detail: { reason: why, previous_date: oldDate, new_date: newDate, previous_signed_at: ev.signed_at, previous_content_hash: ev.content_hash || null } });
+      detail: { reason: why, changes, previous_date: oldDate, new_date: newDate, previous_signed_at: ev.signed_at, previous_content_hash: ev.content_hash || null } });
     if (newDue !== null) {
       auditLog({ actionType: 'recert_due_changed', entityType: 'compliance', clientId: ev.client_id,
         detail: { previous_due: tracking?.next_recert_due || null, new_due: newDue, source: 'eval_amended', eval_id: id } });
@@ -8625,7 +8835,7 @@ function registerIpcHandlers() {
   safeHandle('entityDocuments:upload', async (_event, data: { entityId: number; category?: string; appointmentId?: number }) => {
     requireTier('pro');
     const { canceled, filePaths } = await dialog.showOpenDialog({
-      title: data.category === 'route_sheet' ? 'Upload Route Sheet' : 'Upload Entity Document',
+      title: data.category === 'route_sheet' ? 'Upload Route Sheet' : 'Upload Agency Document',
       properties: ['openFile'],
       filters: [
         { name: 'Documents', extensions: ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png', 'txt'] },
@@ -9500,7 +9710,7 @@ function registerIpcHandlers() {
       ORDER BY m.date
     `).all(startDate, endDate) as any[];
 
-    const headers = ['Date', 'Client', 'Entity', 'Origin', 'Destination', 'Miles', 'Rate', 'Amount', 'Reimbursable', 'Notes'];
+    const headers = ['Date', 'Client', 'Agency', 'Origin', 'Destination', 'Miles', 'Rate', 'Amount', 'Reimbursable', 'Notes'];
     const csvRows = [headers.join(',')];
     for (const r of rows) {
       csvRows.push([
@@ -11491,8 +11701,8 @@ function registerIpcHandlers() {
       const lines: string[] = [`PocketChart Year-End Summary - ${year}`, ''];
 
       // Revenue by entity
-      lines.push('Revenue by Contracted Entity');
-      lines.push('Entity,Total Revenue');
+      lines.push('Revenue by Contracted Agency');
+      lines.push('Agency,Total Revenue');
       const revenueByEntity = db.prepare(`
         SELECT ce.name, SUM(i.total_amount) AS total
         FROM invoices i LEFT JOIN contracted_entities ce ON ce.id = i.entity_id
@@ -14080,6 +14290,9 @@ function buildClientChartPdf(clientId: number): Buffer {
             for (const [key, val] of Object.entries(content)) {
               if (key === 'goal_entries' || key === 'created_goal_ids' || key === 'objective_assessment') continue;
               if (!val || (typeof val === 'string' && !val.trim())) continue;
+              // Lists and nested parts (amendments, date corrections, the first-session note) are not
+              // one line of text; amendments print under the signature below.
+              if (typeof val === 'object') continue;
               const label = evalFieldLabels[key] || objFields[key] ||
                 key.replace(/([A-Z])/g, ' $1').replace(/^./, s => s.toUpperCase()).replace(/_/g, ' ').trim();
               if (emphasisKeys.has(key)) {
@@ -14116,6 +14329,15 @@ function buildClientChartPdf(clientId: number): Buffer {
       }
       if (evalItem.signature_typed) {
         h.addSignatureBlock(evalItem.signature_typed, evalItem.signature_image, evalItem.signed_at);
+      }
+      // Amendments made after signing stay with the document.
+      let evalAmendments: any[] = [];
+      try { evalAmendments = JSON.parse(evalItem.content || '{}')?.amendments || []; } catch { evalAmendments = []; }
+      for (const am of Array.isArray(evalAmendments) ? evalAmendments : []) {
+        h.y += 6;
+        h.addEmphasisField('Amended', `${formatStamp(am.amended_at)}${am.signature_typed ? ` by ${am.signature_typed}` : ''}`);
+        h.addField('Reason', am.reason || '');
+        for (const line of Array.isArray(am.changes) ? am.changes : []) h.addWrappedText(`- ${line}`, 10);
       }
       h.endCard(cardStart);
     }
@@ -14267,6 +14489,17 @@ function buildClientChartPdf(clientId: number): Buffer {
 
       if (note.signature_typed) {
         h.addSignatureBlock(note.signature_typed, note.signature_image, note.signed_at);
+      }
+      // Amendments made after signing stay with the note.
+      const noteAmendments = db.prepare('SELECT content, reason, signed_at, signature_typed FROM note_amendments WHERE note_id = ? ORDER BY id').all(note.id) as any[];
+      for (const am of noteAmendments) {
+        let changed: string[];
+        try { const parsed = JSON.parse(am.content || '[]'); changed = Array.isArray(parsed) ? parsed.map(String) : [String(am.content)]; }
+        catch { changed = am.content ? [String(am.content)] : []; }
+        h.y += 6;
+        h.addEmphasisField('Amended', `${formatStamp(am.signed_at)}${am.signature_typed ? ` by ${am.signature_typed}` : ''}`);
+        h.addField('Reason', am.reason || '');
+        for (const line of changed) h.addWrappedText(`- ${line}`, 10);
       }
       h.endCard(cardStart);
 

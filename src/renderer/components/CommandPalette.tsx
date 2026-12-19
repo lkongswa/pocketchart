@@ -16,7 +16,7 @@ interface PaletteItem {
   label: string;
   sub?: string;
   path: string;
-  group: 'Pages' | 'Clients' | 'Agencies';
+  group: 'Pages' | 'Clients' | 'Contracted Agencies';
   icon: React.ReactNode;
 }
 
@@ -24,7 +24,7 @@ const PAGES: { label: string; path: string; icon: React.ReactNode }[] = [
   { label: 'Dashboard',           path: '/',             icon: <LayoutDashboard size={15} /> },
   { label: 'Calendar',            path: '/calendar',     icon: <Calendar size={15} /> },
   { label: 'Clients',             path: '/clients',      icon: <User size={15} /> },
-  { label: 'Contracted Entities', path: '/entities',     icon: <Building2 size={15} /> },
+  { label: 'Contracted Agencies', path: '/entities',     icon: <Building2 size={15} /> },
   { label: 'Documentation',       path: '/documentation', icon: <FileText size={15} /> },
   { label: 'Billing',             path: '/billing',      icon: <Receipt size={15} /> },
   { label: 'Intake Forms',        path: '/intake-forms', icon: <FileInput size={15} /> },
@@ -111,7 +111,7 @@ export default function CommandPalette() {
         label: e.name,
         sub: e.contact_name || undefined,
         path: `/entities/${e.id}`,
-        group: 'Agencies' as const,
+        group: 'Contracted Agencies' as const,
         icon: <Building2 size={15} />,
       }));
 

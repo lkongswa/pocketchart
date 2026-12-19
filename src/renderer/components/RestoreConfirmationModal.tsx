@@ -85,7 +85,7 @@ export default function RestoreConfirmationModal({
                   <CompactStat icon={<Calendar size={14} />} label="Appts" value={currentSummary.appointmentCount} />
                   <CompactStat icon={<Receipt size={14} />} label="Invoices" value={currentSummary.invoiceCount} />
                   {currentSummary.entityCount > 0 && (
-                    <CompactStat icon={<Building2 size={14} />} label="Entities" value={currentSummary.entityCount} />
+                    <CompactStat icon={<Building2 size={14} />} label="Agencies" value={currentSummary.entityCount} />
                   )}
                 </div>
               ) : (
@@ -104,7 +104,7 @@ export default function RestoreConfirmationModal({
                 <CompactStat icon={<Calendar size={14} />} label="Appts" value={backupSummary.appointmentCount} highlight />
                 <CompactStat icon={<Receipt size={14} />} label="Invoices" value={backupSummary.invoiceCount} highlight />
                 {backupSummary.entityCount > 0 && (
-                  <CompactStat icon={<Building2 size={14} />} label="Entities" value={backupSummary.entityCount} highlight />
+                  <CompactStat icon={<Building2 size={14} />} label="Agencies" value={backupSummary.entityCount} highlight />
                 )}
               </div>
             </div>

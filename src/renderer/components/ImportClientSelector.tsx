@@ -353,7 +353,7 @@ export default function ImportClientSelector({ onClose, onImportComplete }: Impo
                 <ResultStat label="Goals" value={importResult.goals} />
                 <ResultStat label="Appointments" value={importResult.appointments} />
                 <ResultStat label="Invoices" value={importResult.invoices} />
-                {importResult.entities > 0 && <ResultStat label="Entities" value={importResult.entities} />}
+                {importResult.entities > 0 && <ResultStat label="Agencies" value={importResult.entities} />}
                 {importResult.documents > 0 && <ResultStat label="Documents" value={importResult.documents} />}
                 {importResult.payments > 0 && <ResultStat label="Payments" value={importResult.payments} />}
               </div>

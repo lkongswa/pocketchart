@@ -4,7 +4,6 @@ import { Inbox, Send, ArrowUpRight, Wifi, WifiOff } from 'lucide-react';
 import { useFax } from '../hooks/useFax';
 import FaxInbox from '../components/FaxInbox';
 import FaxOutbox from '../components/FaxOutbox';
-import FaxSendModal from '../components/FaxSendModal';
 import FaxComposePanel from '../components/FaxComposePanel';
 import ProFeatureGate from '../components/ProFeatureGate';
 
@@ -14,7 +13,6 @@ export default function FaxPage() {
   const navigate = useNavigate();
   const { inbox, outbox, loading, refreshInbox, refreshOutbox, sendFax, matchToClient, saveToChart } = useFax();
   const [activeTab, setActiveTab] = useState<FaxTab>('inbox');
-  const [showSendModal, setShowSendModal] = useState(false);
   const [faxConfigured, setFaxConfigured] = useState<boolean | null>(null);
   const [faxProviderName, setFaxProviderName] = useState<string>('');
 
@@ -51,7 +49,9 @@ export default function FaxPage() {
         <button
           type="button"
           className="btn-primary flex items-center gap-2"
-          onClick={() => setShowSendModal(true)}
+          // Opens the Send tab, where a client and a document can be picked. (This used to open
+          // a pop-up with neither, so nothing could be sent from it.)
+          onClick={() => setActiveTab('send')}
         >
           <Send size={16} />
           Send Fax
@@ -119,13 +119,6 @@ export default function FaxPage() {
           <FaxComposePanel onSent={refreshOutbox} />
         )}
       </div>
-
-      {/* Send modal */}
-      <FaxSendModal
-        isOpen={showSendModal}
-        onClose={() => setShowSendModal(false)}
-        onSent={() => refreshOutbox(true)}
-      />
     </div>
     </ProFeatureGate>
   );

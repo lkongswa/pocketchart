@@ -114,14 +114,16 @@ export default function EvalDateCorrection({
  * Asked when "Amend" is clicked on a signed evaluation / recert: the reason comes first,
  * then the document opens for editing and is signed again.
  */
-export function EvalAmendStart({ isRecert, signedAt, onStart, onClose }: {
+export function EvalAmendStart({ isRecert, isNote, signedAt, onStart, onClose }: {
   isRecert: boolean;
+  /** A signed visit note instead of an evaluation / recert. */
+  isNote?: boolean;
   signedAt: string;
   onStart: (reason: string) => void;
   onClose: () => void;
 }) {
   const [reason, setReason] = useState('');
-  const word = isRecert ? 'recert' : 'evaluation';
+  const word = isNote ? 'note' : isRecert ? 'recert' : 'evaluation';
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" data-eval-amend-start>
       <div className="bg-[var(--color-surface)] rounded-xl shadow-xl max-w-lg w-full mx-4 max-h-[90vh] overflow-y-auto">
@@ -138,17 +140,24 @@ export function EvalAmendStart({ isRecert, signedAt, onStart, onClose }: {
               className="textarea text-sm"
               rows={2}
               autoFocus
-              placeholder={isRecert ? 'e.g. Reassessment was done at the Nov 5 visit; date and goals updated.' : 'e.g. Corrected the plan of care.'}
+              placeholder={isNote ? 'e.g. Wrong CPT code was picked.' : isRecert ? 'e.g. Reassessment was done at the Nov 5 visit; date and goals updated.' : 'e.g. Corrected the plan of care.'}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
             />
           </div>
           <ul className="text-xs text-[var(--color-text-secondary)] space-y-1 list-disc pl-4">
-            <li>You can change anything in the document, including its date.</li>
-            <li>Nothing is saved until you sign the amendment. Closing before that discards your changes.</li>
-            <li>The version signed {stampDay(signedAt)} and your reason stay with the document, its PDF and the audit log.</li>
-            <li>After you sign, you can fax the amended {word} to the doctor again.</li>
-            <li>A SOAP note created with this {word} is its own signed note and is not changed here.</li>
+            <li>You can change anything in the {isNote ? 'note' : 'document'}, including its date.</li>
+            <li>Nothing is saved until you sign the amendment. {isNote ? 'Leaving' : 'Closing'} before that discards your changes.</li>
+            <li>A short note at the bottom of the {word}, on screen and in its PDF, will say it was amended, when, by whom, why and what changed.</li>
+            <li>The version signed {stampDay(signedAt)} is kept and can still be opened. The amendment also goes in the audit log.</li>
+            {isNote ? (
+              <li>An invoice or claim form already made for this visit is not changed by an amendment.</li>
+            ) : (
+              <>
+                <li>After you sign, you can fax the amended {word} to the doctor again.</li>
+                <li>A SOAP note created with this {word} is its own signed note and is not changed here.</li>
+              </>
+            )}
           </ul>
         </div>
         <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-[var(--color-border)]">

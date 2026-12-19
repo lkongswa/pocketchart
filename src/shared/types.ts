@@ -442,6 +442,22 @@ export interface Evaluation {
   deleted_at: string | null;
 }
 
+/** Text added to a SIGNED note afterwards. The signed note itself is never changed. */
+/** One amendment of a signed note: it was opened, changed and signed again. */
+export interface NoteAmendment {
+  id: number;
+  note_id: number;
+  /** When the amendment was signed (ISO timestamp). */
+  signed_at: string;
+  /** Who signed the amendment. */
+  signature_typed: string;
+  reason: string;
+  /** Plain-words lines, one per thing that changed. */
+  changes: string[];
+  /** When the version it replaced had been signed; that version is kept and can be opened. */
+  previous_signed_at: string;
+}
+
 export interface Note {
   id: number;
   client_id: number;
@@ -2219,6 +2235,11 @@ export interface PocketChartAPI {
     generateBulkPdf: (noteIds: number[]) => Promise<{ base64Pdf: string; filename: string }>;
     /** Save a previously-generated PDF via system save dialog. Returns the chosen path, or null if canceled. */
     savePdf: (data: { base64Pdf: string; filename: string }) => Promise<string | null>;
+    /** Amendments added to a signed note, oldest first. */
+    listAmendments: (noteId: number) => Promise<NoteAmendment[]>;
+    /** Add a signed amendment to a SIGNED note. The note is not changed. Returns the note's amendments. */
+    amend: (noteId: number, data: Partial<Note>, reason: string) => Promise<{ note: Note; amendments: NoteAmendment[] }>;
+    generateVersionPdf: (noteId: number, amendmentId: number) => Promise<{ base64Pdf: string; filename: string }>;
   };
   evaluations: {
     listByClient: (clientId: number) => Promise<Evaluation[]>;
@@ -2235,6 +2256,7 @@ export interface PocketChartAPI {
     listIncomplete: () => Promise<any[]>;
     listAll: () => Promise<any[]>;
     generatePdf: (evalId: number) => Promise<{ base64Pdf: string; filename: string }>;
+    generateVersionPdf: (evalId: number, versionIndex: number) => Promise<{ base64Pdf: string; filename: string }>;
     signatureLog: (evalId: number) => Promise<SignatureLog>;
     addSignatureFollowup: (data: SignatureFollowupInput) => Promise<CommunicationLogEntry>;
     signatureLogPdf: (evalId: number) => Promise<{ base64Pdf: string; filename: string }>;

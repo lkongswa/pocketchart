@@ -115,8 +115,10 @@ const allSections: HelpSectionData[] = [
             later in <B>Settings &gt; Security</B>.
           </li>
           <li>
-            Use the <B>sidebar</B> on the left to navigate between pages: Dashboard, Clients,
-            Calendar, Note Bank, Goals Bank, Settings, and Help.
+            Use the <B>sidebar</B> on the left to move between pages. <B>Clinical</B>: Dashboard,
+            Clients, Calendar, Documentation, Intake Forms. <B>Business</B>: Billing, Fax Center,
+            Contracted Agencies, Mileage, Year-End Summary. <B>Professional</B>: My Vault. <B>Settings</B> is
+            at the bottom of the sidebar and <B>Help</B> is at the top right of the window.
           </li>
           <li>
             Start by going to <B>Settings</B> to enter your practice name, NPI, discipline, and
@@ -127,9 +129,12 @@ const allSections: HelpSectionData[] = [
             and begin writing notes.
           </li>
           <li>
-            The <B>Dashboard</B> shows a quick overview of active clients, notes written this week,
-            upcoming appointments, and goals met this month. Each card is clickable and will take
-            you directly to the relevant page.
+            The <B>Dashboard</B> shows your day: <B>My day</B> (today's visits), <B>To do</B>{' '}
+            (notes, evaluations, recerts and progress reports that are not started, in draft, or
+            ready to sign), <B>Running out</B> (authorizations, MD orders and charts about to
+            lapse), <B>My tasks</B> (your own list) and a <B>Scratchpad</B>. The{' '}
+            <B>Appointment</B> and <B>New client</B> buttons at the top add either one straight
+            from here.
           </li>
         </ul>
         <ResetChecklistButton />
@@ -157,8 +162,8 @@ const allSections: HelpSectionData[] = [
             your office computer and a laptop).
           </li>
           <li>
-            To move PocketChart to a new device, go to <B>Settings → License → Deactivate
-            This Device</B> on the old computer first. This frees up an activation slot
+            To move PocketChart to a new device, go to <B>Settings → License & Activation →
+            Deactivate This Device</B> on the old computer first. This frees up an activation slot
             for the new one.
           </li>
           <li>
@@ -171,7 +176,7 @@ const allSections: HelpSectionData[] = [
         <p>
           PocketChart comes as a single version. Your license — and the 6-month free trial —
           includes every feature: documentation, calendar, billing & invoices, contracted
-          entities, compliance tracking, professional vault, mileage tracking, communication
+          agencies, compliance tracking, My Vault, mileage tracking, communication
           log, and year-end summary.
         </p>
 
@@ -223,8 +228,11 @@ const allSections: HelpSectionData[] = [
             (typically 6–7 years). Records are never permanently erased.
           </li>
           <li>
-            <B>Signed Notes & Evaluations</B> — Once signed, clinical documentation is locked and
-            cannot be edited, preserving an unalterable record.
+            <B>Signed Notes & Evaluations</B> — Once signed, clinical documentation is locked.
+            Anything changed afterwards goes through <B>Amend</B>, which needs a reason and a
+            new signature. The document then says at the bottom that it was amended, when, by
+            whom and what changed, the version signed before is kept, and the amendment is
+            recorded in the audit trail.
           </li>
           <li>
             <B>Local Storage</B> — Your database never leaves your machine unless you choose to
@@ -563,21 +571,23 @@ const allSections: HelpSectionData[] = [
           diagnosis codes, insurance details, and referring provider information.
         </li>
         <li>
-          Each client has a status: <B>Active</B>, <B>Discharged</B>, or <B>Hold</B>. Update the
-          status from the client detail page as their care progresses.
+          Each client has a status: <B>Active</B>, <B>Discharged</B>, or <B>On Hold</B>. Change it
+          with <B>Edit</B> on the client's chart as their care progresses.
         </li>
         <li>
           Use the search bar at the top of the Clients page to find clients by name. You can also
           filter the list by status or discipline.
         </li>
         <li>
-          Click on any client row to open their detail page where you can view notes, evaluations,
-          goals, appointments, and documents.
+          Click any client row to open their chart. It has three tabs: <B>Clinical</B>{' '}
+          (evaluation, goals, notes, appointments and the communication log), <B>Billing</B>, and{' '}
+          <B>Documents</B>. Each row in the list also has <B>New Note</B>, <B>New Eval</B> and{' '}
+          <B>View Chart</B> buttons.
         </li>
         <li>
-          On the client detail page, each overview card (<B>Demographics</B>, <B>Insurance</B>,{' '}
-          <B>Diagnosis</B>, <B>Referring Provider</B>) is clickable — click any card to quickly
-          edit that section's information.
+          Click <B>Edit</B> at the top of the chart to change a client's details. When something
+          is still missing, a <B>Finish setup</B> line shows what is left (<B>Demographics</B>,{' '}
+          <B>Insurance</B>, <B>Claims</B>) — click one to go straight to it.
         </li>
       </ul>
     ),
@@ -592,7 +602,7 @@ const allSections: HelpSectionData[] = [
     content: (
       <ul className="list-disc list-inside space-y-1.5 ml-1">
         <li>
-          From a client's detail page, go to the <B>Documents</B> tab to upload and manage files
+          On a client's chart, go to the <B>Documents</B> tab and click <B>Upload</B> to add files
           such as referral letters, prescriptions, intake forms, and imaging reports.
         </li>
         <li>
@@ -600,12 +610,15 @@ const allSections: HelpSectionData[] = [
           Files are stored locally alongside your database.
         </li>
         <li>
-          Each document can be assigned a <B>category</B> (e.g., Referral, Prescription, Intake
-          Form, Other) to keep records organized.
+          A new upload is filed as <B>Other</B>. Use the dropdown on its row to change the kind
+          (for example Orders / Referrals, Intake / Consent Forms, Correspondence). For a signed
+          plan of care, use <B>Upload POC</B> instead, so it is tracked under{' '}
+          <B>Orders & Certifications</B>.
         </li>
         <li>
-          Click on any document to open it with your system's default viewer. Documents remain on
-          disk even if the client record is deleted (soft delete) to comply with retention policies.
+          Click the eye icon on a row to open the document. PDFs open in PocketChart's built-in
+          viewer; other files open in their usual app. Documents remain on disk even if the client
+          record is deleted (soft delete) to comply with retention policies.
         </li>
       </ul>
     ),
@@ -622,11 +635,11 @@ const allSections: HelpSectionData[] = [
         <ul className="list-disc list-inside space-y-1.5 ml-1">
           <li>
             Open the <B>Calendar</B> page to see appointments in day, week, or month view. Switch
-            views using the toggle at the top.
+            views with the <B>Day</B>, <B>Week</B> and <B>Month</B> buttons at the top.
           </li>
           <li>
-            Create a new appointment by clicking on a time slot or using the <B>Add Appointment</B>{' '}
-            button. Select the client, date, time, and duration.
+            Create a new appointment by clicking a time slot on the calendar, or with the{' '}
+            <B>Appointment</B> button on the Dashboard. Select the client, date, time, and duration.
           </li>
           <li>
             Drag and drop appointments to reschedule them to a different time or day.
@@ -667,8 +680,9 @@ const allSections: HelpSectionData[] = [
     content: (
       <ul className="list-disc list-inside space-y-1.5 ml-1">
         <li>
-          To create a new note, go to a client's detail page and click <B>New Note</B>. You
-          can also start a note directly from a completed appointment.
+          To create a new note, open a client's chart and click <B>+ Note</B> (or click{' '}
+          <B>New Note</B> on their row in the Clients list). You can also start a note from an
+          appointment on the Calendar.
         </li>
         <li>
           PocketChart supports three <B>note formats</B>: <B>SOAP</B> (Subjective, Objective,
@@ -685,16 +699,25 @@ const allSections: HelpSectionData[] = [
           Add one or more <B>CPT codes</B> to each note for billing accuracy.
         </li>
         <li>
-          As you type, PocketChart suggests phrases from the <B>Note Bank</B>. Click a suggestion
+          Each section of the note has quick phrases and a <B>Note Bank</B> button. Click a phrase
           to insert it, saving time on repetitive documentation. Favorite the phrases you use
           most so they appear first.
         </li>
         <li>
-          When finished, click <B>Sign Note</B> to finalize. Signed notes are locked and cannot be
+          When finished, click <B>Sign & Finalize</B>. Signed notes are locked and cannot be
           edited, preserving a complete clinical record.
         </li>
         <li>
-          You can save a note as a <B>draft</B> and return to it later before signing.
+          To fix something after signing, open the signed note and click <B>Amend</B> (or
+          right-click the note on the client's chart and choose <B>Amend</B>). Give a reason,
+          make your changes in the note itself, then click <B>Sign amendment</B>. A short note
+          at the bottom, on screen and in the PDF, says the note was amended, when, by whom, why
+          and what changed. The version signed before is kept: click <B>View original</B> in
+          that note to open it. An invoice or claim form already made for the visit is not
+          changed. Progress reports and discharge summaries cannot be amended yet.
+        </li>
+        <li>
+          Click <B>Save Draft</B> to keep a note unfinished and return to it later before signing.
         </li>
       </ul>
     ),
@@ -709,9 +732,9 @@ const allSections: HelpSectionData[] = [
     content: (
       <ul className="list-disc list-inside space-y-1.5 ml-1">
         <li>
-          Create an evaluation from a client's detail page by clicking <B>New Evaluation</B>.
-          Evaluations are separate from SOAP notes and are used for initial and re-evaluation
-          documentation.
+          Create an evaluation from a client's chart by clicking <B>New Eval</B> (also on their
+          row in the Clients list). Evaluations are separate from SOAP notes and are used for
+          initial and re-evaluation documentation.
         </li>
         <li>
           The evaluation form includes discipline-specific objective assessment fields (e.g., ROM,
@@ -723,8 +746,14 @@ const allSections: HelpSectionData[] = [
           measures, assessment, and plan of care.
         </li>
         <li>
-          Once complete, click <B>Sign Evaluation</B> to finalize. Like notes, signed evaluations
+          Once complete, click <B>Sign & Finalize</B>. Like notes, signed evaluations
           are locked to maintain documentation integrity.
+        </li>
+        <li>
+          To change a signed evaluation, open it and click <B>Amend</B>. Give a reason, make the
+          change, and click <B>Sign amendment</B>. A short note at the bottom of the evaluation
+          and its PDF then says it was amended, when, by whom, why and what changed. The version
+          signed before is kept: click <B>View original</B> in that note to open it.
         </li>
       </ul>
     ),
@@ -739,24 +768,24 @@ const allSections: HelpSectionData[] = [
     content: (
       <ul className="list-disc list-inside space-y-1.5 ml-1">
         <li>
-          Add goals to a client from their detail page. Each goal is categorized as a{' '}
+          Add goals with <B>Add Goal</B> on the client's chart. Each goal is categorized as a{' '}
           <B>Short-Term Goal (STG)</B> or <B>Long-Term Goal (LTG)</B> with a target date.
         </li>
         <li>
-          Use the <B>Goals Bank</B> page to browse and manage reusable goal templates organized by
-          discipline and category (e.g., Articulation, Cognition, Mobility). Select a template to
-          quickly populate a new goal.
+          Reusable goal templates live in <B>Settings &gt; Documentation Bank &gt; Goal
+          Patterns</B>, organized by discipline and category (e.g., Articulation, Cognition,
+          Mobility). Pick a pattern to quickly fill in a new goal.
         </li>
         <li>
-          Track goal progress by updating the status: <B>In Progress</B>, <B>Met</B>,{' '}
-          <B>Not Met</B>, or <B>Discontinued</B>.
+          Track goal progress by updating the status: <B>Active</B>, <B>Met</B>,{' '}
+          <B>Discontinued</B>, or <B>Modified</B>.
         </li>
         <li>
-          Goals are visible on the client detail page and can be referenced when writing SOAP
+          Goals are visible on the client's chart and can be referenced when writing SOAP
           notes to document progress toward each goal.
         </li>
         <li>
-          Create your own custom goal templates in the Goals Bank for phrases you use often.
+          Add your own with <B>Create Custom Pattern</B> for goals you write often.
         </li>
       </ul>
     ),
@@ -766,12 +795,17 @@ const allSections: HelpSectionData[] = [
   {
     id: 'documentation-banks',
     icon: <BookOpen className="w-5 h-5 text-[var(--color-primary)]" />,
-    title: 'Note Bank & Goals Bank',
-    keywords: ['note bank', 'goals bank', 'template', 'phrase', 'favorite', 'category', 'reusable', 'custom'],
+    title: 'Documentation Bank (Note Phrases & Goal Patterns)',
+    keywords: ['documentation bank', 'note bank', 'goals bank', 'goal patterns', 'note phrases', 'template', 'phrase', 'favorite', 'category', 'reusable', 'custom'],
     content: (
       <ul className="list-disc list-inside space-y-1.5 ml-1">
         <li>
-          The <B>Note Bank</B> is a library of reusable SOAP phrases organized by discipline,
+          The <B>Documentation Bank</B> is in <B>Settings &gt; Documentation Bank</B>. It has two
+          tabs: <B>Goal Patterns</B> and <B>Note Phrases</B>. (Older versions had separate Note
+          Bank and Goals Bank pages in the sidebar.)
+        </li>
+        <li>
+          <B>Note Phrases</B> is a library of reusable SOAP phrases organized by discipline,
           section (Subjective, Objective, Assessment, Plan), and category. Use it to speed up note
           writing with consistent, professional language.
         </li>
@@ -780,16 +814,12 @@ const allSections: HelpSectionData[] = [
           when writing notes.
         </li>
         <li>
-          The <B>Goals Bank</B> stores reusable goal templates organized by discipline and category.
-          Templates can be applied directly when adding goals to a client.
+          <B>Goal Patterns</B> stores reusable goal templates organized by discipline and category.
+          Patterns can be applied directly when adding goals to a client.
         </li>
         <li>
-          Both banks come pre-loaded with common phrases and goals for PT, OT, ST, and MFT. You can
+          Both tabs come pre-loaded with common phrases and goals for PT, OT, ST, and MFT. You can
           add, edit, or delete entries to customize them for your practice.
-        </li>
-        <li>
-          You can also manage the Note Bank and Goals Bank from <B>Settings &gt; Documentation
-          Bank</B>.
         </li>
       </ul>
     ),
@@ -819,7 +849,7 @@ const allSections: HelpSectionData[] = [
           </li>
           <li>
             <B>Discipline</B> — Select your discipline (PT, OT, ST, MFT, or Multi-Discipline). This
-            filters the Note Bank, Goals Bank, and evaluation fields to show only relevant content.
+            filters the Documentation Bank and evaluation fields to show only relevant content.
           </li>
           <li>
             <B>Session Defaults</B> — Set your preferred default session length (30, 45, 50, or 60
@@ -834,8 +864,10 @@ const allSections: HelpSectionData[] = [
             change the storage location or place it in a cloud-synced folder for off-site backup.
           </li>
           <li>
-            <B>Backup & Export</B> — Export a full database backup (.db file), export all clients as
-            a spreadsheet (CSV), or export all client charts as a ZIP of PDFs. Back up regularly.
+            <B>Backup & Export</B> — <B>Export Database</B> saves a full database backup (a
+            .pcbackup file), <B>Export All Clients (CSV)</B> saves your client list as a
+            spreadsheet, and <B>Export All Charts (PDFs)</B> saves every client's chart as a PDF
+            into a folder you choose. Back up regularly.
           </li>
         </ul>
       </>
@@ -855,20 +887,20 @@ const allSections: HelpSectionData[] = [
           reimbursement. PocketChart generates superbills as downloadable PDFs.
         </li>
         <li>
-          To create a superbill, go to a client's detail page and click <B>Generate Superbill</B>.
-          Select the date range for the billing period.
+          To create a superbill, open a client's chart, go to the <B>Billing</B> tab, and under{' '}
+          <B>Generate & send</B> click <B>Superbill</B>. Select the date range for the billing period.
         </li>
         <li>
           PocketChart automatically pulls in your practice information (name, NPI, Tax ID) and the
           client's diagnosis and insurance details.
         </li>
         <li>
-          Review the selected notes and session dates included in the superbill. You can add or
-          remove individual sessions before generating the document.
+          Review the notes and session dates in that range. Click <B>Generate All in Range</B>, or
+          tick only the sessions you want and click <B>Generate Selected</B>.
         </li>
         <li>
-          Click <B>Download PDF</B> to save the superbill. You can then print it or send it
-          electronically to the insurance provider.
+          Click <B>Download PDF</B> to save the superbill. You can then print it or give it to the
+          client to send to their insurance. PocketChart does not send superbills to insurers.
         </li>
       </ul>
     ),
@@ -878,30 +910,30 @@ const allSections: HelpSectionData[] = [
   {
     id: 'notes-overview',
     icon: <FileText className="w-5 h-5 text-[var(--color-primary)]" />,
-    title: 'Notes Overview',
-    keywords: ['notes', 'overview', 'drafts', 'overdue', 'unsigned', 'missing', 'due'],
+    title: 'Documentation Page',
+    keywords: ['documentation', 'notes', 'overview', 'drafts', 'overdue', 'unsigned', 'missing', 'due', 'evals', 'recerts', 'progress reports'],
     content: (
       <div className="space-y-3">
         <p>
-          The <B>Notes Overview</B> page gives you a bird's-eye view of all notes across every
-          client in one centralized location.
+          The <B>Documentation</B> page (in the sidebar) shows notes, progress reports,
+          evaluations and recerts for every client in one place.
         </p>
         <ul className="list-disc pl-5 space-y-1">
           <li>
-            <B>Tab views</B> — Switch between <B>Due</B>, <B>Drafts</B>, <B>Overdue</B>, and{' '}
-            <B>All</B> tabs to quickly focus on the notes that need your attention.
+            <B>By client</B> — One row per person: Evaluation, Plan of care, then a box for each
+            past visit. An empty dashed box is a document still owed; click it to start.
           </li>
           <li>
-            <B>Missing notes</B> — Completed appointments that do not yet have a linked note are
-            surfaced automatically so nothing slips through the cracks.
+            <B>By note</B> — One line per document, grouped as due, drafts, and signed. Each line
+            has the one button that moves it forward.
           </li>
           <li>
-            <B>Search & filter</B> — Use the search bar to filter notes by client name, date, or
-            keywords.
+            <B>Needs something / All active</B> — Show only the clients with something to do, or
+            everyone.
           </li>
           <li>
-            <B>Invoice status badges</B> — Each note displays a badge indicating whether an invoice
-            has been created, is outstanding, or has been paid.
+            <B>Missing notes</B> — Visits that do not yet have a note show up here automatically so
+            nothing slips through the cracks.
           </li>
         </ul>
       </div>
@@ -922,12 +954,13 @@ const allSections: HelpSectionData[] = [
         </p>
         <ul className="list-disc pl-5 space-y-1">
           <li>
-            <B>Dashboard summary</B> — See total outstanding, paid this month, and overdue invoices
-            at a glance from the billing dashboard.
+            <B>Tabs</B> — The Billing page has <B>Pipeline</B> (what is ready to invoice, awaiting
+            payment, and paid), <B>Invoices</B>, <B>Payments</B>, <B>Contract Invoicing</B>,{' '}
+            <B>Claim Preview</B>, <B>Analytics</B>, and <B>Stripe Payments</B>.
           </li>
           <li>
-            <B>Fee schedule</B> — Define your standard rates per CPT code in <B>Settings &gt; Fee
-            Schedule</B>. These rates auto-populate when creating invoices.
+            <B>Fee schedule</B> — Define your standard rates per CPT code in <B>Settings &gt; Billing
+            & Fees</B>. These rates auto-populate when creating invoices.
           </li>
           <li>
             <B>Create invoices from notes</B> — Generate an invoice directly from a signed note.
@@ -935,15 +968,17 @@ const allSections: HelpSectionData[] = [
           </li>
           <li>
             <B>Invoice statuses</B> — Track each invoice as <B>Draft</B>, <B>Sent</B>,{' '}
-            <B>Outstanding</B>, <B>Paid</B>, or <B>Void</B>.
+            <B>Partial</B>, <B>Paid</B>, <B>Overdue</B>, or <B>Void</B>.
           </li>
           <li>
-            <B>Stripe integration</B> — Connect your Stripe account to accept online payments.
+            <B>Stripe integration</B> — Connect your Stripe account on the <B>Stripe Payments</B> tab
+            to accept online payments.
             Invoices are updated automatically when a payment is received.
           </li>
           <li>
-            <B>Record payments</B> — Manually record cash, check, or other payment types against an
-            invoice.
+            <B>Record payments</B> — Click <B>Record Payment</B> (on the Payments tab, or on the
+            Billing tab of a client's chart) to record cash, check, or other payment types against
+            an invoice.
           </li>
           <li>
             <B>PDF generation</B> — Download a professional PDF invoice to send to clients or
@@ -958,42 +993,43 @@ const allSections: HelpSectionData[] = [
   {
     id: 'contracted-entities',
     icon: <Briefcase className="w-5 h-5 text-[var(--color-primary)]" />,
-    title: 'Contracted Entities',
-    keywords: ['contractor', 'entity', 'agency', 'home health', 'hospice', 'contract', 'batch invoice'],
+    title: 'Contracted Agencies',
+    keywords: ['contractor', 'contracted agency', 'contracted agencies', 'entity', 'agency', 'contracts', 'home health', 'hospice', 'contract', 'batch invoice'],
     content: (
       <div className="space-y-3">
         <p>
-          <B>Contracted Entities</B> lets you manage the companies and agencies you contract with
-          (e.g., home health agencies, hospice providers, skilled nursing facilities).
+          <B>Contracted Agencies</B> (under Business in the sidebar) lets you manage the companies
+          and agencies you contract with (e.g., home health agencies, hospice providers, skilled
+          nursing facilities).
         </p>
         <ul className="list-disc pl-5 space-y-1">
           <li>
-            <B>Add contracted companies</B> — Store contact information, contract details, and notes
-            for each entity you work with.
+            <B>Add a contracted agency</B> — Click <B>Add Contracted Agency</B> and store contact
+            information, contract details, and notes for each agency you work with.
           </li>
           <li>
-            <B>Per-entity fee schedules</B> — Set custom rates for each contracted entity that
+            <B>Per-agency fee schedules</B> — Set custom rates for each contracted agency that
             override your default fee schedule.
           </li>
           <li>
-            <B>Per-entity documents</B> — Upload and manage contracts, agreements, and other
-            documents specific to each entity.
+            <B>Per-agency documents</B> — Upload and manage contracts, agreements, and other
+            documents specific to each agency.
           </li>
           <li>
-            <B>Contracted visit notes</B> — Link notes and appointments to a contracted entity so
+            <B>Contracted visit notes</B> — Link notes and appointments to a contracted agency so
             you can track work performed for each company.
           </li>
           <li>
             <B>Rate auto-population</B> — When creating an invoice for a contracted visit, the
-            entity's custom rates are used automatically.
+            agency's custom rates are used automatically.
           </li>
           <li>
-            <B>Calendar purple coding</B> — Appointments linked to a contracted entity appear in
+            <B>Calendar purple coding</B> — Appointments linked to a contracted agency appear in
             purple on the calendar for easy visual identification.
           </li>
           <li>
             <B>Batch invoicing</B> — Generate a single invoice covering multiple visits for a
-            contracted entity over a date range.
+            contracted agency over a date range.
           </li>
         </ul>
       </div>
@@ -1004,13 +1040,13 @@ const allSections: HelpSectionData[] = [
   {
     id: 'professional-vault',
     icon: <Shield className="w-5 h-5 text-[var(--color-primary)]" />,
-    title: 'Professional Vault',
-    keywords: ['vault', 'credential', 'license', 'certification', 'expiration', 'credentialing', 'packet', 'baa'],
+    title: 'My Vault',
+    keywords: ['vault', 'my vault', 'professional vault', 'credential', 'license', 'certification', 'expiration', 'credentialing', 'packet', 'baa'],
     content: (
       <div className="space-y-3">
         <p>
-          The <B>Professional Vault</B> is your central repository for licenses, certifications,
-          insurance policies, and other professional documents.
+          <B>My Vault</B> (under Professional in the sidebar) is your central repository for
+          licenses, certifications, insurance policies, and other professional documents.
         </p>
         <ul className="list-disc pl-5 space-y-1">
           <li>
@@ -1058,7 +1094,8 @@ const allSections: HelpSectionData[] = [
         <ul className="list-disc pl-5 space-y-1">
           <li>
             <B>Per-client compliance settings</B> — Configure compliance rules individually for each
-            client based on their payer requirements.
+            client based on their payer requirements. Open them with <B>Recert settings</B> on the
+            client's chart.
           </li>
           <li>
             <B>Medicare presets</B> — Apply standard Medicare compliance rules with one click,
@@ -1123,23 +1160,23 @@ const allSections: HelpSectionData[] = [
             appointments.
           </li>
           <li>
-            <B>Adding trips</B> — Log a trip by entering the origin, destination, and miles driven.
+            <B>Adding trips</B> — Click <B>Add Trip</B> and enter the origin, destination, and miles driven.
             Trips can be linked to a specific appointment.
           </li>
           <li>
             <B>Reimbursable vs. non-reimbursable</B> — Categorize each trip as reimbursable (paid
-            back by an entity) or non-reimbursable (personal tax deduction).
+            back by a contracted agency) or non-reimbursable (personal tax deduction).
           </li>
           <li>
             <B>Monthly summary</B> — See total miles, total reimbursable miles, and estimated
             deduction amount based on the current IRS mileage rate.
           </li>
           <li>
-            <B>CSV export</B> — Export your mileage log as a CSV file for tax preparation or
-            submission to a contracted entity.
+            <B>CSV export</B> — Click <B>Export CSV</B> to save your mileage log for tax preparation or
+            submission to a contracted agency.
           </li>
           <li>
-            <B>Entity linking</B> — Associate trips with a contracted entity for per-entity mileage
+            <B>Agency linking</B> — Associate trips with a contracted agency for per-agency mileage
             reporting and reimbursement tracking.
           </li>
         </ul>
@@ -1161,15 +1198,15 @@ const allSections: HelpSectionData[] = [
         </p>
         <ul className="list-disc pl-5 space-y-1">
           <li>
-            <B>Revenue breakdown by entity</B> — See total revenue earned from each contracted
-            entity and from private-pay clients.
+            <B>Revenue by contracted agency</B> — See total revenue earned from each contracted
+            agency and from private-pay clients.
           </li>
           <li>
             <B>Mileage summary</B> — View total miles driven for the year, broken down by
             reimbursable and deductible categories.
           </li>
           <li>
-            <B>Visits by entity</B> — Review the total number of visits completed for each entity
+            <B>Visits by contracted agency</B> — Review the total number of visits completed for each agency
             and overall for the year.
           </li>
           <li>
@@ -1200,8 +1237,8 @@ const allSections: HelpSectionData[] = [
         </p>
         <ul className="list-disc pl-5 space-y-1">
           <li>
-            <B>Per-client log</B> — Each client has their own communication log accessible from
-            their detail page.
+            <B>Per-client log</B> — Each client has their own communication log at the bottom of
+            the Clinical tab on their chart. Click <B>+ Add Entry</B> to log one.
           </li>
           <li>
             <B>Communication types</B> — Log entries as <B>Phone</B>, <B>Email</B>, <B>Fax</B>,{' '}

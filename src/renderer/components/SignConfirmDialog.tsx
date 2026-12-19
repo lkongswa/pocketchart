@@ -26,6 +26,8 @@ interface SignConfirmDialogProps {
   onGoTo?: (scrollTarget: string) => void;
   /** A form's own editor for an issue, by issue id, in place of the plain one. */
   editors?: Record<string, (value: string, onChange: (value: string) => void) => React.ReactNode>;
+  /** Signing an amendment of an already signed document: changes the wording. */
+  amending?: boolean;
 }
 
 const localDay = (daysAgo = 0): string => {
@@ -114,6 +116,7 @@ function SignDialog({
   clientName,
   onGoTo,
   editors = {},
+  amending = false,
 }: SignConfirmDialogProps) {
   const [entries, setEntries] = useState<Record<string, any>>({});
   const [processing, setProcessing] = useState(false);
@@ -246,7 +249,8 @@ function SignDialog({
   };
 
   const forName = clientName ? ` for ${clientName}` : '';
-  const title = issues.length === 0 ? (clientName ? `Sign & Finalize${forName}?` : 'Sign & Finalize This Document?')
+  const title = amending ? `Sign the Amendment${forName}?`
+    : issues.length === 0 ? (clientName ? `Sign & Finalize${forName}?` : 'Sign & Finalize This Document?')
     : left > 0 ? `Almost Ready to Sign${forName}`
     : `Ready to Sign${forName}`;
   const canSign = left === 0 && !processing;
@@ -264,7 +268,12 @@ function SignDialog({
         </div>
 
         <div className="px-6 py-3 space-y-3 overflow-y-auto flex-1">
-          {issues.length === 0 && (
+          {amending ? (
+            <p className="text-sm text-[var(--color-text-secondary)]">
+              Signing saves your changes and adds a note at the bottom of the document saying it was amended,
+              when, by whom, why and what changed. The version signed before stays on file.
+            </p>
+          ) : issues.length === 0 && (
             <p className="text-sm text-[var(--color-text-secondary)]">
               Once signed, this document becomes part of the official medical record
               and cannot be edited. You can add amendments later if needed.
@@ -285,6 +294,7 @@ function SignDialog({
           <p className={`text-xs ${failed ? 'text-red-600' : 'text-[var(--color-text-secondary)]'}`}>
             {failed ? 'The client details could not be saved. Please try again.'
               : left > 0 ? `${left} left${goBackItems > 0 ? `, ${goBackItems} on the form itself` : ''}`
+              : amending ? ''
               : issues.length > 0 ? 'Once signed, this cannot be edited. You can add amendments later.' : ''}
           </p>
           <div className="flex items-center gap-3 shrink-0">
@@ -300,7 +310,7 @@ function SignDialog({
                   : 'border-gray-300 text-gray-400 bg-gray-50 cursor-not-allowed'
               }`}
             >
-              {processing ? 'Saving…' : 'Sign & Finalize'}
+              {processing ? 'Saving…' : amending ? 'Sign amendment' : 'Sign & Finalize'}
             </button>
           </div>
         </div>

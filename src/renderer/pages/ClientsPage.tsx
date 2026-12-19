@@ -68,6 +68,16 @@ const ClientsPage: React.FC = () => {
     }
   }, [location.search]);
 
+  // Open the Add Client form straight away (dashboard "New client", getting-started "Add Client").
+  useEffect(() => {
+    if ((location.state as { openNewClient?: boolean } | null)?.openNewClient) {
+      window.history.replaceState({}, ''); // so coming back to this page does not reopen the form
+      if (!guardAction()) return; // same trial guard as this page's own Add Client button
+      setViewMode('clients');
+      setModalOpen(true);
+    }
+  }, [location.state]);
+
   const loadClients = useCallback(async () => {
     setLoading(true);
     try {
@@ -143,10 +153,14 @@ const ClientsPage: React.FC = () => {
   const formatDate = (dateStr: string): string => {
     if (!dateStr) return '--';
     try {
-      // Handle both date-only ("2025-01-15") and datetime ("2025-01-15 14:30:00") strings
-      const normalized = dateStr.includes('T') || dateStr.includes(' ')
-        ? dateStr.replace(' ', 'T')
-        : dateStr + 'T00:00:00';
+      // Handle both date-only ("2025-01-15") and datetime ("2025-01-15 14:30:00") strings.
+      // The datetime form is the database's own timestamp, which is UTC: mark it as UTC so
+      // the local day shows (otherwise an evening change read as the next day).
+      const normalized = dateStr.includes('T')
+        ? dateStr
+        : dateStr.includes(' ')
+          ? dateStr.replace(' ', 'T') + 'Z'
+          : dateStr + 'T00:00:00';
       return new Date(normalized).toLocaleDateString('en-US', {
         month: 'short',
         day: 'numeric',
@@ -218,7 +232,7 @@ const ClientsPage: React.FC = () => {
         {viewMode === 'contracts' && (
           <button className="btn-secondary gap-2" onClick={() => navigate('/entities')}>
             <Building2 size={18} />
-            Manage Contracts
+            Manage Contracted Agencies
           </button>
         )}
       </div>
@@ -266,7 +280,7 @@ const ClientsPage: React.FC = () => {
           <input
             type="text"
             className="input pl-9"
-            placeholder={viewMode === 'clients' ? 'Search clients by name...' : 'Search patients, MRN, entity...'}
+            placeholder={viewMode === 'clients' ? 'Search clients by name...' : 'Search patients, MRN, agency...'}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -424,7 +438,7 @@ const ClientsPage: React.FC = () => {
             <Building2 size={48} className="mx-auto text-[var(--color-text-secondary)] mb-4 opacity-40" />
             <h3 className="text-lg font-semibold text-[var(--color-text)] mb-2">Contract Patients needs an active license</h3>
             <p className="text-sm text-[var(--color-text-secondary)] mb-6">
-              Manage patient rosters for SNFs, home health agencies, and other contracted entities.
+              Manage patient rosters for SNFs, home health agencies, and other contracted agencies.
             </p>
             <button className="btn-primary" onClick={() => navigate('/settings')}>
               Activate PocketChart
@@ -443,10 +457,10 @@ const ClientsPage: React.FC = () => {
             <p className="text-sm text-[var(--color-text-secondary)] mb-6">
               {search
                 ? 'Try a different search term, or clear the search to see all patients.'
-                : 'Patients get added automatically when you schedule a contracted-entity appointment.'}
+                : 'Patients get added automatically when you schedule a contracted-agency appointment.'}
             </p>
             <button className="btn-secondary gap-2" onClick={() => navigate('/entities')}>
-              <Building2 size={18} /> Manage Contracts
+              <Building2 size={18} /> Manage Contracted Agencies
             </button>
           </div>
         ) : (
@@ -456,7 +470,7 @@ const ClientsPage: React.FC = () => {
                 <tr className="border-b border-[var(--color-border)]">
                   <th className="table-header">Patient</th>
                   <th className="table-header">MRN</th>
-                  <th className="table-header">Entity</th>
+                  <th className="table-header">Agency</th>
                   <th className="table-header">Phone</th>
                   <th className="table-header">Last Visit</th>
                   <th className="table-header" title="Completed visits / upcoming scheduled">Visits</th>

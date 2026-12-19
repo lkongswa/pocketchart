@@ -336,7 +336,7 @@ function drawPatientBlock(
   drawLeftRow('Name:', patientFullName(patient, patientNameFallback));
   if (patient?.dob) drawLeftRow('DOB:', formatDate(patient.dob));
   if (patient?.mrn) drawLeftRow('MRN:', patient.mrn);
-  if (entity?.name && !entityInHeader) drawLeftRow('Entity:', entity.name);
+  if (entity?.name && !entityInHeader) drawLeftRow('Agency:', entity.name);
 
   // Right column items
   let rightY = leftStartY;
@@ -435,6 +435,75 @@ function drawSignatureBlock(
     doc.text('UNSIGNED DRAFT — not a finalized clinical record', marginLeft, L.y);
     L.y += 12;
   }
+  doc.setTextColor(...COLORS.body);
+}
+
+/**
+ * One amendment of a signed note or evaluation: the document was opened, changed and signed
+ * again. It prints at the bottom of the document, newest last: when, by whom, why, what changed.
+ */
+export interface NoteAmendmentRow {
+  /** Plain-words lines, one per thing that changed. */
+  changes: string[];
+  reason?: string;
+  /** When the amendment was signed. */
+  signed_at?: string | null;
+  /** Who signed the amendment. */
+  signature_typed?: string;
+  /** When the version it replaced had been signed. */
+  previous_signed_at?: string | null;
+}
+
+function drawNoteAmendments(L: Layout, amendments: NoteAmendmentRow[] | undefined): void {
+  if (!amendments || amendments.length === 0) return;
+  const { doc, marginLeft, pageWidth, marginRight } = L;
+  const width = pageWidth - marginLeft - marginRight;
+  const write = (text: string, indent = 0) => {
+    const lines: string[] = doc.splitTextToSize(text, width - indent);
+    for (const line of lines) { checkPageBreak(L, 12); doc.text(line, marginLeft + indent, L.y); L.y += 12; }
+  };
+  amendments.forEach((a, i) => {
+    checkPageBreak(L, 70);
+    L.y += 12;
+    doc.setFontSize(10);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(...COLORS.heading);
+    doc.text(amendments.length > 1 ? `AMENDMENT ${i + 1} OF ${amendments.length}` : 'AMENDMENT', marginLeft, L.y);
+    L.y += 14;
+
+    doc.setFontSize(9.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(...COLORS.body);
+    write(`Amended ${formatDateTime(a.signed_at || undefined)}${a.signature_typed ? ` by ${a.signature_typed}` : ''}.`
+      + (a.previous_signed_at ? ` The version signed ${formatDateTime(a.previous_signed_at)} is kept on file.` : ''));
+    doc.setTextColor(...COLORS.label);
+    write(`Reason: ${a.reason || ''}`);
+    doc.setTextColor(...COLORS.body);
+    if (a.changes.length > 0) {
+      write('What changed:');
+      for (const change of a.changes) write(`- ${change}`, 10);
+    }
+    L.y += 2;
+  });
+}
+
+/** Marks a PDF of an earlier signed version, so it is never mistaken for the current one. */
+function drawVersionNote(L: Layout, text: string | null | undefined): void {
+  if (!text) return;
+  const { doc, marginLeft, pageWidth, marginRight } = L;
+  const width = pageWidth - marginLeft - marginRight;
+  doc.setFontSize(9.5);
+  doc.setFont('helvetica', 'bold');
+  const lines: string[] = doc.splitTextToSize(text, width - 16);
+  const height = lines.length * 12 + 10;
+  checkPageBreak(L, height + 8);
+  doc.setDrawColor(180, 83, 9);
+  doc.setFillColor(255, 251, 235);
+  doc.rect(marginLeft, L.y - 9, width, height, 'FD');
+  doc.setTextColor(146, 64, 14);
+  doc.text(lines, marginLeft + 8, L.y + 4);
+  L.y += height + 6;
+  doc.setFont('helvetica', 'normal');
   doc.setTextColor(...COLORS.body);
 }
 
@@ -765,11 +834,15 @@ export interface BuildNotePdfArgs {
   practice: PracticeInfo | null;
   entity?: EntityInfo | null;
   goals?: GoalInfo[];
+  /** Amendments signed after the note was first signed. */
+  amendments?: NoteAmendmentRow[];
+  /** Set when this PDF shows an earlier signed version: printed in a box under the header. */
+  versionNote?: string | null;
   logoBase64?: string | null;
 }
 
 export function buildNotePdf(args: BuildNotePdfArgs): { base64Pdf: string; filename: string } {
-  const { note, patient, practice, entity, goals, logoBase64 } = args;
+  const { note, patient, practice, entity, goals, amendments, versionNote, logoBase64 } = args;
   const L = createLayout();
 
   const isContractor = Boolean(entity?.name);
@@ -787,6 +860,7 @@ export function buildNotePdf(args: BuildNotePdfArgs): { base64Pdf: string; filen
     entityName: isContractor ? entity!.name : undefined,
     subtitle,
   });
+  drawVersionNote(L, versionNote);
   drawPatientBlock(
     L,
     patient,
@@ -798,6 +872,7 @@ export function buildNotePdf(args: BuildNotePdfArgs): { base64Pdf: string; filen
   );
   renderNoteBody(L, note, goals);
   drawSignatureBlock(L, note.signed_at, note.signature_typed, practice);
+  drawNoteAmendments(L, amendments);
   addFooters(L);
 
   const filename = buildNoteFilename(note, patient);
@@ -1004,11 +1079,13 @@ export interface BuildEvalPdfArgs {
   certPeriod?: { from: string; through: string } | null;
   /** The client's diagnoses, primary first (ICD-10 code and description). */
   diagnoses?: Array<{ code?: string; description?: string }> | null;
+  /** Set when this PDF shows an earlier signed version: printed in a box under the header. */
+  versionNote?: string | null;
   logoBase64?: string | null;
 }
 
 export function buildEvalPdf(args: BuildEvalPdfArgs): { base64Pdf: string; filename: string } {
-  const { evaluation, patient, practice, goals, physician, certPeriod, diagnoses, logoBase64 } = args;
+  const { evaluation, patient, practice, goals, physician, certPeriod, diagnoses, versionNote, logoBase64 } = args;
   const L = createLayout();
 
   let content: any = {};
@@ -1023,6 +1100,7 @@ export function buildEvalPdf(args: BuildEvalPdfArgs): { base64Pdf: string; filen
     logoBase64: logoBase64 ?? null,
     title,
   });
+  drawVersionNote(L, versionNote);
 
   // Eval-specific visit extras (discipline)
   const extras: Array<{ label: string; value: string }> = [];
@@ -1109,9 +1187,15 @@ export function buildEvalPdf(args: BuildEvalPdfArgs): { base64Pdf: string; filen
   };
   const historyLines: string[] = [];
   if (Array.isArray(content.amendments)) {
-    for (const a of content.amendments as Array<{ amended_at?: string; reason?: string; previous?: { signed_at?: string } }>) {
-      historyLines.push(`Amended ${stampDay(a.amended_at)} (previous version signed ${stampDay(a.previous?.signed_at)}). Reason: ${a.reason || ''}`);
-    }
+    drawNoteAmendments(L, (content.amendments as Array<{ amended_at?: string; reason?: string; signature_typed?: string; changes?: string[]; previous?: { signed_at?: string } }>)
+      .map((a) => ({
+        changes: Array.isArray(a.changes) ? a.changes.map(String) : [],
+        reason: a.reason || '',
+        signed_at: a.amended_at || null,
+        signature_typed: a.signature_typed || '',
+        previous_signed_at: a.previous?.signed_at || null,
+      })));
+    if (content.amendments.length > 0) L.y += 6;
   }
   if (Array.isArray(content.date_corrections)) {
     for (const c of content.date_corrections as Array<{ from?: string; to?: string; reason?: string; corrected_at?: string }>) {
@@ -1151,11 +1235,13 @@ export interface BuildBulkPdfArgs {
   entity?: EntityInfo | null;
   /** Map of noteId -> resolved goals addressed in that note. */
   goalsByNoteId?: Record<number, GoalInfo[]>;
+  /** Map of noteId -> amendments added after that note was signed. */
+  amendmentsByNoteId?: Record<number, NoteAmendmentRow[]>;
   logoBase64?: string | null;
 }
 
 export function buildBulkNotesPdf(args: BuildBulkPdfArgs): { base64Pdf: string; filename: string } {
-  const { notes, patient, practice, entity, goalsByNoteId, logoBase64 } = args;
+  const { notes, patient, practice, entity, goalsByNoteId, amendmentsByNoteId, logoBase64 } = args;
   if (notes.length === 0) {
     throw new Error('No notes provided for bulk PDF');
   }
@@ -1198,7 +1284,7 @@ export function buildBulkNotesPdf(args: BuildBulkPdfArgs): { base64Pdf: string; 
   drawLeftRow('Name:', patientFullName(patient, sorted[0].contractor_patient_name || sorted[0].patient_name || ''));
   if (patient?.dob) drawLeftRow('DOB:', formatDate(patient.dob));
   if (patient?.mrn) drawLeftRow('MRN:', patient.mrn);
-  if (entity?.name && !isContractor) drawLeftRow('Entity:', entity.name);
+  if (entity?.name && !isContractor) drawLeftRow('Agency:', entity.name);
 
   let rightY = leftStartY;
   L.doc.setFont('helvetica', 'normal');
@@ -1255,6 +1341,7 @@ export function buildBulkNotesPdf(args: BuildBulkPdfArgs): { base64Pdf: string; 
     );
     renderNoteBody(L, n, goalsByNoteId?.[n.id]);
     drawSignatureBlock(L, n.signed_at, n.signature_typed, practice);
+    drawNoteAmendments(L, amendmentsByNoteId?.[n.id]);
   }
 
   addFooters(L);

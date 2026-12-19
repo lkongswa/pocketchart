@@ -398,7 +398,9 @@ export default function SettingsPage() {
   const settingsLocation = useLocation();
   const [openSectionId, setOpenSectionId] = useState<string | null>(() => {
     const params = new URLSearchParams(settingsLocation.search);
-    return params.get('section') || null;
+    const section = params.get('section');
+    // The PIN controls used to have a second copy under Practice & Provider; old links go to Security.
+    return (section === 'practice-pin' ? 'security' : section) || null;
   });
   const toggleSection = useCallback((id: string) => {
     setOpenSectionId((prev) => (prev === id ? null : id));
@@ -1205,134 +1207,6 @@ export default function SettingsPage() {
         <div className="flex-1 border-t border-[var(--color-border)]" />
       </div>
 
-      <CollapsibleSection
-        icon={<Lock className="w-5 h-5" />}
-        title="PIN Lock"
-        description={pinEnabled ? 'PIN enabled · required on launch and after inactivity' : 'Not set — protect the app with a 4-digit PIN'}
-        sectionId="settings-practice-pin"
-        isOpen={openSectionId === 'practice-pin'}
-        onToggle={() => toggleSection('practice-pin')}
-      >
-        <div className="space-y-4">
-          <div>
-            <label className="label">PIN Lock</label>
-            <p className="text-xs text-[var(--color-text-secondary)] mb-3">
-              Protect your clinical data with a 4-digit PIN. The app will require the PIN on launch
-              and after inactivity timeout.
-            </p>
-
-            {pinEnabled ? (
-              <div className="flex items-center gap-3">
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-700">
-                  <Lock className="w-3 h-3" />
-                  PIN Enabled
-                </span>
-                <button
-                  className="btn-secondary text-sm px-3 py-1.5"
-                  onClick={() => { resetPinForms(); setShowPinChange(true); }}
-                >
-                  Change PIN
-                </button>
-                <button
-                  className="text-sm px-3 py-1.5 rounded-lg text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-                  onClick={() => { resetPinForms(); setShowPinRemove(true); }}
-                >
-                  Remove PIN
-                </button>
-              </div>
-            ) : (
-              <button
-                className="btn-primary text-sm px-3 py-1.5 inline-flex items-center gap-1.5"
-                onClick={() => { resetPinForms(); setShowPinSetup(true); }}
-              >
-                <Lock className="w-3.5 h-3.5" />
-                Set Up PIN
-              </button>
-            )}
-          </div>
-
-          {/* PIN Setup Form */}
-          {showPinSetup && !pinEnabled && (
-            <div className="p-4 bg-gray-50 rounded-lg space-y-3">
-              <div>
-                <label className="label">New PIN</label>
-                <input type="password" className="input" style={{ maxWidth: 200 }} maxLength={4} placeholder="4 digits" value={newPinInput} onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))} />
-              </div>
-              <div>
-                <label className="label">Confirm PIN</label>
-                <input type="password" className="input" style={{ maxWidth: 200 }} maxLength={4} placeholder="Confirm 4 digits" value={confirmPinInput} onChange={(e) => setConfirmPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))} />
-              </div>
-              {pinError && <p className="text-xs text-red-500">{pinError}</p>}
-              <div className="flex gap-2">
-                <button className="btn-primary text-sm px-3 py-1.5" onClick={handleSetPin}>Save PIN</button>
-                <button className="btn-ghost text-sm px-3 py-1.5" onClick={resetPinForms}>Cancel</button>
-              </div>
-            </div>
-          )}
-
-          {/* PIN Change Form */}
-          {showPinChange && pinEnabled && (
-            <div className="p-4 bg-gray-50 rounded-lg space-y-3">
-              <div>
-                <label className="label">Current PIN</label>
-                <input type="password" className="input" style={{ maxWidth: 200 }} maxLength={4} placeholder="Current PIN" value={currentPinInput} onChange={(e) => setCurrentPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))} />
-              </div>
-              <div>
-                <label className="label">New PIN</label>
-                <input type="password" className="input" style={{ maxWidth: 200 }} maxLength={4} placeholder="New 4 digits" value={newPinInput} onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))} />
-              </div>
-              <div>
-                <label className="label">Confirm New PIN</label>
-                <input type="password" className="input" style={{ maxWidth: 200 }} maxLength={4} placeholder="Confirm new PIN" value={confirmPinInput} onChange={(e) => setConfirmPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))} />
-              </div>
-              {pinError && <p className="text-xs text-red-500">{pinError}</p>}
-              <div className="flex gap-2">
-                <button className="btn-primary text-sm px-3 py-1.5" onClick={handleChangePin}>Update PIN</button>
-                <button className="btn-ghost text-sm px-3 py-1.5" onClick={resetPinForms}>Cancel</button>
-              </div>
-            </div>
-          )}
-
-          {/* PIN Remove Form */}
-          {showPinRemove && pinEnabled && (
-            <div className="p-4 bg-gray-50 rounded-lg space-y-3">
-              <div>
-                <label className="label">Enter Current PIN to Remove</label>
-                <input type="password" className="input" style={{ maxWidth: 200 }} maxLength={4} placeholder="Current PIN" value={currentPinInput} onChange={(e) => setCurrentPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))} />
-              </div>
-              {pinError && <p className="text-xs text-red-500">{pinError}</p>}
-              <div className="flex gap-2">
-                <button className="text-sm px-3 py-1.5 rounded-lg bg-red-500 text-white hover:bg-red-600 transition-colors cursor-pointer" onClick={handleRemovePin}>Remove PIN</button>
-                <button className="btn-ghost text-sm px-3 py-1.5" onClick={resetPinForms}>Cancel</button>
-              </div>
-            </div>
-          )}
-
-          {/* Auto-Timeout */}
-          <div className="pt-4 border-t border-[var(--color-border)]">
-            <label className="label">Auto-Lock Timeout</label>
-            <select
-              className="select"
-              style={{ maxWidth: 250 }}
-              value={autoTimeoutMinutes}
-              onChange={(e) => handleTimeoutChange(parseInt(e.target.value, 10))}
-              disabled={!pinEnabled}
-            >
-              <option value={0}>Disabled</option>
-              <option value={5}>5 minutes</option>
-              <option value={10}>10 minutes</option>
-              <option value={15}>15 minutes</option>
-              <option value={30}>30 minutes</option>
-            </select>
-            <p className="text-xs text-[var(--color-text-secondary)] mt-1.5">
-              {pinEnabled
-                ? 'Lock the app after this period of inactivity.'
-                : 'Set up a PIN first to enable auto-lock.'}
-            </p>
-          </div>
-        </div>
-      </CollapsibleSection>
-
       {/* Practice Information */}
       <CollapsibleSection
         icon={<Building2 className="w-5 h-5" />}
@@ -2110,7 +1984,7 @@ export default function SettingsPage() {
       <CollapsibleSection
         icon={<Shield className="w-5 h-5" />}
         title="Security"
-        description={pinEnabled ? 'PIN enabled' : 'No PIN set — recommended'}
+        description={pinEnabled ? 'PIN Lock on · required on launch and after inactivity' : 'PIN Lock not set — protect the app with a 4-digit PIN'}
         sectionId="settings-security"
         isOpen={openSectionId === 'security'}
         onToggle={() => toggleSection('security')}
@@ -2772,7 +2646,7 @@ export default function SettingsPage() {
               {licenseError.includes('already active on') && (
                 <p className="mt-2 text-amber-700">
                   To use PocketChart on this computer, deactivate one of your other devices first
-                  (Settings → License → Deactivate This Device), then enter your license key here again.
+                  (Settings → License & Activation → Deactivate This Device), then enter your license key here again.
                 </p>
               )}
             </div>

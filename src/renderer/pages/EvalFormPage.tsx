@@ -36,6 +36,8 @@ import CollapsedGoalCard from '../components/CollapsedGoalCard';
 import RecertGoalQuickRow from '../components/RecertGoalQuickRow';
 import { addDays, DEFAULT_RECERT_DAYS } from '../../shared/recert';
 import EvalDateCorrection, { EvalAmendStart } from '../components/EvalDateCorrection';
+import AmendmentList from '../components/AmendmentList';
+import { openPdf } from '../components/pdf/openPdf';
 import RecertDateGuide, { RecertGapPrompt, useRecertDateInfo } from '../components/RecertDateGuide';
 import ExpandedGoalCard from '../components/ExpandedGoalCard';
 import type { ValidationIssue, ValidationFixes } from '../../shared/types/validation';
@@ -142,7 +144,14 @@ interface EvalContent {
   /** Date corrections made after signing (kept on the document). */
   date_corrections?: Array<{ from: string; to: string; reason: string; corrected_at: string }>;
   /** Amendments signed after the first signature; each keeps the version it replaced. */
-  amendments?: Array<{ amended_at: string; reason: string; previous?: { eval_date?: string; signed_at?: string } }>;
+  amendments?: Array<{
+    amended_at: string; reason: string;
+    /** Who signed the amendment. */
+    signature_typed?: string;
+    /** Plain-words lines, one per thing that changed. */
+    changes?: string[];
+    previous?: { eval_date?: string; signed_at?: string };
+  }>;
   enabled_objective_fields?: string[];
 }
 
@@ -2694,9 +2703,11 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
         setToast(amendingNow ? 'Amendment signed and saved' : sign ? 'Evaluation signed and saved' : 'Draft saved');
         setTimeout(leave, 500);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to save evaluation:', err);
-      setToast('Failed to save evaluation. Please try again.');
+      setToast(amending
+        ? String(err?.message || 'The amendment could not be saved.').replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+        : 'Failed to save evaluation. Please try again.');
     } finally {
       setSaving(false);
     }
@@ -2877,12 +2888,11 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
                   </button>
                 </div>
               )}
-              {(content?.amendments || []).map((a, i) => (
-                <div key={`a${i}`} className="text-amber-700" data-amendment>
-                  Amended {stampDay(a.amended_at)}
-                  {a.previous?.signed_at ? ` (previous version signed ${stampDay(a.previous.signed_at)})` : ''}. Reason: {a.reason}
+              {(content?.amendments || []).length > 0 && (
+                <div className="text-amber-700" data-amended-line>
+                  Amended {stampDay(content!.amendments![content!.amendments!.length - 1].amended_at)}. What changed is listed at the bottom.
                 </div>
-              ))}
+              )}
               {(content?.date_corrections || []).map((c, i) => (
                 <div key={i} className="text-amber-700" data-date-correction>
                   Date corrected {stampDay(c.corrected_at)}: was {longDate(c.from)}. Reason: {c.reason}
@@ -3878,6 +3888,27 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
           )}
         </EvalSectionWrapper>
 
+        {/* The amendment note: each time the signed document was amended, by whom, why and what changed */}
+        {existingSignedAt && signedEvalId != null && (
+          <AmendmentList
+            entries={(content?.amendments || []).map((a, i) => ({
+              key: i,
+              signedAt: a.amended_at,
+              signer: a.signature_typed || '',
+              reason: a.reason,
+              changes: a.changes || [],
+              onViewOriginal: a.previous?.signed_at ? async () => {
+                try {
+                  const { base64Pdf, filename } = await window.api.evaluations.generateVersionPdf(signedEvalId, i);
+                  await openPdf({ base64: base64Pdf, name: filename });
+                } catch (err: any) {
+                  setToast(String(err?.message || 'The earlier version could not be opened.').replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+                }
+              } : undefined,
+            }))}
+          />
+        )}
+
         {/* Action Buttons */}
         <div className="flex items-center justify-between pb-8">
           <div>
@@ -3999,6 +4030,7 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
         onSaveAndClose={handleSaveFixesOnly}
         issues={signDialogIssues}
         onClientUpdate={handleClientUpdate}
+        amending={amending}
         onGoTo={scrollToSection}
         editors={{
           eval_rehab_potential: (value, onChange) => (
