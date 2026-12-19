@@ -60,7 +60,8 @@ import type {
   CMS1500UnbilledClient,
   CMS1500Readiness,
 } from '../../shared/types';
-import { computeClaimReadiness } from '../hooks/useClaimReadiness';
+import { computeClaimReadiness, useClaimSigner } from '../hooks/useClaimReadiness';
+import ClaimProblemsDialog, { type ClaimProblemGroup } from '../components/ClaimProblemsDialog';
 import InsuranceTab from '../components/InsuranceTab';
 import InvoiceModal from '../components/InvoiceModal';
 import { PrivatePayTag } from '../components/WhoPaysField';
@@ -160,6 +161,10 @@ export default function BillingPage() {
   const [cms1500PendingNoteIds, setCms1500PendingNoteIds] = useState<number[]>([]);
   const [cms1500Preview, setCms1500Preview] = useState<{ pdfs: Array<{ base64Pdf: string; filename: string; clientId: number }>; notesMarked: number[] } | null>(null);
   const [cms1500Saving, setCms1500Saving] = useState(false);
+  // Problems found when Preview was pressed (null = dialog closed), and how many she chose to go on with.
+  const [claimProblemGroups, setClaimProblemGroups] = useState<ClaimProblemGroup[] | null>(null);
+  const [cms1500OverriddenCount, setCms1500OverriddenCount] = useState(0);
+  const claimSigner = useClaimSigner();
 
   // Read URL params to pre-set filters (e.g. from dashboard stat card)
   useEffect(() => {
@@ -637,11 +642,11 @@ export default function BillingPage() {
       // Check the visits that are ticked; before any is ticked, check them all.
       const picked = selectedNotes.get(uc.id);
       const visits = picked && picked.size > 0 ? uc.unbilledNotes.filter(n => picked.has(n.id)) : uc.unbilledNotes;
-      const readiness = computeClaimReadiness(uc._fullClient || uc as any, practice, visits as any, { fees: feeSchedule });
+      const readiness = computeClaimReadiness(uc._fullClient || uc as any, practice, visits as any, { fees: feeSchedule, signer: claimSigner });
       map.set(uc.id, readiness);
     }
     return map;
-  }, [unbilledClients, practice, selectedNotes, feeSchedule]);
+  }, [unbilledClients, practice, selectedNotes, feeSchedule, claimSigner]);
 
   const toggleClientSelection = (clientId: number) => {
     setSelectedClients(prev => {
@@ -717,18 +722,33 @@ export default function BillingPage() {
 
   const totalSelectedNotes = Array.from(selectedNotes.values()).reduce((sum, set) => sum + set.size, 0);
 
-  const handleBulkGenerate = async () => {
+  const handleBulkGenerate = async (anyway = false) => {
+    const entries = Array.from(selectedClients).map(clientId => ({
+      clientId,
+      noteIds: Array.from(selectedNotes.get(clientId) || []),
+    })).filter(e => e.noteIds.length > 0);
+
+    if (entries.length === 0) {
+      setToast('No notes selected');
+      return;
+    }
+
+    // The same problems that stop the chart's Claim Pre-Flight Check stop a batch here.
+    const groups: ClaimProblemGroup[] = [];
+    for (const entry of entries) {
+      const problems = (clientReadiness.get(entry.clientId)?.checks || []).filter(c => c.status === 'fail');
+      const uc = unbilledClients.find(c => c.id === entry.clientId);
+      if (problems.length > 0) groups.push({ clientId: entry.clientId, clientName: uc ? `${uc.last_name}, ${uc.first_name}` : 'Client', problems });
+    }
+    if (groups.length > 0 && !anyway) {
+      setClaimProblemGroups(groups);
+      return;
+    }
+    setClaimProblemGroups(null);
+    setCms1500OverriddenCount(groups.reduce((sum, g) => sum + g.problems.length, 0));
+
     setCms1500Generating(true);
     try {
-      const entries = Array.from(selectedClients).map(clientId => ({
-        clientId,
-        noteIds: Array.from(selectedNotes.get(clientId) || []),
-      })).filter(e => e.noteIds.length > 0);
-
-      if (entries.length === 0) {
-        setToast('No notes selected');
-        return;
-      }
 
       const result = await window.api.cms1500.generateBulk({ entries, outputMode, printMode: cms1500PrintMode });
 
@@ -1399,7 +1419,7 @@ export default function BillingPage() {
               <button
                 className="btn-primary btn-sm gap-1.5"
                 disabled={cms1500Generating || totalSelectedNotes === 0}
-                onClick={handleBulkGenerate}
+                onClick={() => handleBulkGenerate()}
               >
                 {cms1500Generating ? (
                   <Loader2 size={14} className="animate-spin" />
@@ -2308,6 +2328,14 @@ export default function BillingPage() {
         invoices={invoices}
       />
 
+      {/* Problems that stop a batch of claim forms */}
+      <ClaimProblemsDialog
+        isOpen={claimProblemGroups !== null}
+        groups={claimProblemGroups || []}
+        onClose={() => setClaimProblemGroups(null)}
+        onProceed={() => handleBulkGenerate(true)}
+      />
+
       {/* CMS-1500 Preview Modal */}
       {cms1500Preview && (
         <div className="fixed inset-0 z-50 flex items-center justify-center">
@@ -2343,6 +2371,11 @@ export default function BillingPage() {
                   </div>
                 ))}
               </div>
+              {cms1500OverriddenCount > 0 && (
+                <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded p-2" data-testid="claim-made-anyway">
+                  Made with {cms1500OverriddenCount} problem{cms1500OverriddenCount !== 1 ? 's' : ''} still open. You chose to go on anyway.
+                </p>
+              )}
               <p className="text-xs text-[var(--color-text-secondary)]">
                 Open in your PDF viewer to review, then save when ready. Notes will be marked as billed after saving.
               </p>

@@ -800,8 +800,12 @@ export function assembleCMS1500Data({ client, practice, notes, fees = [], signer
     serviceFacility = { ...patientAddress, name: 'PATIENT HOME' };
   }
 
-  const signature = [signer?.name, signer?.credentials].map((s) => String(s || '').trim()).filter(Boolean).join(' ')
-    || practice?.name || '';
+  // Item 31 is the clinician's own name and credentials. With no name on file it is left empty
+  // for a signature by hand: the practice's name is not a signature. Pre-flight flags it.
+  const signerName = String(signer?.name || '').trim();
+  const signature = signerName
+    ? [signerName, String(signer?.credentials || '')].join(' ').replace(/[\s,]+/g, ' ').trim()   // 'MS, CCC-SLP' prints without the comma
+    : '';
   const taxId = String(practice?.tax_id || '').trim();
 
   return {

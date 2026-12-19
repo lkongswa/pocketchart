@@ -103,7 +103,7 @@ import EmailComposeModal from '../components/EmailComposeModal';
 import PaymentModal from '../components/PaymentModal';
 import { useTrialGuard } from '../hooks/useTrialGuard';
 import { useChartCompleteness } from '../hooks/useChartCompleteness';
-import { useClaimReadiness } from '../hooks/useClaimReadiness';
+import { useClaimReadiness, useClaimSigner } from '../hooks/useClaimReadiness';
 import { openAppointmentDoc } from '../utils/appointmentDoc';
 import { NOTE_LATE_DAYS } from '../utils/documentationData';
 import { evalStartsCertPeriod } from '../../shared/recert';
@@ -419,7 +419,8 @@ const ClientDetailPage: React.FC = () => {
     () => signedNotes.filter(n => n.payer_type !== 'private' && !n.cms1500_generated_at),
     [notes]
   );
-  const claimReadinessOptions = useMemo(() => ({ fees: feeSchedule }), [feeSchedule]);
+  const claimSigner = useClaimSigner();
+  const claimReadinessOptions = useMemo(() => ({ fees: feeSchedule, signer: claimSigner }), [feeSchedule, claimSigner]);
   const claimReadiness = useClaimReadiness(client, practice, claimNotes, claimReadinessOptions);
 
   const handleCompleteChart = () => {

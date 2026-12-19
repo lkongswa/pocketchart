@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Client, Practice, Note, CMS1500Readiness, CMS1500ReadinessCheck } from '../../shared/types';
 import { dxProblems, dxProblemText } from '../../shared/dxCheck';
 import { checkVisitsForClaim, claimInsuranceType, looksLikeMbi, type ClaimFee } from '../../shared/claimChecks';
@@ -8,6 +8,31 @@ export interface ClaimReadinessOptions {
   clearinghouseConnected?: boolean;
   /** The fee schedule. With it, a visit that has no charge of its own is priced the way the claim form prices it. */
   fees?: ClaimFee[];
+  /**
+   * The clinician's name and credentials from Settings > Signature, for box 31.
+   * Leave undefined while they are still loading: the check is skipped until they are known.
+   */
+  signer?: ClaimSigner;
+}
+
+export interface ClaimSigner {
+  name: string;
+  credentials: string;
+}
+
+/** Loads the name and credentials box 31 will print (Settings > Signature). Undefined until loaded. */
+export function useClaimSigner(): ClaimSigner | undefined {
+  const [signer, setSigner] = useState<ClaimSigner | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    Promise.all([window.api.settings.get('signature_name'), window.api.settings.get('signature_credentials')])
+      .then(([name, credentials]) => {
+        if (live) setSigner({ name: String(name || '').trim(), credentials: String(credentials || '').trim() });
+      })
+      .catch(() => { /* leave the check off rather than report a false problem */ });
+    return () => { live = false; };
+  }, []);
+  return signer;
 }
 
 /**
@@ -188,6 +213,21 @@ export function computeClaimReadiness(
     message: practice?.npi ? undefined : 'Billing provider NPI is required',
   });
 
+  // --- Signature (Box 31) ---
+  if (options?.signer) {
+    const { name, credentials } = options.signer;
+    checks.push({
+      field: 'signer',
+      label: 'Your Signature (Box 31)',
+      status: !name ? 'fail' : !credentials ? 'warn' : 'pass',
+      message: !name
+        ? 'Your name is missing, so box 31 would print empty. Go to Settings, then Signature, and fill in Name and Credentials.'
+        : !credentials
+          ? 'Your credentials are missing (for example MS, CCC-SLP). Add them in Settings, then Signature.'
+          : undefined,
+    });
+  }
+
   const hasPracticeAddress = practice?.address && practice?.city && practice?.state && practice?.zip;
   checks.push({
     field: 'practice_address',
@@ -266,6 +306,6 @@ export function useClaimReadiness(
 ): CMS1500Readiness {
   return useMemo(
     () => computeClaimReadiness(client, practice, notes, options),
-    [client, practice, notes, options?.mode, options?.clearinghouseConnected, options?.fees]
+    [client, practice, notes, options?.mode, options?.clearinghouseConnected, options?.fees, options?.signer]
   );
 }
