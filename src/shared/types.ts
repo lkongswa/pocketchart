@@ -2338,7 +2338,7 @@ export interface PocketChartAPI {
     getStatus: () => Promise<LicenseStatus>;
     activate: (licenseKey: string) => Promise<LicenseActivateResult>;
     deactivate: () => Promise<LicenseActivateResult>;
-    getActivationInfo: () => Promise<{ activationUsage: number | null; activationLimit: number }>;
+    getActivationInfo: () => Promise<{ activationUsage: number | null; activationLimit: number; countUnknown?: boolean }>;
     onTierChanged: (callback: (tier: string) => void) => () => void;
   };
   secureStorage: {

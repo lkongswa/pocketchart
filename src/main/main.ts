@@ -41,6 +41,7 @@ import { NOTE_FORMAT_SECTIONS, DISCHARGE_REASON_LABELS, DISCHARGE_GOAL_STATUS_LA
 import type { InvoiceColumnKey } from '../shared/types';
 import { ClearinghouseRouter, type ClearinghouseProviderType } from './clearinghouse';
 import { interpretLicenseValidation, isInconclusiveLicenseCheck, type LicenseValidationResult } from './licenseValidation';
+import { activatePolarLicense, deactivatePolarLicense, getPolarActivationLimit, licenseProviderForKey, validatePolarLicense } from './polarLicense';
 import { generate837P, assemble837PInput } from './edi837Generator';
 
 // ── Secure Storage Helpers ──
@@ -3811,9 +3812,10 @@ function registerIpcHandlers() {
     db.prepare("DELETE FROM settings WHERE key = ?").run(key);
   };
 
-  // ── 30-Day Free Trial ──
+  // ── 6-Month Free Trial (180 days, everyone; was 30 days through v1.9.2) ──
+  // Counted from install_date, so installs already in or past a 30-day trial get the longer one too.
   // Record install_date on first launch (never overwrite)
-  const TRIAL_DAYS = 30;
+  const TRIAL_DAYS = 180;
   if (!getSetting('install_date')) {
     setSetting('install_date', new Date().toISOString());
   }
@@ -3823,7 +3825,7 @@ function registerIpcHandlers() {
    * PocketChart is ONE version with everything (the Basic / Pro split ended with v1.9.1),
    * so the answer is only ever 'pro' (full access) or 'unlicensed':
    * - Any stored license — including an old 'basic' one — gets everything.
-   * - Unlicensed and within the 30-day trial window gets everything.
+   * - Unlicensed and within the trial window (TRIAL_DAYS) gets everything.
    * - Unlicensed and trial expired, return 'unlicensed'.
    * 'basic' stays in AppTier only because older installs have it stored.
    */
@@ -3886,6 +3888,19 @@ function registerIpcHandlers() {
       // Network failure or a non-JSON reply — caller should use cached state
       return { valid: false, tier: 'unlicensed', subscriptionStatus: null, subscriptionExpiresAt: null, error: 'network_error' };
     }
+  }
+
+  /**
+   * Re-check the stored key with the store that issued it.
+   * Two stores: Polar (keys start with POCKETCHART-, sold from late 2026; see polarLicense.ts)
+   * and Lemon Squeezy (older keys). The store is saved as 'license_provider' when a key
+   * activates; installs activated before that setting existed are Lemon Squeezy.
+   */
+  function validateStoredLicense(licenseKey: string): Promise<LicenseValidationResult> {
+    if (licenseProviderForKey(licenseKey, getSetting('license_provider')) === 'polar') {
+      return validatePolarLicense(licenseKey, getSetting('license_instance_id'));
+    }
+    return validateLemonSqueezyLicense(licenseKey);
   }
 
   /**
@@ -4040,9 +4055,13 @@ function registerIpcHandlers() {
     };
   });
 
-  safeHandle('license:activate', async (_event, licenseKey: string) => {
-    // Activate via Lemon Squeezy /activate endpoint (registers this device)
-    const result = await activateLemonSqueezyLicense(licenseKey);
+  safeHandle('license:activate', async (_event, enteredKey: string) => {
+    // Register this device with the store the key came from
+    const licenseKey = String(enteredKey || '').trim();
+    const provider = licenseProviderForKey(licenseKey);
+    const result = provider === 'polar'
+      ? await activatePolarLicense(licenseKey, os.hostname())
+      : await activateLemonSqueezyLicense(licenseKey);
 
     if (result.error === 'network_error') {
       return {
@@ -4066,6 +4085,7 @@ function registerIpcHandlers() {
 
     // Store license info including instance_id
     setSetting('license_key', licenseKey);
+    setSetting('license_provider', provider);
     setSetting('app_tier', result.tier);
     setSetting('license_activated_at', new Date().toISOString());
     setSetting('last_license_validation', new Date().toISOString());
@@ -4086,8 +4106,11 @@ function registerIpcHandlers() {
     const licenseKey = getSetting('license_key');
     const instanceId = getSetting('license_instance_id');
 
-    // Call Lemon Squeezy deactivate API to free the activation slot
-    if (licenseKey && instanceId) {
+    // Tell the store to free this device's activation slot
+    if (licenseKey && instanceId && licenseProviderForKey(licenseKey, getSetting('license_provider')) === 'polar') {
+      // Never throws — the user can still deactivate locally when offline
+      await deactivatePolarLicense(licenseKey, instanceId);
+    } else if (licenseKey && instanceId) {
       try {
         await fetch('https://api.lemonsqueezy.com/v1/licenses/deactivate', {
           method: 'POST',
@@ -4107,6 +4130,7 @@ function registerIpcHandlers() {
 
     // Clear local settings regardless of API result
     deleteSetting('license_key');
+    deleteSetting('license_provider');
     setSetting('app_tier', 'unlicensed');
     deleteSetting('license_activated_at');
     deleteSetting('license_instance_id');
@@ -4121,6 +4145,12 @@ function registerIpcHandlers() {
     const licenseKey = getSetting('license_key');
     if (!licenseKey) {
       return { activationUsage: 0, activationLimit: 2 };
+    }
+
+    if (licenseProviderForKey(licenseKey, getSetting('license_provider')) === 'polar') {
+      // Polar reports how many computers a key allows, not how many it is on
+      const limit = await getPolarActivationLimit(licenseKey, getSetting('license_instance_id'));
+      return { activationUsage: null, activationLimit: limit ?? 2, countUnknown: limit !== null };
     }
 
     // Use validate (not activate) to check current usage without consuming a slot
@@ -4151,7 +4181,7 @@ function registerIpcHandlers() {
       if (daysSinceValidation < 7) return; // Re-validate every 7 days minimum
     }
 
-    const result = await validateLemonSqueezyLicense(licenseKey);
+    const result = await validateStoredLicense(licenseKey);
 
     if (isInconclusiveLicenseCheck(result)) {
       // Offline, or the server gave no verdict — check grace period (30 days)
@@ -4199,7 +4229,7 @@ function registerIpcHandlers() {
     const licenseKey = getSetting('license_key');
     if (!licenseKey) return;
 
-    const result = await validateLemonSqueezyLicense(licenseKey);
+    const result = await validateStoredLicense(licenseKey);
 
     if (isInconclusiveLicenseCheck(result)) {
       // Offline, or the server gave no verdict — keep the cached tier; grace period handled by background check

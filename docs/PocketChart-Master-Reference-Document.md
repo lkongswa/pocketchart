@@ -184,7 +184,7 @@ Status indicators use a traffic-light system (green/yellow/red) that coexists wi
 
 **Distribution flow:** User buys on Lemon Squeezy OR downloads via lead magnet → installs → enters license key → app validates → all future updates from GitHub Releases automatically.
 
-**Trial flow:** Lemon Squeezy lead magnet captures email and delivers installer. 30-day in-app trial activated automatically, no payment required upfront.
+**Trial flow:** Lemon Squeezy lead magnet captures email and delivers installer. 6-month (180-day) in-app trial activated automatically, no payment required upfront.
 
 **Code Signing:** Azure Trusted Signing for Windows installer (~$10/month).
 
@@ -298,7 +298,7 @@ Status indicators use a traffic-light system (green/yellow/red) that coexists wi
 
 - **Onboarding Wizard** — EULA acceptance → discipline + state + NPI → PIN setup.
 - **License Activation** — Lemon Squeezy validation → tier assignment.
-- **Trial Mode** — 30-day in-app trial, no payment required. Unlicensed users see export-only access (no data loss).
+- **Trial Mode** — 6-month (180-day) in-app trial, no payment required. Unlicensed users see export-only access (no data loss).
 
 ---
 
@@ -684,7 +684,7 @@ Everything in Basic, plus the tools to run the *business* side of a therapy prac
 
 **Payments & distribution:** Lemon Squeezy (sales, lead magnet, license activation, EULA/ToS acceptance)
 
-**Trial flow:** Email capture via Lemon Squeezy lead magnet → installer download → 30-day in-app trial → no payment required upfront
+**Trial flow:** Email capture via Lemon Squeezy lead magnet → installer download → 6-month (180-day) in-app trial → no payment required upfront
 
 **Post-purchase automation:** Make.com for Facebook post scheduling
 

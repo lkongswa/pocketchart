@@ -169,7 +169,7 @@ const allSections: HelpSectionData[] = [
 
         <p className="font-medium text-[var(--color-text)] mt-3">One version, everything included</p>
         <p>
-          PocketChart comes as a single version. Your license — and the 30-day free trial —
+          PocketChart comes as a single version. Your license — and the 6-month free trial —
           includes every feature: documentation, calendar, billing & invoices, contracted
           entities, compliance tracking, professional vault, mileage tracking, communication
           log, and year-end summary.
@@ -231,22 +231,10 @@ const allSections: HelpSectionData[] = [
             place it in a cloud-synced folder.
           </li>
           <li>
-            <B>Database Encryption</B> — PocketChart encrypts your entire database using
-            AES-256 encryption, protected by a passphrase that only you know. Your passphrase
-            is never stored or transmitted — it is used to derive an encryption key locally on
-            your device.
-          </li>
-          <li>
-            <B>Recovery Key</B> — During setup, PocketChart generates a one-time recovery key.
-            This is the <B>only way</B> to regain access to your data if you forget your
-            passphrase. Store your recovery key in a secure location such as a fireproof safe,
-            locked filing cabinet, or practice succession plan. PocketChart cannot recover your
-            data without either your passphrase or recovery key.
-          </li>
-          <li>
-            <B>Change Passphrase & Recovery Key</B> — You can change your encryption passphrase
-            or generate a new recovery key at any time from <B>Settings &gt; Security</B>.
-            Changing your passphrase does not require re-encrypting the entire database.
+            <B>No built-in encryption</B> — PocketChart does <B>not</B> encrypt its database or
+            its backup files. The PIN keeps people out of the app, but the files on your computer
+            are only as protected as the computer itself. Turn on full-disk encryption (see
+            Device Security below).
           </li>
           <li>
             <B>PIN Recovery</B> — If you forget your PIN, click <B>Forgot PIN?</B> on the lock
@@ -260,15 +248,10 @@ const allSections: HelpSectionData[] = [
         <p className="font-medium text-[var(--color-text)] mt-3">What you are responsible for:</p>
         <ul className="list-disc list-inside space-y-1.5 ml-1">
           <li>
-            <B>Passphrase & Recovery Key</B> — Choose a strong passphrase (12+ characters
-            recommended) and store your recovery key securely. If you lose both your passphrase
-            and recovery key, your data <B>cannot be recovered</B> by anyone — including
-            PocketChart.
-          </li>
-          <li>
             <B>Device Security</B> — Use a strong Windows/Mac login password, enable full-disk
             encryption (BitLocker on Windows, FileVault on Mac), and keep your operating system
-            up to date.
+            up to date. Full-disk encryption is what protects your client records if the
+            computer is lost or stolen.
           </li>
           <li>
             <B>Regular Backups</B> — Use <B>Settings &gt; Backup & Export &gt; Export Database</B> on
@@ -452,7 +435,7 @@ const allSections: HelpSectionData[] = [
         <ul className="list-disc list-inside space-y-1.5 ml-1">
           <li>
             Use <B>Settings &gt; Backup & Export &gt; Export Database</B> to create a .pcbackup file
-            on your old computer. This contains your encrypted database and keystore.
+            on your old computer. This contains your whole database. The file is not encrypted, so move it on a drive you trust.
           </li>
           <li>
             Copy the .pcbackup file to the new computer via USB drive, cloud storage, or any file
@@ -514,8 +497,8 @@ const allSections: HelpSectionData[] = [
         <ul className="list-disc list-inside space-y-1.5 ml-1">
           <li>
             <B>Back up regularly</B> — at least weekly, or after every session day. Use{' '}
-            <B>Export Database</B> in Settings. The .pcbackup format includes both your encrypted
-            database and the keystore needed to restore it.
+            <B>Export Database</B> in Settings. The .pcbackup file holds your whole database and
+            is not encrypted, so keep it somewhere secure.
           </li>
           <li>
             Store backup copies in a <B>separate location</B> from your computer (external drive,
