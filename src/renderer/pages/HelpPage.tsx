@@ -443,7 +443,7 @@ const allSections: HelpSectionData[] = [
           </li>
           <li>
             Install PocketChart on the new computer. On the welcome screen, choose{' '}
-            <B>Restore from Backup</B>, select your .pcbackup file, and enter your passphrase.
+            <B>Restore from Backup</B> and select your .pcbackup file.
           </li>
           <li>
             You can also restore from <B>Settings &gt; Backup & Export &gt; Restore Database from Backup</B>{' '}
@@ -476,10 +476,10 @@ const allSections: HelpSectionData[] = [
             On the welcome screen, choose <B>Restore from Backup</B>.
           </li>
           <li>
-            Select your .pcbackup file and enter the passphrase that was active when the backup was created.
+            Select your .pcbackup file. PocketChart checks it and shows what it holds before anything is replaced.
           </li>
           <li>
-            A new recovery key will be generated — write it down and store it securely.
+            Backups made by a much older, encrypted version ask for the passphrase from that time. Backups from current versions do not.
           </li>
         </ul>
 
@@ -505,9 +505,9 @@ const allSections: HelpSectionData[] = [
             cloud storage, etc.) so you are protected if your hard drive fails.
           </li>
           <li>
-            <B>Remember your passphrase.</B> You need your passphrase to restore from a backup. If you
-            forget it, your backup cannot be decrypted. Store your recovery key in a safe place as
-            a last resort.
+            <B>Backup files are not encrypted.</B> Anyone who has a .pcbackup file can open your client
+            records with it, so keep copies only on drives or cloud accounts that are themselves
+            protected.
           </li>
           <li>
             If you choose to use a cloud-synced location for automatic off-site backup, your data
@@ -538,9 +538,8 @@ const allSections: HelpSectionData[] = [
             estate plan or succession documents.
           </li>
           <li>
-            Remember: anyone with your .pcbackup file <B>and your passphrase</B> can restore your data.
-            The backup + passphrase <B>is</B> the continuity plan — keep both current and accessible
-            to the right person.
+            Remember: anyone with your .pcbackup file can restore your data. The backup <B>is</B> the
+            continuity plan — keep it current, stored safely, and accessible to the right person.
           </li>
         </ul>
       </>
