@@ -2772,7 +2772,7 @@ export default function SettingsPage() {
               {licenseError.includes('already active on') && (
                 <p className="mt-2 text-amber-700">
                   To use PocketChart on this computer, deactivate one of your other devices first
-                  (Settings → License → Deactivate This Device), then enter your license key here again.
+                  (Settings → License & Activation → Deactivate This Device), then enter your license key here again.
                 </p>
               )}
             </div>
