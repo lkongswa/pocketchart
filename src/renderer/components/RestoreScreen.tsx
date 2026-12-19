@@ -33,6 +33,7 @@ export default function RestoreScreen({ onComplete, onBack }: RestoreScreenProps
   const [filePath, setFilePath] = useState('');
   const [fileName, setFileName] = useState('');
   const [passphrase, setPassphrase] = useState('');
+  const [needsPassphrase, setNeedsPassphrase] = useState(false);
   const [showPassphrase, setShowPassphrase] = useState(false);
   const [summary, setSummary] = useState<BackupSummary | null>(null);
   const [recoveryKey, setRecoveryKey] = useState('');
@@ -45,7 +46,15 @@ export default function RestoreScreen({ onComplete, onBack }: RestoreScreenProps
       setFilePath(selected);
       setFileName(selected.split(/[/\\]/).pop() || selected);
       setError('');
-      setStep('enter-passphrase');
+      setPassphrase('');
+      try {
+        const needed = await window.api.restore.needsPassphrase(selected);
+        setNeedsPassphrase(needed);
+        if (needed) setStep('enter-passphrase');
+        else await validate(selected, '');
+      } catch (err: any) {
+        setError(err.message || 'This backup could not be opened.');
+      }
     }
   };
 
@@ -54,10 +63,14 @@ export default function RestoreScreen({ onComplete, onBack }: RestoreScreenProps
       setError('Please enter your passphrase.');
       return;
     }
+    await validate(filePath, passphrase);
+  };
+
+  const validate = async (file: string, pass: string) => {
     setLoading(true);
     setError('');
     try {
-      const result = await window.api.restore.validateAndSummarize(filePath, passphrase);
+      const result = await window.api.restore.validateAndSummarize(file, pass);
       if (result.error) {
         setError(result.error);
       } else if (result.summary) {
@@ -76,9 +89,9 @@ export default function RestoreScreen({ onComplete, onBack }: RestoreScreenProps
     setError('');
     try {
       const result = await window.api.restore.execute(filePath, passphrase);
-      if (result.success && result.recoveryKey) {
-        setRecoveryKey(result.recoveryKey);
-        setStep('recovery');
+      if (result.success) {
+        setRecoveryKey(result.recoveryKey || '');
+        setStep(result.recoveryKey ? 'recovery' : 'complete');
       } else {
         setError(result.error || 'Restore failed');
         setStep('summary'); // Go back to summary so user can retry
@@ -129,19 +142,27 @@ export default function RestoreScreen({ onComplete, onBack }: RestoreScreenProps
             <div className="flex items-start gap-3 p-3 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)]">
               <Lock className="w-5 h-5 text-blue-500 mt-0.5 shrink-0" />
               <div>
-                <p className="text-sm font-medium text-[var(--color-text)]">Passphrase Required</p>
+                <p className="text-sm font-medium text-[var(--color-text)]">Passphrase</p>
                 <p className="text-xs text-[var(--color-text-secondary)]">
-                  You'll need the passphrase that was active when the backup was created.
+                  Only older encrypted backups need one. We'll ask if yours does.
                 </p>
               </div>
             </div>
           </div>
 
+          {error && (
+            <div className="w-full bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-700 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              {error}
+            </div>
+          )}
+
           <button
             className="btn-primary w-full justify-center gap-2 py-3"
             onClick={handlePickFile}
+            disabled={loading}
           >
-            <FolderOpen className="w-4 h-4" />
+            {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <FolderOpen className="w-4 h-4" />}
             Select Backup File
           </button>
 
@@ -303,7 +324,7 @@ export default function RestoreScreen({ onComplete, onBack }: RestoreScreenProps
             <button
               className="flex-1 py-3 rounded-lg border border-[var(--color-border)] text-[var(--color-text)] hover:bg-[var(--color-bg-secondary)] transition-colors"
               onClick={() => {
-                setStep('enter-passphrase');
+                setStep(needsPassphrase ? 'enter-passphrase' : 'pick-file');
                 setError('');
               }}
             >

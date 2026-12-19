@@ -102,6 +102,50 @@ export function closeDatabase(): void {
   } catch (_) { /* already closed */ }
 }
 
+/** True when the file starts with SQLite's plaintext header (an encrypted file has random bytes there). */
+export function isPlaintextDbFile(filePath: string): boolean {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const header = Buffer.alloc(16);
+    fs.readSync(fd, header, 0, 16, 0);
+    return header.toString('latin1') === 'SQLite format 3\0';
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Write a complete copy of the practice database to destPath.
+ *
+ * Every backup must go through here. The live database runs in WAL mode, so recent changes sit in
+ * pocketchart.db-wal: copying pocketchart.db by itself silently leaves them out (on a new install,
+ * that is everything). VACUUM INTO reads through the WAL and writes one self-contained file.
+ * Throws when the copy can't be made or doesn't look like a PocketChart database.
+ */
+export function snapshotDatabase(destPath: string): void {
+  const tmpPath = `${destPath}.partial`;
+  fs.rmSync(tmpPath, { force: true });
+  const live = db?.open ? db : null;
+  const source = live ?? new SqlcipherDatabase(path.join(getDataPath(), 'pocketchart.db'), { fileMustExist: true });
+  try {
+    source.prepare('VACUUM INTO ?').run(tmpPath);
+    const copy = new SqlcipherDatabase(tmpPath, { readonly: true });
+    try {
+      const want = source.prepare('SELECT COUNT(*) AS c FROM sqlite_master').get() as { c: number };
+      const got = copy.prepare('SELECT COUNT(*) AS c FROM sqlite_master').get() as { c: number };
+      if (!got.c || got.c !== want.c) throw new Error('The backup copy is incomplete');
+    } finally {
+      copy.close();
+    }
+    fs.renameSync(tmpPath, destPath);
+  } catch (err) {
+    fs.rmSync(tmpPath, { force: true });
+    throw err;
+  } finally {
+    if (!live) source.close();
+  }
+}
+
 /**
  * Initialize the database connection. If masterKeyHex is provided, the database
  * is opened with SQLCipher encryption using that key as the PRAGMA key.

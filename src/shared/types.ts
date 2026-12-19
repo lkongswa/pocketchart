@@ -2814,6 +2814,8 @@ export interface PocketChartAPI {
   // ── Restore ──
   restore: {
     pickFile: () => Promise<string | null>;
+    /** False for every backup made since V2 (not encrypted). */
+    needsPassphrase: (filePath: string) => Promise<boolean>;
     validateAndSummarize: (filePath: string, passphrase: string) => Promise<{ summary?: BackupSummary; error?: string }>;
     execute: (filePath: string, passphrase: string) => Promise<{ success: boolean; recoveryKey?: string; error?: string }>;
     executeFromSettings: (filePath: string, passphrase: string) => Promise<{ success: boolean; error?: string }>;

@@ -33,6 +33,7 @@ const api = {
   // Restore (available before DB is open — used by RestoreScreen)
   restore: {
     pickFile: () => ipcRenderer.invoke('restore:pickFile') as Promise<string | null>,
+    needsPassphrase: (filePath: string) => ipcRenderer.invoke('restore:needsPassphrase', filePath) as Promise<boolean>,
     validateAndSummarize: (filePath: string, passphrase: string) =>
       ipcRenderer.invoke('restore:validateAndSummarize', filePath, passphrase) as Promise<{ summary?: any; error?: string }>,
     execute: (filePath: string, passphrase: string) =>

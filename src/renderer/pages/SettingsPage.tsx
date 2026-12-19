@@ -884,7 +884,13 @@ export default function SettingsPage() {
     setRestoreFilePath(filePath);
     setRestorePassphrase('');
     setRestoreError('');
-    setRestoreStep('passphrase');
+    setRestoreStep('idle');
+    try {
+      if (await window.api.restore.needsPassphrase(filePath)) setRestoreStep('passphrase');
+      else await validateRestore(filePath, '');
+    } catch (err: any) {
+      setRestoreError(err.message || 'This backup could not be opened.');
+    }
   };
 
   const handleRestoreValidate = async () => {
@@ -892,10 +898,14 @@ export default function SettingsPage() {
       setRestoreError('Please enter the backup passphrase.');
       return;
     }
+    await validateRestore(restoreFilePath, restorePassphrase);
+  };
+
+  const validateRestore = async (file: string, pass: string) => {
     setRestoreLoading(true);
     setRestoreError('');
     try {
-      const result = await window.api.restore.validateAndSummarize(restoreFilePath, restorePassphrase);
+      const result = await window.api.restore.validateAndSummarize(file, pass);
       if (result.error) {
         setRestoreError(result.error);
       } else if (result.summary) {
@@ -917,6 +927,8 @@ export default function SettingsPage() {
       if (!result.success) {
         setRestoreError(result.error || 'Restore failed');
         setRestoreExecuting(false);
+        setShowRestoreConfirm(false);
+        setRestoreStep('idle');
       }
       // If success, the app will restart automatically
     } catch (err: any) {
@@ -2443,7 +2455,14 @@ export default function SettingsPage() {
               <strong>Restore</strong> replaces your entire database. <strong>Import</strong> adds specific clients from a backup into your current database.
             </p>
 
-            {/* Restore passphrase input (inline) */}
+            {restoreStep !== 'passphrase' && restoreError && (
+              <div className="flex items-center gap-2 p-2 bg-red-50 rounded-lg mt-3">
+                <AlertTriangle className="w-4 h-4 text-red-500 shrink-0" />
+                <p className="text-xs text-red-700">{restoreError}</p>
+              </div>
+            )}
+
+            {/* Restore passphrase input (inline) — older encrypted backups only */}
             {restoreStep === 'passphrase' && (
               <div className="mt-3 p-4 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-lg">
                 <p className="text-sm font-medium text-[var(--color-text)] mb-2">

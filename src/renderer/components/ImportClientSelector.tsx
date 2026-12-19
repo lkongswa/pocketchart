@@ -44,7 +44,13 @@ export default function ImportClientSelector({ onClose, onImportComplete }: Impo
       setFilePath(selected);
       setFileName(selected.split(/[/\\]/).pop() || selected);
       setError('');
-      setStep('enter-passphrase');
+      setPassphrase('');
+      try {
+        if (await window.api.restore.needsPassphrase(selected)) setStep('enter-passphrase');
+        else await loadClients(selected, '');
+      } catch (err: any) {
+        setError(err.message || 'This backup could not be opened.');
+      }
     }
   };
 
@@ -53,10 +59,14 @@ export default function ImportClientSelector({ onClose, onImportComplete }: Impo
       setError('Please enter the backup passphrase.');
       return;
     }
+    await loadClients(filePath, passphrase);
+  };
+
+  const loadClients = async (file: string, pass: string) => {
     setLoading(true);
     setError('');
     try {
-      const result = await window.api.restore.getBackupClients(filePath, passphrase);
+      const result = await window.api.restore.getBackupClients(file, pass);
       if (result.error) {
         setError(result.error);
       } else if (result.clients) {
@@ -156,8 +166,14 @@ export default function ImportClientSelector({ onClose, onImportComplete }: Impo
             <div className="flex flex-col items-center gap-4 py-8">
               <FolderOpen size={48} className="text-blue-500" />
               <p className="text-gray-600">Select a .pcbackup or .db file</p>
-              <button className="btn-primary gap-2" onClick={handlePickFile}>
-                <FolderOpen size={16} />
+              {error && (
+                <div className="flex items-center gap-2 p-3 bg-red-50 rounded-lg">
+                  <AlertTriangle size={16} className="text-red-500 shrink-0" />
+                  <p className="text-sm text-red-700">{error}</p>
+                </div>
+              )}
+              <button className="btn-primary gap-2" onClick={handlePickFile} disabled={loading}>
+                {loading ? <Loader2 size={16} className="animate-spin" /> : <FolderOpen size={16} />}
                 Choose File
               </button>
             </div>

@@ -4,7 +4,7 @@ import path from 'path';
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
-import { initDatabase, getDatabase, closeDatabase, getDataPath, setDataPath, resetDataPath, getDefaultDataPath, isDatabaseEncrypted, databaseFileExists, migrateToEncrypted, decryptToPlaintext, runQuickCheck, runIntegrityCheck, validateBackupFile, getBackupClients, restoreFullDatabase, importSelectedClients, getCurrentDbSummary } from './database';
+import { initDatabase, getDatabase, closeDatabase, getDataPath, setDataPath, resetDataPath, getDefaultDataPath, isDatabaseEncrypted, databaseFileExists, migrateToEncrypted, decryptToPlaintext, runQuickCheck, runIntegrityCheck, validateBackupFile, getBackupClients, restoreFullDatabase, snapshotDatabase, isPlaintextDbFile, importSelectedClients, getCurrentDbSummary } from './database';
 import { setupEncryption, unlockWithPassphrase, unlockWithRecoveryKey, changePassphrase, regenerateRecoveryKey, verifyPassphrase, keystoreExists, loadKeystore, clearKeystore, unlockFromExternalKeystore, replaceKeystoreForRestore } from './keystore';
 import type { KeystoreData } from './keystore';
 import { seedDemoData } from './seedDemoData';
@@ -810,24 +810,25 @@ function registerEncryptionIpcHandlers() {
     return filePaths[0];
   });
 
+  // Backups made since V2 aren't encrypted, so the screens only ask for a passphrase when this is true.
+  ipcMain.handle('restore:needsPassphrase', (_event, filePath: string) => {
+    let tempDir: string | null = null;
+    try {
+      const extracted = extractBackupArchive(filePath);
+      tempDir = extracted.tempDir;
+      return !isPlaintextDbFile(extracted.dbPath);
+    } finally {
+      cleanupTempDir(tempDir);
+    }
+  });
+
   ipcMain.handle('restore:validateAndSummarize', (_event, filePath: string, passphrase: string) => {
     let tempDir: string | null = null;
     try {
       const extracted = extractBackupArchive(filePath);
       tempDir = extracted.tempDir;
 
-      // Derive master key
-      let masterKeyHex: string;
-      if (extracted.keystoreData) {
-        masterKeyHex = unlockFromExternalKeystore(extracted.keystoreData, passphrase);
-      } else {
-        // Legacy .db — try current keystore if it exists
-        if (keystoreExists()) {
-          masterKeyHex = unlockWithPassphrase(passphrase);
-        } else {
-          return { error: 'This backup has no bundled keystore and no local keystore exists. Cannot decrypt.' };
-        }
-      }
+      const masterKeyHex = resolveBackupKey(extracted, passphrase);
 
       const stats = fs.statSync(filePath);
       const summary = validateBackupFile(extracted.dbPath, masterKeyHex);
@@ -846,7 +847,7 @@ function registerEncryptionIpcHandlers() {
           filePath,
           fileSize: stats.size,
           fileModified: stats.mtime.toISOString(),
-          isEncrypted: true,
+          isEncrypted: !!masterKeyHex,
           currentSchemaVersion: 40,
         },
       };
@@ -863,26 +864,15 @@ function registerEncryptionIpcHandlers() {
       const extracted = extractBackupArchive(filePath);
       tempDir = extracted.tempDir;
 
-      // Derive master key
-      let masterKeyHex: string;
-      if (extracted.keystoreData) {
-        masterKeyHex = unlockFromExternalKeystore(extracted.keystoreData, passphrase);
-      } else {
-        if (keystoreExists()) {
-          masterKeyHex = unlockWithPassphrase(passphrase);
-        } else {
-          return { success: false, error: 'Cannot decrypt backup — no keystore available.' };
-        }
-      }
+      const masterKeyHex = resolveBackupKey(extracted, passphrase);
 
-      // Auto-backup current DB if it exists
+      assertRestorable(extracted.dbPath, masterKeyHex);
+
+      // Auto-backup current DB if it exists. If that fails, stop: nothing has been replaced yet.
       const currentDbPath = path.join(getDataPath(), 'pocketchart.db');
       if (fs.existsSync(currentDbPath)) {
         const backupName = `pocketchart_pre_restore_backup_${Date.now()}.db`;
-        const backupPath = path.join(getDataPath(), backupName);
-        try {
-          fs.copyFileSync(currentDbPath, backupPath);
-        } catch {}
+        snapshotDatabase(path.join(getDataPath(), backupName));
       }
 
       // Close existing DB if open
@@ -891,8 +881,8 @@ function registerEncryptionIpcHandlers() {
       // Copy backup over current
       restoreFullDatabase(extracted.dbPath);
 
-      // Replace keystore — re-wrap the master key with the passphrase and a new recovery key
-      const recoveryKey = replaceKeystoreForRestore(masterKeyHex, passphrase);
+      // Encrypted backup: re-wrap the master key with the passphrase and a new recovery key
+      const recoveryKey = masterKeyHex ? replaceKeystoreForRestore(masterKeyHex, passphrase) : undefined;
 
       // Open restored DB and run migrations
       initDatabase(masterKeyHex);
@@ -1011,6 +1001,49 @@ function extractBackupArchive(filePath: string): {
 
   // Legacy .db file — no keystore bundled
   return { dbPath: filePath, keystoreData: null, tempDir: null };
+}
+
+/** Write a .pcbackup: a zip with a complete copy of the database, plus the keystore if there is one. */
+async function writeBackupArchive(filePath: string): Promise<void> {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pocketchart-backup-'));
+  try {
+    const snapshotPath = path.join(tempDir, 'pocketchart.db');
+    snapshotDatabase(snapshotPath);
+    await new Promise<void>((resolve, reject) => {
+      const output = fs.createWriteStream(filePath);
+      const archive = archiver('zip', { zlib: { level: 1 } });
+      output.on('close', () => resolve());
+      output.on('error', (err: Error) => reject(err));
+      archive.on('error', (err: Error) => reject(err));
+      archive.pipe(output);
+      archive.file(snapshotPath, { name: 'pocketchart.db' });
+      const keystoreData = loadKeystore();
+      if (keystoreData) {
+        archive.append(JSON.stringify(keystoreData, null, 2), { name: 'keystore.json' });
+      }
+      archive.finalize();
+    });
+  } finally {
+    cleanupTempDir(tempDir);
+  }
+}
+
+/**
+ * The key for a backup's database: '' when the backup isn't encrypted, which is every backup
+ * made since V2. Only old encrypted backups need the passphrase.
+ */
+function resolveBackupKey(extracted: { dbPath: string; keystoreData: KeystoreData | null }, passphrase: string): string {
+  if (isPlaintextDbFile(extracted.dbPath)) return '';
+  if (extracted.keystoreData) return unlockFromExternalKeystore(extracted.keystoreData, passphrase);
+  if (keystoreExists()) return unlockWithPassphrase(passphrase);
+  throw new Error('This backup is encrypted and its key is not in the file, so it cannot be opened.');
+}
+
+/** Refuse a backup that is damaged or too new. Runs before anything current is replaced. */
+function assertRestorable(dbPath: string, masterKeyHex: string): void {
+  const check = validateBackupFile(dbPath, masterKeyHex);
+  if (!check.validationPassed) throw new Error('This backup is incomplete or not a PocketChart database, so nothing was changed.');
+  if (!check.isCompatible) throw new Error(`This backup was made by a newer version of PocketChart (schema v${check.schemaVersion}). Please update PocketChart first.`);
 }
 
 /**
@@ -1163,13 +1196,8 @@ function registerIpcHandlers() {
       if (!fs.existsSync(srcDb)) {
         throw new Error('Database file not found');
       }
-      fs.copyFileSync(srcDb, backupDest);
-      // Verify the backup was actually written
-      const srcStat = fs.statSync(srcDb);
+      snapshotDatabase(backupDest); // throws if the copy is incomplete
       const destStat = fs.statSync(backupDest);
-      if (destStat.size !== srcStat.size) {
-        throw new Error('Backup file size mismatch — copy may be corrupted');
-      }
       db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('last_backup_date', ?)").run(new Date().toISOString());
       mainWindow?.webContents.send('update:backup-complete', { backupPath: backupDest });
       console.log('Pre-update backup verified:', backupDest, `(${destStat.size} bytes)`);
@@ -4262,24 +4290,10 @@ function registerIpcHandlers() {
     if (canceled || !filePath) return null;
 
     if (filePath.endsWith('.pcbackup')) {
-      // Create zip archive containing DB + keystore
-      await new Promise<void>((resolve, reject) => {
-        const output = fs.createWriteStream(filePath);
-        const archive = archiver('zip', { zlib: { level: 1 } }); // minimal compression — DB is already encrypted
-        output.on('close', () => resolve());
-        archive.on('error', (err: Error) => reject(err));
-        archive.pipe(output);
-        archive.file(dbPath, { name: 'pocketchart.db' });
-        // Include keystore data
-        const keystoreData = loadKeystore();
-        if (keystoreData) {
-          archive.append(JSON.stringify(keystoreData, null, 2), { name: 'keystore.json' });
-        }
-        archive.finalize();
-      });
+      await writeBackupArchive(filePath);
     } else {
       // Legacy .db export
-      fs.copyFileSync(dbPath, filePath);
+      snapshotDatabase(filePath);
     }
 
     // Stamp the last backup date so the dashboard can show reminders
@@ -4345,19 +4359,7 @@ function registerIpcHandlers() {
     const filePath = path.join(backupFolder, filename);
 
     // 4. Create zip archive (same as exportManual)
-    await new Promise<void>((resolve, reject) => {
-      const output = fs.createWriteStream(filePath);
-      const archive = archiver('zip', { zlib: { level: 1 } });
-      output.on('close', () => resolve());
-      archive.on('error', (err: Error) => reject(err));
-      archive.pipe(output);
-      archive.file(dbPath, { name: 'pocketchart.db' });
-      const keystoreData = loadKeystore();
-      if (keystoreData) {
-        archive.append(JSON.stringify(keystoreData, null, 2), { name: 'keystore.json' });
-      }
-      archive.finalize();
-    });
+    await writeBackupArchive(filePath);
 
     // 5. Stamp last backup date
     db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('last_backup_date', ?)").run(now.toISOString());
@@ -5315,7 +5317,7 @@ function registerIpcHandlers() {
 
     if (fs.existsSync(currentDbPath)) {
       const newDbPath = path.join(newDir, 'pocketchart.db');
-      fs.copyFileSync(currentDbPath, newDbPath);
+      snapshotDatabase(newDbPath);
     }
 
     const logoFiles = fs.readdirSync(currentDir).filter(f => f.startsWith('practice_logo.'));
@@ -8030,16 +8032,7 @@ function registerIpcHandlers() {
       const extracted = extractBackupArchive(filePath);
       tempDir = extracted.tempDir;
 
-      let masterKeyHex: string;
-      if (extracted.keystoreData) {
-        masterKeyHex = unlockFromExternalKeystore(extracted.keystoreData, passphrase);
-      } else {
-        if (keystoreExists()) {
-          masterKeyHex = unlockWithPassphrase(passphrase);
-        } else {
-          return { error: 'Cannot decrypt backup — no keystore available.' };
-        }
-      }
+      const masterKeyHex = resolveBackupKey(extracted, passphrase);
 
       const clients = getBackupClients(extracted.dbPath, masterKeyHex);
 
@@ -8068,16 +8061,7 @@ function registerIpcHandlers() {
       const extracted = extractBackupArchive(filePath);
       tempDir = extracted.tempDir;
 
-      let masterKeyHex: string;
-      if (extracted.keystoreData) {
-        masterKeyHex = unlockFromExternalKeystore(extracted.keystoreData, passphrase);
-      } else {
-        if (keystoreExists()) {
-          masterKeyHex = unlockWithPassphrase(passphrase);
-        } else {
-          return { success: false, warnings: ['Cannot decrypt backup — no keystore available.'], clients: 0, notes: 0, evaluations: 0, goals: 0, appointments: 0, documents: 0, documentFilesMissing: 0, invoices: 0, payments: 0, entities: 0 };
-        }
-      }
+      const masterKeyHex = resolveBackupKey(extracted, passphrase);
 
       const result = importSelectedClients(extracted.dbPath, masterKeyHex, clientIds);
 
@@ -8115,32 +8099,26 @@ function registerIpcHandlers() {
       const extracted = extractBackupArchive(filePath);
       tempDir = extracted.tempDir;
 
-      let masterKeyHex: string;
-      if (extracted.keystoreData) {
-        masterKeyHex = unlockFromExternalKeystore(extracted.keystoreData, passphrase);
-      } else {
-        if (keystoreExists()) {
-          masterKeyHex = unlockWithPassphrase(passphrase);
-        } else {
-          return { success: false, error: 'Cannot decrypt backup — no keystore available.' };
-        }
-      }
+      const masterKeyHex = resolveBackupKey(extracted, passphrase);
 
-      // Auto-backup current DB
+      assertRestorable(extracted.dbPath, masterKeyHex);
+
+      // Auto-backup current DB. If that fails, stop: nothing has been replaced yet.
       const currentDbPath = path.join(getDataPath(), 'pocketchart.db');
       if (fs.existsSync(currentDbPath)) {
         const backupName = `pocketchart_pre_restore_backup_${Date.now()}.db`;
-        try { fs.copyFileSync(currentDbPath, path.join(getDataPath(), backupName)); } catch {}
+        snapshotDatabase(path.join(getDataPath(), backupName));
       }
 
       // Close, restore, replace keystore
       closeDatabase();
       restoreFullDatabase(extracted.dbPath);
-      const recoveryKey = replaceKeystoreForRestore(masterKeyHex, passphrase);
-
-      // Store recovery key in a temp file so it can be shown after restart
-      const tempKeyPath = path.join(getDataPath(), '.pending_recovery_key');
-      fs.writeFileSync(tempKeyPath, recoveryKey, 'utf-8');
+      if (masterKeyHex) {
+        // Store recovery key in a temp file so it can be shown after restart
+        const recoveryKey = replaceKeystoreForRestore(masterKeyHex, passphrase);
+        const tempKeyPath = path.join(getDataPath(), '.pending_recovery_key');
+        fs.writeFileSync(tempKeyPath, recoveryKey, 'utf-8');
+      }
 
       auditLog({
         actionType: 'database_restored_from_settings',
