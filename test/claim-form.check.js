@@ -131,7 +131,9 @@ const s = form.assembleCMS1500Data({ client: sam, practice, notes: [visit(8, '20
 check('commercial: group plan, child of the insured', [s.insuranceType, s.patientRelationship, s.insuredName.toUpperCase()], ['group', 'child', 'SAMPLE, PAT']);
 check('commercial: item 11d says NO', s.otherHealthPlan, false);
 check('home visit: item 32 is the patient\'s home', [s.serviceFacility.name, s.serviceFacility.city.toUpperCase()], ['PATIENT HOME', 'CLOVIS']);
-check('no clinician name on file: item 31 falls back to the practice', s.providerSignature.toUpperCase(), 'PRETEND SPEECH THERAPY');
+check('no clinician name on file: item 31 is left empty, never the practice name', s.providerSignature, '');
+check('credentials typed with a comma print without it', form.assembleCMS1500Data({ client: sam, practice, notes: [], fees, signer: { name: 'Pat Clinician', credentials: 'MS, CCC-SLP' } }).providerSignature, 'Pat Clinician MS CCC-SLP');
+check('credentials with no name: item 31 is still empty', form.assembleCMS1500Data({ client: sam, practice, notes: [], fees, signer: { name: ' ', credentials: 'MS CCC-SLP' } }).providerSignature, '');
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

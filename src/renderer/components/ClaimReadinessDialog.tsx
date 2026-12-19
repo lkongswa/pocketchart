@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, CheckCircle, XCircle, AlertTriangle, FileText } from 'lucide-react';
 import type { CMS1500Readiness } from '../../shared/types';
 
@@ -17,6 +17,9 @@ export default function ClaimReadinessDialog({
   onGenerate,
   generating = false,
 }: ClaimReadinessDialogProps) {
+  // Going on with problems outstanding takes a tick first, so it is never the default.
+  const [anyway, setAnyway] = useState(false);
+  useEffect(() => { if (isOpen) setAnyway(false); }, [isOpen]);
   if (!isOpen) return null;
 
   const statusIcon = (status: 'pass' | 'fail' | 'warn') => {
@@ -129,18 +132,26 @@ export default function ClaimReadinessDialog({
         </div>
 
         {/* Actions */}
-        <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-[var(--color-border)]">
-          <button className="btn-secondary" onClick={onClose}>
-            Cancel
-          </button>
-          <button
-            className="btn-primary gap-1.5"
-            onClick={onGenerate}
-            disabled={!readiness.ready || generating}
-          >
-            <FileText size={14} />
-            {generating ? 'Generating...' : 'Preview Claim'}
-          </button>
+        <div className="px-6 py-4 border-t border-[var(--color-border)] space-y-3">
+          {!readiness.ready && (
+            <label className="flex items-start gap-2 text-xs text-[var(--color-text-secondary)] cursor-pointer">
+              <input type="checkbox" className="mt-0.5" checked={anyway} onChange={(e) => setAnyway(e.target.checked)} data-testid="claim-anyway" />
+              <span>I have checked these and want to make the claim anyway.</span>
+            </label>
+          )}
+          <div className="flex items-center justify-end gap-3">
+            <button className="btn-secondary" onClick={onClose}>
+              {readiness.ready ? 'Cancel' : 'Go Back and Fix'}
+            </button>
+            <button
+              className={`${readiness.ready ? 'btn-primary' : 'btn-secondary'} gap-1.5`}
+              onClick={onGenerate}
+              disabled={(!readiness.ready && !anyway) || generating}
+            >
+              <FileText size={14} />
+              {generating ? 'Generating...' : readiness.ready ? 'Preview Claim' : 'Make It Anyway'}
+            </button>
+          </div>
         </div>
       </div>
     </div>
