@@ -21,7 +21,7 @@ import { generateCMS1500, assembleCMS1500Data, renderCMS1500Pages, generateAlign
 import type { CMS1500Options, CMS1500PrintMode } from './cms1500Generator';
 import { parseCSVFile, autoDetectColumns as autoDetectCSVColumns, matchClients as matchCSVClients, prepareImportRows, executeImport as executeCSVImport } from './csvPaymentImport';
 import type { CSVColumnMapping, CSVPaymentRow } from './csvPaymentImport';
-import type { AppTier, NoteFormat, DischargeData, DischargeGoalStatus, SignatureLog } from '../shared/types';
+import type { AppTier, NoteFormat, DischargeData, DischargeGoalStatus, SignatureLog, NoteAmendment } from '../shared/types';
 import { generateIntakePdf } from './intakeFormGenerator';
 import { assembleIntakePacket, checkIntakePdf, listPdfFields, type PacketPart } from './intakeOwnPdf';
 import { CHART_FIELD_KEYS, buildFieldValues, guessFieldMap, type PdfFieldInfo, type PdfFieldMap } from '../shared/intakeAutofill';
@@ -1890,6 +1890,7 @@ function registerIpcHandlers() {
     patient: PatientInfo | null;
     entity: EntityInfo | null;
     goals: GoalInfo[];
+    amendments: NoteAmendment[];
   } | null {
     const note = db.prepare(`
       SELECT n.*, cp.name as contractor_patient_name, e.name as entity_name
@@ -1936,7 +1937,7 @@ function registerIpcHandlers() {
       }
     } catch { /* ignore */ }
 
-    return { note, patient, entity, goals };
+    return { note, patient, entity, goals, amendments: listNoteAmendments(noteId) };
   }
 
   safeHandle('notes:generatePdf', (_event, noteId: number) => {
@@ -1949,6 +1950,7 @@ function registerIpcHandlers() {
       practice,
       entity: loaded.entity,
       goals: loaded.goals,
+      amendments: loaded.amendments,
       logoBase64: getLogoBase64(),
     });
   });
@@ -1971,7 +1973,8 @@ function registerIpcHandlers() {
 
     const practice = db.prepare('SELECT * FROM practice WHERE id = 1').get() || null;
     const goalsByNoteId: Record<number, GoalInfo[]> = {};
-    for (const { note, goals } of loaded) goalsByNoteId[note.id] = goals;
+    const amendmentsByNoteId: Record<number, NoteAmendment[]> = {};
+    for (const { note, goals, amendments } of loaded) { goalsByNoteId[note.id] = goals; amendmentsByNoteId[note.id] = amendments; }
 
     return buildBulkNotesPdf({
       notes: loaded.map(l => l.note),
@@ -1979,6 +1982,7 @@ function registerIpcHandlers() {
       practice,
       entity: loaded[0].entity,
       goalsByNoteId,
+      amendmentsByNoteId,
       logoBase64: getLogoBase64(),
     });
   });
@@ -2033,6 +2037,40 @@ function registerIpcHandlers() {
     auditLog({ actionType: 'note_payer_changed', entityType: 'note', entityId: noteId, clientId: note.client_id,
       detail: { from: note.payer_type ?? null, to: pf.payer, abn_on_file: !!pf.abn, abn_date: pf.abnDate } });
     return db.prepare('SELECT * FROM notes WHERE id = ?').get(noteId);
+  });
+
+  // ── Amendments to a SIGNED note ─────────────────────────────────────
+  // The signed note itself is never changed. An amendment is text added after it, with a
+  // required reason and its own date, time and signature (note_amendments). It shows under
+  // the note on screen and on every PDF, and it goes in the audit log.
+  function listNoteAmendments(noteId: number): NoteAmendment[] {
+    return db.prepare(`
+      SELECT id, note_id, content, reason, signed_at, signature_typed, signature_image, content_hash
+      FROM note_amendments WHERE note_id = ? ORDER BY id
+    `).all(noteId) as NoteAmendment[];
+  }
+
+  safeHandle('notes:listAmendments', (_event, noteId: number) => listNoteAmendments(noteId));
+
+  safeHandle('notes:amend', (_event, noteId: number, data: { text: string; reason: string; signature_typed: string; signature_image?: string }) => {
+    const note = db.prepare('SELECT id, client_id, signed_at FROM notes WHERE id = ? AND deleted_at IS NULL').get(noteId) as any;
+    if (!note) throw new Error('Note not found.');
+    if (!note.signed_at) throw new Error('This note is not signed yet. Edit the draft instead.');
+    const text = String(data?.text || '').trim();
+    const why = String(data?.reason || '').trim();
+    const signer = String(data?.signature_typed || '').trim();
+    if (!text) throw new Error('Write what you are adding to the note.');
+    if (!why) throw new Error('A reason is required to amend a signed note.');
+    if (!signer) throw new Error('Type your name to sign the amendment.');
+    const signedAt = new Date().toISOString();
+    const hash = computeContentHash({ note_id: noteId, content: text, reason: why, signed_at: signedAt, signature_typed: signer });
+    const info = db.prepare(`
+      INSERT INTO note_amendments (note_id, amendment_type, content, reason, signed_at, signature_typed, signature_image, content_hash)
+      VALUES (?, 'addendum', ?, ?, ?, ?, ?, ?)
+    `).run(noteId, text, why, signedAt, signer, data?.signature_image || '', hash);
+    auditLog({ actionType: 'note_amended', entityType: 'note', entityId: noteId, clientId: note.client_id, contentHash: hash,
+      detail: { amendment_id: Number(info.lastInsertRowid), reason: why, note_signed_at: note.signed_at } });
+    return listNoteAmendments(noteId);
   });
 
   safeHandle('notes:create', (_event, data) => {
@@ -14267,6 +14305,17 @@ function buildClientChartPdf(clientId: number): Buffer {
 
       if (note.signature_typed) {
         h.addSignatureBlock(note.signature_typed, note.signature_image, note.signed_at);
+      }
+      // Amendments added after signing stay with the note.
+      const noteAmendments = db.prepare('SELECT content, reason, signed_at, signature_typed FROM note_amendments WHERE note_id = ? ORDER BY id').all(note.id) as any[];
+      for (const am of noteAmendments) {
+        const stamp = am.signed_at ? new Date(am.signed_at) : null;
+        const when = stamp && !isNaN(stamp.getTime())
+          ? stamp.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+        h.y += 6;
+        h.addEmphasisField('Amendment', `signed by ${am.signature_typed || ''}${when ? ` on ${when}` : ''}`);
+        h.addField('Reason', am.reason || '');
+        h.addWrappedText(am.content || '', 0);
       }
       h.endCard(cardStart);
 

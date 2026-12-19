@@ -438,6 +438,47 @@ function drawSignatureBlock(
   doc.setTextColor(...COLORS.body);
 }
 
+/** Text added to a signed note afterwards. Each prints under the signature with its own signer, date and time. */
+export interface NoteAmendmentRow {
+  content: string;
+  reason?: string;
+  signed_at?: string | null;
+  signature_typed?: string;
+}
+
+function drawNoteAmendments(L: Layout, amendments: NoteAmendmentRow[] | undefined): void {
+  if (!amendments || amendments.length === 0) return;
+  const { doc, marginLeft, pageWidth, marginRight } = L;
+  const width = pageWidth - marginLeft - marginRight;
+  amendments.forEach((a, i) => {
+    checkPageBreak(L, 70);
+    L.y += 12;
+    doc.setFontSize(10);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(...COLORS.heading);
+    doc.text(amendments.length > 1 ? `AMENDMENT ${i + 1}` : 'AMENDMENT', marginLeft, L.y);
+    L.y += 14;
+
+    doc.setFontSize(9.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(...COLORS.label);
+    const why: string[] = doc.splitTextToSize(`Reason: ${a.reason || ''}`, width);
+    for (const line of why) { checkPageBreak(L, 12); doc.text(line, marginLeft, L.y); L.y += 12; }
+    doc.setTextColor(...COLORS.body);
+    const body: string[] = doc.splitTextToSize(a.content || '', width);
+    for (const line of body) { checkPageBreak(L, 12); doc.text(line, marginLeft, L.y); L.y += 12; }
+    L.y += 4;
+
+    checkPageBreak(L, 24);
+    doc.setTextColor(...COLORS.signedGreen);
+    doc.text(`Amendment signed by: ${a.signature_typed || '—'}`, marginLeft, L.y);
+    L.y += 12;
+    doc.setTextColor(...COLORS.body);
+    doc.text(`Signed at: ${formatDateTime(a.signed_at || undefined)}`, marginLeft, L.y);
+    L.y += 12;
+  });
+}
+
 /** Human-readable goal value with its unit (e.g. "80%"), falling back to the raw value. */
 function formatGoalValue(value: unknown, measurementType?: string): string {
   if (value === null || value === undefined || value === '') return '';
@@ -765,11 +806,13 @@ export interface BuildNotePdfArgs {
   practice: PracticeInfo | null;
   entity?: EntityInfo | null;
   goals?: GoalInfo[];
+  /** Amendments added after the note was signed. */
+  amendments?: NoteAmendmentRow[];
   logoBase64?: string | null;
 }
 
 export function buildNotePdf(args: BuildNotePdfArgs): { base64Pdf: string; filename: string } {
-  const { note, patient, practice, entity, goals, logoBase64 } = args;
+  const { note, patient, practice, entity, goals, amendments, logoBase64 } = args;
   const L = createLayout();
 
   const isContractor = Boolean(entity?.name);
@@ -798,6 +841,7 @@ export function buildNotePdf(args: BuildNotePdfArgs): { base64Pdf: string; filen
   );
   renderNoteBody(L, note, goals);
   drawSignatureBlock(L, note.signed_at, note.signature_typed, practice);
+  drawNoteAmendments(L, amendments);
   addFooters(L);
 
   const filename = buildNoteFilename(note, patient);
@@ -1151,11 +1195,13 @@ export interface BuildBulkPdfArgs {
   entity?: EntityInfo | null;
   /** Map of noteId -> resolved goals addressed in that note. */
   goalsByNoteId?: Record<number, GoalInfo[]>;
+  /** Map of noteId -> amendments added after that note was signed. */
+  amendmentsByNoteId?: Record<number, NoteAmendmentRow[]>;
   logoBase64?: string | null;
 }
 
 export function buildBulkNotesPdf(args: BuildBulkPdfArgs): { base64Pdf: string; filename: string } {
-  const { notes, patient, practice, entity, goalsByNoteId, logoBase64 } = args;
+  const { notes, patient, practice, entity, goalsByNoteId, amendmentsByNoteId, logoBase64 } = args;
   if (notes.length === 0) {
     throw new Error('No notes provided for bulk PDF');
   }
@@ -1255,6 +1301,7 @@ export function buildBulkNotesPdf(args: BuildBulkPdfArgs): { base64Pdf: string; 
     );
     renderNoteBody(L, n, goalsByNoteId?.[n.id]);
     drawSignatureBlock(L, n.signed_at, n.signature_typed, practice);
+    drawNoteAmendments(L, amendmentsByNoteId?.[n.id]);
   }
 
   addFooters(L);

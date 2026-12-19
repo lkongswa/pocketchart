@@ -442,6 +442,19 @@ export interface Evaluation {
   deleted_at: string | null;
 }
 
+/** Text added to a SIGNED note afterwards. The signed note itself is never changed. */
+export interface NoteAmendment {
+  id: number;
+  note_id: number;
+  content: string;
+  reason: string;
+  /** When the amendment was signed (ISO timestamp). */
+  signed_at: string;
+  signature_typed: string;
+  signature_image?: string;
+  content_hash?: string;
+}
+
 export interface Note {
   id: number;
   client_id: number;
@@ -2219,6 +2232,10 @@ export interface PocketChartAPI {
     generateBulkPdf: (noteIds: number[]) => Promise<{ base64Pdf: string; filename: string }>;
     /** Save a previously-generated PDF via system save dialog. Returns the chosen path, or null if canceled. */
     savePdf: (data: { base64Pdf: string; filename: string }) => Promise<string | null>;
+    /** Amendments added to a signed note, oldest first. */
+    listAmendments: (noteId: number) => Promise<NoteAmendment[]>;
+    /** Add a signed amendment to a SIGNED note. The note is not changed. Returns the note's amendments. */
+    amend: (noteId: number, data: { text: string; reason: string; signature_typed: string; signature_image?: string }) => Promise<NoteAmendment[]>;
   };
   evaluations: {
     listByClient: (clientId: number) => Promise<Evaluation[]>;

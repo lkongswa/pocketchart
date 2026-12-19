@@ -40,6 +40,7 @@ import GoalProgressTimeline from '../components/GoalProgressTimeline';
 import { METRIC_OPTIONS, calculateProgress, getMetricDirection } from '../../shared/goal-metrics';
 import type { ValidationIssue, ValidationFixes } from '../../shared/types/validation';
 import SignConfirmDialog from '../components/SignConfirmDialog';
+import NoteAmendments from '../components/NoteAmendments';
 import { starterDxOptions } from '../../shared/icd10Data';
 import { checkDxCode, dxProblemText } from '../../shared/dxCheck';
 import FaxPrompt from '../components/FaxPrompt';
@@ -3438,6 +3439,15 @@ export default function NoteFormPage() {
             </div>
           )}
         </div>
+
+        {/* Amendments: text added to a signed note, each with its own date, time and signature */}
+        {existingSignedAt && savedNoteId != null && (
+          <NoteAmendments
+            noteId={savedNoteId}
+            startOpen={Boolean((location.state as { amend?: boolean } | null)?.amend)}
+            onSaved={() => setToast('Amendment signed and saved')}
+          />
+        )}
 
         {/* Action Buttons */}
         {justSigned ? (

@@ -228,8 +228,9 @@ const allSections: HelpSectionData[] = [
             (typically 6–7 years). Records are never permanently erased.
           </li>
           <li>
-            <B>Signed Notes & Evaluations</B> — Once signed, clinical documentation is locked and
-            cannot be edited, preserving an unalterable record.
+            <B>Signed Notes & Evaluations</B> — Once signed, clinical documentation is locked.
+            Anything changed afterwards goes through <B>Amend</B>, which needs a reason and a
+            signature and is recorded in the audit trail.
           </li>
           <li>
             <B>Local Storage</B> — Your database never leaves your machine unless you choose to
@@ -705,6 +706,13 @@ const allSections: HelpSectionData[] = [
           edited, preserving a complete clinical record.
         </li>
         <li>
+          To add or correct something after signing, open the signed note and click{' '}
+          <B>Amend</B> (or right-click the note on the client's chart and choose <B>Amend</B>).
+          Write what you are adding and why, then click <B>Sign amendment</B>. The signed note is
+          not changed: the amendment is saved under it with its own date, time and signature, and
+          it prints on the note's PDF.
+        </li>
+        <li>
           Click <B>Save Draft</B> to keep a note unfinished and return to it later before signing.
         </li>
       </ul>
@@ -736,6 +744,11 @@ const allSections: HelpSectionData[] = [
         <li>
           Once complete, click <B>Sign & Finalize</B>. Like notes, signed evaluations
           are locked to maintain documentation integrity.
+        </li>
+        <li>
+          To change a signed evaluation, open it and click <B>Amend</B>. Give a reason, make the
+          change, and click <B>Sign amendment</B>. The evaluation and its PDF then show that it
+          was amended, when, and why.
         </li>
       </ul>
     ),

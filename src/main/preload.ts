@@ -121,6 +121,8 @@ const api = {
     generatePdf: (noteId: number) => ipcRenderer.invoke('notes:generatePdf', noteId),
     generateBulkPdf: (noteIds: number[]) => ipcRenderer.invoke('notes:generateBulkPdf', noteIds),
     savePdf: (data: { base64Pdf: string; filename: string }) => ipcRenderer.invoke('notes:savePdf', data),
+    listAmendments: (noteId: number) => ipcRenderer.invoke('notes:listAmendments', noteId),
+    amend: (noteId: number, data: any) => ipcRenderer.invoke('notes:amend', noteId, data),
   },
 
   // Evaluations

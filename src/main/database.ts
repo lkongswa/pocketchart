@@ -4083,12 +4083,12 @@ export function importSelectedClients(
             const amendments = backupDb.prepare("SELECT * FROM note_amendments WHERE note_id = ?").all(oldNoteId) as any[];
             for (const am of amendments) {
               db.prepare(`
-                INSERT INTO note_amendments (note_id, amendment_text, reason, amended_by_name,
+                INSERT INTO note_amendments (note_id, amendment_type, content, original_text, corrected_text, reason,
                   signature_typed, signature_image, signed_at, content_hash, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               `).run(
-                newNoteId, am.amendment_text || '', am.reason || '', am.amended_by_name || '',
-                am.signature_typed || '', am.signature_image || '', am.signed_at || '',
+                newNoteId, am.amendment_type || 'addendum', am.content || '', am.original_text ?? null, am.corrected_text ?? null,
+                am.reason || '', am.signature_typed || '', am.signature_image || '', am.signed_at || '',
                 am.content_hash || '', am.created_at
               );
             }
