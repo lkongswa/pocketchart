@@ -3,8 +3,8 @@ import { Clock, AlertTriangle, Key } from 'lucide-react';
 import { useTier } from '../hooks/useTier';
 
 /**
- * Subtle trial badge shown in the sidebar during the 30-day free trial.
- * - Days 30–15: calm blue/teal styling
+ * Subtle trial badge shown in the sidebar during the free trial (6 months).
+ * - More than 14 days left: calm blue/teal styling, counted in months while over 60 days
  * - Days 14–4: warm amber nudge
  * - Days 3–1: urgent red/orange
  * - Expired: shows activation prompt
@@ -52,7 +52,11 @@ export default function TrialBadge() {
     textColor = 'text-sky-700';
   }
 
-  const dayLabel = trialDaysRemaining === 1 ? 'day' : 'days';
+  // Six months is easier to read in months; switch to days for the last two.
+  const months = Math.round(trialDaysRemaining / 30);
+  const timeLeft = trialDaysRemaining > 60
+    ? `About ${months} months`
+    : `${trialDaysRemaining} ${trialDaysRemaining === 1 ? 'day' : 'days'}`;
 
   return (
     <button
@@ -62,7 +66,7 @@ export default function TrialBadge() {
       <Icon className="w-3.5 h-3.5 flex-shrink-0" />
       <div className="min-w-0">
         <p className="text-xs font-medium">
-          {trialDaysRemaining} {dayLabel} left in trial
+          {timeLeft} left in trial
         </p>
         <p className="text-[10px] opacity-70">Click to activate</p>
       </div>

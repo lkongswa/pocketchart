@@ -29,7 +29,7 @@ export default function TrialExpiredModal({ onClose }: TrialExpiredModalProps) {
             Your Free Trial Has Ended
           </h2>
           <p className="text-sm text-[var(--color-text-secondary)] mt-2">
-            Your 30-day trial is over, but your data is safe and always yours.
+            Your free trial is over, but your data is safe and always yours.
             Activate a license to keep creating clients, notes, and appointments.
           </p>
         </div>

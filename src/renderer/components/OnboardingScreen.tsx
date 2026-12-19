@@ -350,13 +350,14 @@ export default function OnboardingScreen({ onComplete }: OnboardingScreenProps) 
               Agreement is required or offered.
             </p>
 
-            <p className="font-medium text-[var(--color-text)]">10. Encryption and Key Management</p>
+            <p className="font-medium text-[var(--color-text)]">10. Encryption</p>
             <p>
-              PocketChart offers database encryption protected by a user-chosen passphrase and
-              a one-time recovery key. PocketChart, LLC does not store, transmit, or have access
-              to the User's encryption passphrase or recovery key. If the User loses both their
-              passphrase and their recovery key, PocketChart, LLC cannot recover the User's data.
-              The User is solely responsible for the secure storage of their recovery key.
+              PocketChart does not currently encrypt its database or its backup files. Data is
+              stored on the User's device as the User's operating system stores it. The User is
+              solely responsible for enabling full-disk encryption on the device (such as BitLocker
+              or FileVault) and for keeping backup files in a secure location. If database
+              encryption is offered in a later version, PocketChart, LLC will not store, transmit,
+              or have access to the User's passphrase or recovery key.
             </p>
 
             <p className="font-medium text-[var(--color-text)]">11. Updates & Changes</p>

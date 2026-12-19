@@ -435,6 +435,8 @@ export default function SettingsPage() {
   const { tier, licenseStatus, trialActive, trialExpired, trialDaysRemaining, refresh: refreshTier } = useTier();
   const [activationUsage, setActivationUsage] = useState<number | null>(null);
   const [activationLimit, setActivationLimit] = useState<number>(2);
+  // True when the store answered but does not report how many computers the key is on
+  const [activationCountUnknown, setActivationCountUnknown] = useState(false);
   const [activationLoading, setActivationLoading] = useState(false);
   const [deactivating, setDeactivating] = useState(false);
   const [confirmDeactivate, setConfirmDeactivate] = useState(false);
@@ -511,6 +513,7 @@ export default function SettingsPage() {
       const info = await window.api.license.getActivationInfo();
       setActivationUsage(info.activationUsage);
       setActivationLimit(info.activationLimit);
+      setActivationCountUnknown(!!info.countUnknown);
     } catch {
       setActivationUsage(null);
     } finally {
@@ -2581,6 +2584,8 @@ export default function SettingsPage() {
                   <span>Checking device count...</span>
                 ) : activationUsage !== null ? (
                   <span>Activated on {activationUsage} of {activationLimit} devices</span>
+                ) : activationCountUnknown ? (
+                  <span>This license works on up to {activationLimit} computers</span>
                 ) : (
                   <span className="text-amber-600">Activation info unavailable — check internet connection</span>
                 )}
@@ -2692,7 +2697,7 @@ export default function SettingsPage() {
                 <AlertTriangle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
                 <div>
                   <p className="text-sm font-medium text-red-800">
-                    Your 30-day trial has ended
+                    Your free trial has ended
                   </p>
                   <p className="text-xs text-red-700 mt-1">
                     Your data is safe and always yours. Activate a license to continue creating clients, notes, and appointments. You can still view and export everything.
