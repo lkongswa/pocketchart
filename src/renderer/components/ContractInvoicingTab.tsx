@@ -118,9 +118,9 @@ export default function ContractInvoicingTab() {
     return (
       <div className="card p-12 text-center">
         <Building2 size={40} className="mx-auto text-[var(--color-text-secondary)] mb-3 opacity-40" />
-        <h3 className="font-semibold text-[var(--color-text)] mb-1">No contracted entities</h3>
+        <h3 className="font-semibold text-[var(--color-text)] mb-1">No contracted agencies</h3>
         <p className="text-sm text-[var(--color-text-secondary)]">
-          Add contracted entities in Settings → Contracted Entities to start invoicing.
+          Add a contracted agency on the Contracted Agencies page to start invoicing.
         </p>
       </div>
     );
@@ -201,7 +201,7 @@ export default function ContractInvoicingTab() {
               <button
                 className="btn-secondary btn-sm gap-1"
                 onClick={() => navigate(`/entities/${entity.id}`)}
-                title="View entity details"
+                title="View agency details"
               >
                 <ChevronRight size={14} />
               </button>

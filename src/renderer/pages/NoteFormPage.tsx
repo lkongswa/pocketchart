@@ -2400,7 +2400,7 @@ export default function NoteFormPage() {
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   <div>
-                    <label className="label">Entity</label>
+                    <label className="label">Contracted Agency</label>
                     <select
                       className="select w-full"
                       value={entityId ?? ''}
@@ -2425,7 +2425,7 @@ export default function NoteFormPage() {
                         }
                       }}
                     >
-                      <option value="">Select entity...</option>
+                      <option value="">Select agency...</option>
                       {entities.map((ent) => (
                         <option key={ent.id} value={ent.id}>{ent.name}</option>
                       ))}

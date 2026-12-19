@@ -306,7 +306,7 @@ export default function RestoreScreen({ onComplete, onBack }: RestoreScreenProps
             <StatCard icon={<Calendar size={16} />} label="Appointments" value={summary.appointmentCount} />
             <StatCard icon={<Receipt size={16} />} label="Invoices" value={summary.invoiceCount} />
             {summary.entityCount > 0 && (
-              <StatCard icon={<Building2 size={16} />} label="Entities" value={summary.entityCount} />
+              <StatCard icon={<Building2 size={16} />} label="Agencies" value={summary.entityCount} />
             )}
             <StatCard icon={<HardDrive size={16} />} label="File Size" value={formatFileSize(summary.fileSize)} />
 

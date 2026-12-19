@@ -117,7 +117,7 @@ const allSections: HelpSectionData[] = [
           <li>
             Use the <B>sidebar</B> on the left to move between pages. <B>Clinical</B>: Dashboard,
             Clients, Calendar, Documentation, Intake Forms. <B>Business</B>: Billing, Fax Center,
-            Contracts, Mileage, Year-End Summary. <B>Professional</B>: My Vault. <B>Settings</B> is
+            Contracted Agencies, Mileage, Year-End Summary. <B>Professional</B>: My Vault. <B>Settings</B> is
             at the bottom of the sidebar and <B>Help</B> is at the top right of the window.
           </li>
           <li>
@@ -176,7 +176,7 @@ const allSections: HelpSectionData[] = [
         <p>
           PocketChart comes as a single version. Your license — and the 6-month free trial —
           includes every feature: documentation, calendar, billing & invoices, contracted
-          entities, compliance tracking, professional vault, mileage tracking, communication
+          agencies, compliance tracking, My Vault, mileage tracking, communication
           log, and year-end summary.
         </p>
 
@@ -988,42 +988,43 @@ const allSections: HelpSectionData[] = [
   {
     id: 'contracted-entities',
     icon: <Briefcase className="w-5 h-5 text-[var(--color-primary)]" />,
-    title: 'Contracted Entities',
-    keywords: ['contractor', 'entity', 'agency', 'home health', 'hospice', 'contract', 'batch invoice'],
+    title: 'Contracted Agencies',
+    keywords: ['contractor', 'contracted agency', 'contracted agencies', 'entity', 'agency', 'contracts', 'home health', 'hospice', 'contract', 'batch invoice'],
     content: (
       <div className="space-y-3">
         <p>
-          <B>Contracted Entities</B> lets you manage the companies and agencies you contract with
-          (e.g., home health agencies, hospice providers, skilled nursing facilities).
+          <B>Contracted Agencies</B> (under Business in the sidebar) lets you manage the companies
+          and agencies you contract with (e.g., home health agencies, hospice providers, skilled
+          nursing facilities).
         </p>
         <ul className="list-disc pl-5 space-y-1">
           <li>
-            <B>Add contracted companies</B> — Store contact information, contract details, and notes
-            for each entity you work with.
+            <B>Add a contracted agency</B> — Click <B>Add Contracted Agency</B> and store contact
+            information, contract details, and notes for each agency you work with.
           </li>
           <li>
-            <B>Per-entity fee schedules</B> — Set custom rates for each contracted entity that
+            <B>Per-agency fee schedules</B> — Set custom rates for each contracted agency that
             override your default fee schedule.
           </li>
           <li>
-            <B>Per-entity documents</B> — Upload and manage contracts, agreements, and other
-            documents specific to each entity.
+            <B>Per-agency documents</B> — Upload and manage contracts, agreements, and other
+            documents specific to each agency.
           </li>
           <li>
-            <B>Contracted visit notes</B> — Link notes and appointments to a contracted entity so
+            <B>Contracted visit notes</B> — Link notes and appointments to a contracted agency so
             you can track work performed for each company.
           </li>
           <li>
             <B>Rate auto-population</B> — When creating an invoice for a contracted visit, the
-            entity's custom rates are used automatically.
+            agency's custom rates are used automatically.
           </li>
           <li>
-            <B>Calendar purple coding</B> — Appointments linked to a contracted entity appear in
+            <B>Calendar purple coding</B> — Appointments linked to a contracted agency appear in
             purple on the calendar for easy visual identification.
           </li>
           <li>
             <B>Batch invoicing</B> — Generate a single invoice covering multiple visits for a
-            contracted entity over a date range.
+            contracted agency over a date range.
           </li>
         </ul>
       </div>
@@ -1159,7 +1160,7 @@ const allSections: HelpSectionData[] = [
           </li>
           <li>
             <B>Reimbursable vs. non-reimbursable</B> — Categorize each trip as reimbursable (paid
-            back by an entity) or non-reimbursable (personal tax deduction).
+            back by a contracted agency) or non-reimbursable (personal tax deduction).
           </li>
           <li>
             <B>Monthly summary</B> — See total miles, total reimbursable miles, and estimated
@@ -1167,10 +1168,10 @@ const allSections: HelpSectionData[] = [
           </li>
           <li>
             <B>CSV export</B> — Click <B>Export CSV</B> to save your mileage log for tax preparation or
-            submission to a contracted entity.
+            submission to a contracted agency.
           </li>
           <li>
-            <B>Entity linking</B> — Associate trips with a contracted entity for per-entity mileage
+            <B>Agency linking</B> — Associate trips with a contracted agency for per-agency mileage
             reporting and reimbursement tracking.
           </li>
         </ul>
@@ -1192,15 +1193,15 @@ const allSections: HelpSectionData[] = [
         </p>
         <ul className="list-disc pl-5 space-y-1">
           <li>
-            <B>Revenue breakdown by entity</B> — See total revenue earned from each contracted
-            entity and from private-pay clients.
+            <B>Revenue by contracted agency</B> — See total revenue earned from each contracted
+            agency and from private-pay clients.
           </li>
           <li>
             <B>Mileage summary</B> — View total miles driven for the year, broken down by
             reimbursable and deductible categories.
           </li>
           <li>
-            <B>Visits by entity</B> — Review the total number of visits completed for each entity
+            <B>Visits by contracted agency</B> — Review the total number of visits completed for each agency
             and overall for the year.
           </li>
           <li>

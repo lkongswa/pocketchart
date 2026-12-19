@@ -317,7 +317,7 @@ const EntityDetailPage: React.FC = () => {
 
   const handleDeleteEntity = async () => {
     if (!entity) return;
-    const confirmed = window.confirm(`Are you sure you want to delete "${entity.name}"? This will archive the entity.`);
+    const confirmed = window.confirm(`Are you sure you want to delete "${entity.name}"? This will archive the agency.`);
     if (!confirmed) return;
     try {
       await window.api.contractedEntities.delete(entityId);
@@ -729,7 +729,7 @@ const EntityDetailPage: React.FC = () => {
   if (loading) {
     return (
       <div className="p-6">
-        <div className="card p-12 text-center text-[var(--color-text-secondary)]">Loading entity...</div>
+        <div className="card p-12 text-center text-[var(--color-text-secondary)]">Loading agency...</div>
       </div>
     );
   }
@@ -738,8 +738,8 @@ const EntityDetailPage: React.FC = () => {
     return (
       <div className="p-6">
         <div className="card p-12 text-center">
-          <h3 className="text-lg font-semibold text-[var(--color-text)] mb-2">Entity not found</h3>
-          <button className="btn-primary" onClick={() => navigate('/entities')}>Back to Entities</button>
+          <h3 className="text-lg font-semibold text-[var(--color-text)] mb-2">Agency not found</h3>
+          <button className="btn-primary" onClick={() => navigate('/entities')}>Back to Contracted Agencies</button>
         </div>
       </div>
     );
@@ -907,7 +907,7 @@ const EntityDetailPage: React.FC = () => {
 
       <button className="btn-ghost btn-sm gap-1.5 mb-4" onClick={() => navigate('/entities')}>
         <ArrowLeft size={16} />
-        Back to Entities
+        Back to Contracted Agencies
       </button>
 
       <div className="flex items-start justify-between mb-6">
@@ -2066,7 +2066,7 @@ const EntityDetailPage: React.FC = () => {
                 <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
                   Emailing clinical documentation (notes and evaluations) to an agency requires a signed
                   Business Associate Agreement. If one is in place, mark it on file to continue — you can
-                  also record the signed date from the entity's edit window.
+                  also record the signed date from the agency's edit window.
                 </p>
               </div>
             </div>

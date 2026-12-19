@@ -112,7 +112,7 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
 
   const handleSave = async () => {
     if (!name.trim()) {
-      setError('Entity name is required');
+      setError('Agency name is required');
       return;
     }
     setSaving(true);
@@ -153,7 +153,7 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
       onSave();
       onClose();
     } catch (err: any) {
-      setError(err?.message || 'Failed to save entity');
+      setError(err?.message || 'Failed to save agency');
     } finally {
       setSaving(false);
     }
@@ -164,7 +164,7 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
       <div className="bg-[var(--color-surface)] rounded-xl shadow-xl w-full max-w-lg mx-4 max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
           <h2 className="text-lg font-semibold text-[var(--color-text)]">
-            {entity ? 'Edit Entity' : 'Add Contracted Entity'}
+            {entity ? 'Edit Contracted Agency' : 'Add Contracted Agency'}
           </h2>
           <button onClick={onClose} className="text-[var(--color-text-secondary)] hover:text-[var(--color-text)]">
             <X size={20} />
@@ -177,7 +177,7 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
           )}
 
           <div>
-            <label className="label">Entity Name *</label>
+            <label className="label">Agency Name *</label>
             <input className="input w-full" value={name} onChange={(e) => setName(e.target.value)}
               placeholder="e.g., Lake Forest Hospice" autoFocus />
           </div>
@@ -449,14 +449,14 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
           <div>
             <label className="label">Internal Notes</label>
             <textarea className="textarea w-full" rows={3} value={notes}
-              onChange={(e) => setNotes(e.target.value)} placeholder="Private notes about this entity..." />
+              onChange={(e) => setNotes(e.target.value)} placeholder="Private notes about this agency..." />
           </div>
         </div>
 
         <div className="flex justify-end gap-3 px-6 py-4 border-t border-[var(--color-border)]">
           <button className="btn-secondary" onClick={onClose}>Cancel</button>
           <button className="btn-primary" onClick={handleSave} disabled={saving || !name.trim()}>
-            {saving ? 'Saving...' : entity ? 'Save Changes' : 'Add Entity'}
+            {saving ? 'Saving...' : entity ? 'Save Changes' : 'Add Contracted Agency'}
           </button>
         </div>
       </div>

@@ -58,10 +58,10 @@ function pageName(route: string): string {
   if (/^\/clients\/:id/.test(route)) return 'Client chart';
   if (/^\/contract-patients\//.test(route)) return 'Contract patient chart';
   if (/^\/contractor-note/.test(route)) return 'Contract note';
-  if (/^\/entities\/:id/.test(route)) return 'Contracted company';
+  if (/^\/entities\/:id/.test(route)) return 'Contracted agency';
   const names: Record<string, string> = {
     clients: 'Clients', documentation: 'Documentation', calendar: 'Calendar', billing: 'Billing',
-    entities: 'Contracted companies', vault: 'Vault', fax: 'Fax', 'intake-forms': 'Intake forms',
+    entities: 'Contracted agencies', vault: 'Vault', fax: 'Fax', 'intake-forms': 'Intake forms',
     mileage: 'Mileage', reports: 'Reports', help: 'Help', settings: 'Settings',
   };
   return names[route.split('/')[1]] ?? 'Other';

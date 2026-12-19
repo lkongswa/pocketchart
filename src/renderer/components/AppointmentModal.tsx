@@ -709,7 +709,7 @@ export default function AppointmentModal({
             <input
               type="text"
               className="input"
-              placeholder={loading ? 'Loading...' : 'Search clients & contracts...'}
+              placeholder={loading ? 'Loading...' : 'Search clients & contracted agencies...'}
               value={searchQuery}
               onChange={(e) => {
                 setSearchQuery(e.target.value);
@@ -772,7 +772,7 @@ export default function AppointmentModal({
               <div className="absolute z-10 w-full mt-1 bg-white border border-[var(--color-border)] rounded-lg shadow-lg max-h-56 overflow-y-auto">
                 {searchResults.length === 0 && !willCreateClient && (
                   <div className="px-4 py-2.5 text-xs text-[var(--color-text-secondary)]">
-                    No clients or contracts match &ldquo;{typedName}&rdquo;
+                    No clients or contracted agencies match &ldquo;{typedName}&rdquo;
                   </div>
                 )}
                 {searchResults.length > 0 && (
@@ -804,7 +804,7 @@ export default function AppointmentModal({
                     {searchResults.filter(r => r.type === 'contract').length > 0 && (
                       <div>
                         <div className="px-3 py-1.5 text-[10px] font-semibold text-[var(--color-text-secondary)] uppercase tracking-wider bg-gray-50">
-                          Contracts
+                          Contracted Agencies
                         </div>
                         {searchResults.filter(r => r.type === 'contract').map((item) => (
                           <button
@@ -1216,7 +1216,7 @@ export default function AppointmentModal({
                   type so they don't have to look it up manually. */}
               <div className="mt-2">
                 <label className="label">
-                  Rate <span className="text-[11px] text-[var(--color-text-secondary)] font-normal">(billed to entity)</span>
+                  Rate <span className="text-[11px] text-[var(--color-text-secondary)] font-normal">(billed to agency)</span>
                 </label>
                 <div className="flex items-center gap-2">
                   <div className="relative flex-1">

@@ -467,7 +467,7 @@ export default function WaitlistPanel({ compact = false }: WaitlistPanelProps) {
           {/* Contracted entity */}
           {entities.length > 0 && (
             <div>
-              <label className="text-[10px] text-[var(--color-text-secondary)] uppercase tracking-wide">Contracted Entity</label>
+              <label className="text-[10px] text-[var(--color-text-secondary)] uppercase tracking-wide">Contracted Agency</label>
               <select
                 className="w-full text-xs border border-[var(--color-border)] rounded px-2 py-1.5 focus:outline-none focus:border-teal-400 bg-white"
                 value={editForm.entity_id ?? ''}
@@ -650,12 +650,12 @@ export default function WaitlistPanel({ compact = false }: WaitlistPanelProps) {
             onClick={handleConvert}
             title={
               editForm.entity_id
-                ? `Adds to ${entityName(editForm.entity_id) ?? 'the assigned entity'}'s patient list — no separate chart`
+                ? `Adds to ${entityName(editForm.entity_id) ?? 'the assigned agency'}'s patient list — no separate chart`
                 : 'Creates a full client chart'
             }
           >
             {editForm.entity_id
-              ? `Add to ${entityName(editForm.entity_id) ?? 'Entity'}`
+              ? `Add to ${entityName(editForm.entity_id) ?? 'Agency'}`
               : 'Add as Client'} <ArrowRight size={12} />
           </button>
 
@@ -731,9 +731,9 @@ export default function WaitlistPanel({ compact = false }: WaitlistPanelProps) {
             className="w-full text-xs border border-[var(--color-border)] rounded px-2 py-1.5 focus:outline-none focus:border-teal-400 bg-white"
             value={captureEntityId}
             onChange={(e) => setCaptureEntityId(e.target.value === '' ? '' : Number(e.target.value))}
-            title="Contracted entity (optional)"
+            title="Contracted agency (optional)"
           >
-            <option value="">No contracted entity</option>
+            <option value="">No contracted agency</option>
             {entities.map((ent) => (
               <option key={ent.id} value={ent.id}>{ent.name}</option>
             ))}

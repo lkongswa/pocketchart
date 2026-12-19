@@ -336,7 +336,7 @@ function drawPatientBlock(
   drawLeftRow('Name:', patientFullName(patient, patientNameFallback));
   if (patient?.dob) drawLeftRow('DOB:', formatDate(patient.dob));
   if (patient?.mrn) drawLeftRow('MRN:', patient.mrn);
-  if (entity?.name && !entityInHeader) drawLeftRow('Entity:', entity.name);
+  if (entity?.name && !entityInHeader) drawLeftRow('Agency:', entity.name);
 
   // Right column items
   let rightY = leftStartY;
@@ -1244,7 +1244,7 @@ export function buildBulkNotesPdf(args: BuildBulkPdfArgs): { base64Pdf: string; 
   drawLeftRow('Name:', patientFullName(patient, sorted[0].contractor_patient_name || sorted[0].patient_name || ''));
   if (patient?.dob) drawLeftRow('DOB:', formatDate(patient.dob));
   if (patient?.mrn) drawLeftRow('MRN:', patient.mrn);
-  if (entity?.name && !isContractor) drawLeftRow('Entity:', entity.name);
+  if (entity?.name && !isContractor) drawLeftRow('Agency:', entity.name);
 
   let rightY = leftStartY;
   L.doc.setFont('helvetica', 'normal');

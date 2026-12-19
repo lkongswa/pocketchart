@@ -759,7 +759,7 @@ export default function InvoiceModal({
                 {billToType === 'entity' && activeEntity && (
                   <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">
                     Columns: {activeColumns.map((k) => INVOICE_COLUMNS[k].label).join(' · ')} · Amount
-                    {' '}<span className="text-[var(--color-text-tertiary)]">(edit in contract settings)</span>
+                    {' '}<span className="text-[var(--color-text-tertiary)]">(edit in agency settings)</span>
                   </p>
                 )}
               </div>

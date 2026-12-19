@@ -8663,7 +8663,7 @@ function registerIpcHandlers() {
   safeHandle('entityDocuments:upload', async (_event, data: { entityId: number; category?: string; appointmentId?: number }) => {
     requireTier('pro');
     const { canceled, filePaths } = await dialog.showOpenDialog({
-      title: data.category === 'route_sheet' ? 'Upload Route Sheet' : 'Upload Entity Document',
+      title: data.category === 'route_sheet' ? 'Upload Route Sheet' : 'Upload Agency Document',
       properties: ['openFile'],
       filters: [
         { name: 'Documents', extensions: ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png', 'txt'] },
@@ -9538,7 +9538,7 @@ function registerIpcHandlers() {
       ORDER BY m.date
     `).all(startDate, endDate) as any[];
 
-    const headers = ['Date', 'Client', 'Entity', 'Origin', 'Destination', 'Miles', 'Rate', 'Amount', 'Reimbursable', 'Notes'];
+    const headers = ['Date', 'Client', 'Agency', 'Origin', 'Destination', 'Miles', 'Rate', 'Amount', 'Reimbursable', 'Notes'];
     const csvRows = [headers.join(',')];
     for (const r of rows) {
       csvRows.push([
@@ -11529,8 +11529,8 @@ function registerIpcHandlers() {
       const lines: string[] = [`PocketChart Year-End Summary - ${year}`, ''];
 
       // Revenue by entity
-      lines.push('Revenue by Contracted Entity');
-      lines.push('Entity,Total Revenue');
+      lines.push('Revenue by Contracted Agency');
+      lines.push('Agency,Total Revenue');
       const revenueByEntity = db.prepare(`
         SELECT ce.name, SUM(i.total_amount) AS total
         FROM invoices i LEFT JOIN contracted_entities ce ON ce.id = i.entity_id
