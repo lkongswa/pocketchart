@@ -436,6 +436,8 @@ const allSections: HelpSectionData[] = [
           <li>
             Use <B>Settings &gt; Backup & Export &gt; Export Database</B> to create a .pcbackup file
             on your old computer. This contains your whole database. The file is not encrypted, so move it on a drive you trust.
+            It does <B>not</B> include uploaded files (attached PDFs, filed faxes). Those are in the{' '}
+            <B>documents</B> folder inside your PocketChart data folder — copy that folder across too.
           </li>
           <li>
             Copy the .pcbackup file to the new computer via USB drive, cloud storage, or any file
@@ -498,7 +500,9 @@ const allSections: HelpSectionData[] = [
           <li>
             <B>Back up regularly</B> — at least weekly, or after every session day. Use{' '}
             <B>Export Database</B> in Settings. The .pcbackup file holds your whole database and
-            is not encrypted, so keep it somewhere secure.
+            is not encrypted, so keep it somewhere secure. It does not include uploaded files
+            (attached PDFs, filed faxes) — also keep a copy of the <B>documents</B> folder inside
+            your PocketChart data folder.
           </li>
           <li>
             Store backup copies in a <B>separate location</B> from your computer (external drive,
