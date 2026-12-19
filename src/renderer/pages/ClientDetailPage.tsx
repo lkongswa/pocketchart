@@ -373,12 +373,6 @@ const ClientDetailPage: React.FC = () => {
   const dragCounterRef = useRef(0);
 
   // Document upload form state
-  const [uploadCategory, setUploadCategory] = useState<ClientDocumentCategory>('other');
-  const [uploadCertStart, setUploadCertStart] = useState('');
-  const [uploadCertEnd, setUploadCertEnd] = useState('');
-  const [uploadReceivedDate, setUploadReceivedDate] = useState('');
-  const [uploadSentDate, setUploadSentDate] = useState('');
-  const [uploadPhysicianName, setUploadPhysicianName] = useState('');
 
   // Modals
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -2719,9 +2713,6 @@ const ClientDetailPage: React.FC = () => {
               accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.gif,.bmp,.tiff"
               onChange={async (e) => {
                 e.target.value = '';
-                setUploadCategory('signed_poc');
-                setUploadPhysicianName(client.referring_physician || '');
-                setUploadReceivedDate(new Date().toISOString().split('T')[0]);
                 await handleUploadDocument({
                   category: 'signed_poc' as ClientDocumentCategory,
                   physician_name: client.referring_physician || undefined,
@@ -2885,14 +2876,9 @@ const ClientDetailPage: React.FC = () => {
                   accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.gif,.bmp,.tiff"
                   onChange={async (e) => {
                     e.target.value = '';
-                    await handleUploadDocument({
-                      category: uploadCategory,
-                      certification_period_start: uploadCertStart || undefined,
-                      certification_period_end: uploadCertEnd || undefined,
-                      received_date: uploadReceivedDate || undefined,
-                      sent_date: uploadSentDate || undefined,
-                      physician_name: uploadPhysicianName || undefined,
-                    });
+                    // A plain upload is always filed as Other. It must never pick up the
+                    // signed-plan-of-care details left over from an earlier Upload POC.
+                    await handleUploadDocument({ category: 'other' as ClientDocumentCategory });
                   }}
                 />
               </label>
