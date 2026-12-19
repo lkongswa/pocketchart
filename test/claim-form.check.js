@@ -106,6 +106,20 @@ check('item 31 is the clinician with credentials', m.providerSignature.toUpperCa
 check('item 32a is blank when the visit is at the practice', m.serviceFacilityNpi, '');
 check('two pages of a red-form claim render', typeof form.generateCMS1500(m, { printMode: 'data-only', offsetX: 0, offsetY: 0 }), 'string');
 
+console.log('\nBilling as a group');
+check('no group NPI: the clinician\'s NPI is in 33a and 24J', [m.billingProviderNpi, m.serviceLines[0].renderingNpi], ['1234567893', '1234567893']);
+const grouped = form.assembleCMS1500Data({
+  client: molly, practice, fees, groupNpi: '1987654321',
+  notes: [
+    { ...mollyNotes[1], rendering_provider_npi: '1234567893' },   // stamped with the clinician's NPI
+    { ...mollyNotes[2], rendering_provider_npi: '1987654321' },   // stamped back when the group NPI sat in the one NPI box
+    mollyNotes[3],                                                // never stamped
+  ],
+});
+check('group NPI goes in 33a', grouped.billingProviderNpi, '1987654321');
+check('24J is always the clinician, never the group', [...new Set(grouped.serviceLines.map((l) => l.renderingNpi))], ['1234567893']);
+check('a half-typed group NPI is ignored', form.assembleCMS1500Data({ client: molly, practice, notes: mollyNotes, fees, groupNpi: '19876' }).billingProviderNpi, '1234567893');
+
 const sam = {
   id: 2, first_name: 'Sam', last_name: 'Sample', dob: '2019-06-15', gender: 'M',
   address: '9 Elm Street', city: 'Clovis', state: 'CA', zip: '93611', phone: '5595550122',

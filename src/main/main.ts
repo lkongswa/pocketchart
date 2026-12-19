@@ -5125,7 +5125,11 @@ function registerIpcHandlers() {
   function getClaimExtras() {
     const fees = db.prepare('SELECT cpt_code, amount, effective_date FROM fee_schedule WHERE deleted_at IS NULL').all() as any[];
     const setting = (key: string) => (db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as any)?.value || '';
-    return { fees, signer: { name: setting('signature_name'), credentials: setting('signature_credentials') } };
+    return {
+      fees,
+      signer: { name: setting('signature_name'), credentials: setting('signature_credentials') },
+      groupNpi: setting('group_npi'),
+    };
   }
 
   safeHandle('cms1500:generate', (_event, data: { clientId: number; noteIds: number[]; printMode?: 'full' | 'data-only' }) => {

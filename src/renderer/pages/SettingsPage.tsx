@@ -351,6 +351,7 @@ export default function SettingsPage() {
   // Signature state
   const [signatureName, setSignatureName] = useState('');
   const [signatureCredentials, setSignatureCredentials] = useState('');
+  const [groupNpi, setGroupNpi] = useState('');
   const [signatureImage, setSignatureImage] = useState('');
 
   // Security state
@@ -474,6 +475,9 @@ export default function SettingsPage() {
     }).catch(console.error);
     window.api.settings.get('signature_credentials').then((val) => {
       if (val) setSignatureCredentials(val);
+    }).catch(console.error);
+    window.api.settings.get('group_npi').then((val) => {
+      if (val) setGroupNpi(val);
     }).catch(console.error);
     window.api.settings.get('signature_image').then((val) => {
       if (val) setSignatureImage(val);
@@ -732,6 +736,15 @@ export default function SettingsPage() {
       await window.api.settings.set('signature_image', value);
     } catch (err) {
       console.error('Failed to save signature image:', err);
+    }
+  };
+
+  const handleGroupNpiChange = async (value: string) => {
+    setGroupNpi(value);
+    try {
+      await window.api.settings.set('group_npi', value);
+    } catch (err) {
+      console.error('Failed to save group NPI:', err);
     }
   };
 
@@ -1476,6 +1489,13 @@ export default function SettingsPage() {
             <label className="label">NPI Number</label>
             <input type="text" className={`input ${formData.npi && !/^\d{10}$/.test(formData.npi) ? 'border-red-300' : ''}`} placeholder="10-digit NPI" maxLength={10} value={formData.npi} onChange={(e) => handleChange('npi', e.target.value.replace(/\D/g, '').slice(0, 10))} />
             {formData.npi && !/^\d{10}$/.test(formData.npi) && <p className="text-xs text-red-500 mt-1">NPI must be exactly 10 digits</p>}
+          </div>
+          <div>
+            <label className="label">Group NPI <span className="font-normal text-[var(--color-text-secondary)]">(only if you bill as a group)</span></label>
+            <input type="text" className={`input ${groupNpi && !/^\d{10}$/.test(groupNpi) ? 'border-red-300' : ''}`} placeholder="10-digit group NPI" maxLength={10} value={groupNpi} onChange={(e) => handleGroupNpiChange(e.target.value.replace(/\D/g, '').slice(0, 10))} data-testid="group-npi" />
+            {groupNpi && !/^\d{10}$/.test(groupNpi)
+              ? <p className="text-xs text-red-500 mt-1">NPI must be exactly 10 digits</p>
+              : <p className="text-xs text-[var(--color-text-secondary)] mt-1">Leave empty if you bill under your own NPI. When filled in, claim forms show this number as the billing provider (box 33a) and your own NPI as the treating clinician (box 24J).</p>}
           </div>
           <div>
             <label className="label">Tax ID</label>

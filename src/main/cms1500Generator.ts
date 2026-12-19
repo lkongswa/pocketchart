@@ -692,6 +692,11 @@ interface AssembleParams {
   fees?: ClaimFee[];
   /** The clinician's name and credentials for item 31 (Settings > Signature). */
   signer?: { name?: string; credentials?: string };
+  /**
+   * The group's NPI, when the practice bills as a group (Settings > Provider Information).
+   * It goes in item 33a; the clinician's own NPI (practice.npi) stays in item 24J.
+   */
+  groupNpi?: string;
 }
 
 // Medicare wants the referring provider's first and last name only, as in PECOS.
@@ -706,8 +711,19 @@ function stripTitles(name: string): string {
 /**
  * Assemble the form's data from the client, the practice and the signed visits.
  */
-export function assembleCMS1500Data({ client, practice, notes, fees = [], signer }: AssembleParams): CMS1500Data {
+export function assembleCMS1500Data({ client, practice, notes, fees = [], signer, groupNpi }: AssembleParams): CMS1500Data {
   const insuranceType = claimInsuranceType(client);
+  // Billing provider (33a) is the group when there is one, otherwise the clinician.
+  const ownNpi = digits(practice?.npi || '');
+  const groupNpiDigits = digits(groupNpi || '');
+  const billingNpi = groupNpiDigits.length === 10 ? groupNpiDigits : ownNpi;
+  // Who treated (24J). A visit is stamped with the practice's NPI when it is written; if that
+  // was the group's number (typed in before there was a box for it), use the clinician's own:
+  // a group is never the treating provider.
+  const renderingNpiFor = (note: any) => {
+    const stamped = digits(note?.rendering_provider_npi || '');
+    return stamped && stamped !== groupNpiDigits ? stamped : ownNpi;
+  };
   const medicare = insuranceType === 'medicare';
 
   // Diagnoses: primary first, then the secondary ones
@@ -752,7 +768,7 @@ export function assembleCMS1500Data({ client, practice, notes, fees = [], signer
         diagnosisPointers: pointerStr,
         chargeCents: Math.round((charges[i] || 0) * 100),
         units: String(cpt.units || 1),
-        renderingNpi: note.rendering_provider_npi || practice?.npi || '',
+        renderingNpi: renderingNpiFor(note),
       });
     });
   }
@@ -838,6 +854,6 @@ export function assembleCMS1500Data({ client, practice, notes, fees = [], signer
     serviceFacilityNpi,
     billingProvider: practiceAddress,
     billingProviderPhone: practice?.phone || '',
-    billingProviderNpi: practice?.npi || '',
+    billingProviderNpi: billingNpi,
   };
 }
