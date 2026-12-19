@@ -153,10 +153,14 @@ const ClientsPage: React.FC = () => {
   const formatDate = (dateStr: string): string => {
     if (!dateStr) return '--';
     try {
-      // Handle both date-only ("2025-01-15") and datetime ("2025-01-15 14:30:00") strings
-      const normalized = dateStr.includes('T') || dateStr.includes(' ')
-        ? dateStr.replace(' ', 'T')
-        : dateStr + 'T00:00:00';
+      // Handle both date-only ("2025-01-15") and datetime ("2025-01-15 14:30:00") strings.
+      // The datetime form is the database's own timestamp, which is UTC: mark it as UTC so
+      // the local day shows (otherwise an evening change read as the next day).
+      const normalized = dateStr.includes('T')
+        ? dateStr
+        : dateStr.includes(' ')
+          ? dateStr.replace(' ', 'T') + 'Z'
+          : dateStr + 'T00:00:00';
       return new Date(normalized).toLocaleDateString('en-US', {
         month: 'short',
         day: 'numeric',
