@@ -3492,14 +3492,18 @@ export function restoreFullDatabase(backupDbPath: string): void {
     fs.mkdirSync(dataPath, { recursive: true });
   }
 
-  // Copy backup over current
-  fs.copyFileSync(backupDbPath, dbPath);
-
-  // Clean up stale WAL/SHM files
-  const walPath = dbPath + '-wal';
-  const shmPath = dbPath + '-shm';
-  if (fs.existsSync(walPath)) fs.unlinkSync(walPath);
-  if (fs.existsSync(shmPath)) fs.unlinkSync(shmPath);
+  // Bring the backup in beside the current file, drop the old WAL/SHM, then swap in one rename.
+  // If anything fails before the rename, the current database is untouched.
+  const incoming = dbPath + '.restoring';
+  try {
+    fs.copyFileSync(backupDbPath, incoming);
+    fs.rmSync(dbPath + '-wal', { force: true });
+    fs.rmSync(dbPath + '-shm', { force: true });
+    fs.renameSync(incoming, dbPath);
+  } catch (err) {
+    fs.rmSync(incoming, { force: true });
+    throw err;
+  }
 }
 
 /**

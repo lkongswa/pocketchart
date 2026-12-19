@@ -652,7 +652,15 @@ function registerEncryptionIpcHandlers() {
   // V2 LAUNCH: Encryption UI is bypassed. The DB always opens as plaintext.
   // If we find an encrypted DB from a previous session, auto-decrypt it first.
   // All encryption backend code remains in place for future re-enablement.
-  ipcMain.handle('encryption:getStatus', () => {
+  ipcMain.handle('encryption:getStatus', (event) => {
+    // A reload or a pop-out window asks again. The database is already open: opening it a second
+    // time leaks a connection that keeps the file locked, which breaks restore. The main window
+    // still needs db:ready after a reload, because that is what brings the PIN lock back.
+    if (dbStartupComplete) {
+      if (event.sender === mainWindow?.webContents) event.sender.send('db:ready');
+      return { needsSetup: false, needsPassphrase: false, needsMigration: false };
+    }
+
     const dbExists = databaseFileExists();
     const hasKeystore = keystoreExists();
     const isEncrypted = dbExists ? isDatabaseEncrypted() : false;
@@ -8095,6 +8103,7 @@ function registerIpcHandlers() {
   // Settings restore — triggers app restart
   safeHandle('restore:executeFromSettings', async (_event, filePath: string, passphrase: string) => {
     let tempDir: string | null = null;
+    let closed = false;
     try {
       const extracted = extractBackupArchive(filePath);
       tempDir = extracted.tempDir;
@@ -8111,6 +8120,7 @@ function registerIpcHandlers() {
       }
 
       // Close, restore, replace keystore
+      closed = true;
       closeDatabase();
       restoreFullDatabase(extracted.dbPath);
       if (masterKeyHex) {
@@ -8134,6 +8144,14 @@ function registerIpcHandlers() {
 
       return { success: true };
     } catch (err: any) {
+      if (closed) {
+        // The database is closed, so nothing in this window can save any more: restart on the data in place.
+        setTimeout(() => {
+          app.relaunch();
+          app.exit(0);
+        }, 6000);
+        return { success: false, error: `${err.message || 'Restore failed'}. PocketChart will restart in a few seconds.` };
+      }
       return { success: false, error: err.message || 'Restore failed' };
     } finally {
       cleanupTempDir(tempDir);
