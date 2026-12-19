@@ -1,144 +1,110 @@
 /**
- * CMS-1500 Claim Form PDF Generator
+ * CMS-1500 (02/12) claim form PDF generator.
  *
- * Generates a CMS-1500 (02/12 revision) claim form using jsPDF with
- * coordinate-based text placement. The form is drawn as chrome (boxes, labels)
- * with patient/claim data overlaid at the correct positions.
+ * The form is a typewriter grid: 10 characters to the inch across (7.2 pt), 6 lines to
+ * the inch down (12 pt). Every value is placed by (column, line) on that grid in Courier
+ * 12 pt, which is exactly 10 characters to the inch. The grid was checked box by box
+ * against the form CMS publishes (cms.gov .../cms-forms/downloads/cms1500.pdf): the top
+ * rule of the form is the top of line 9, and column 1 sits in the Medicare tick box.
  *
- * Page dimensions: 8.5" x 11" (letter) = 612 x 792 pt
- * CMS-1500 uses a standardized layout with 33 numbered boxes.
+ * Two print modes share the same data layer:
+ *   - 'data-only'  black data only, for the red pre-printed form (the only form Medicare
+ *                  accepts on paper). Offsets shift the data to suit the printer.
+ *   - 'full'       the same data over a plain-paper drawing of the form, for checking on
+ *                  screen and for payers that take a printed copy.
+ *
+ * What goes in each box follows the Medicare Claims Processing Manual ch. 26 s.10.4,
+ * Noridian's claim form instructions and the NUCC 1500 manual v13.0.
  */
 
 import { jsPDF } from 'jspdf';
+import {
+  claimInsuranceType,
+  noteCptLines,
+  noteModifiers,
+  splitVisitCharge,
+} from '../shared/claimChecks';
+import type { ClaimFee, ClaimInsuranceType } from '../shared/claimChecks';
 
 // ── Types ──
 
-interface CMS1500Data {
-  // Box 1: Insurance type
-  insuranceType: 'medicare' | 'medicaid' | 'tricare' | 'champva' | 'group' | 'feca' | 'other';
-  // Box 1a: Insured's ID
-  insuredId: string;
-  // Box 2: Patient name (Last, First, MI)
-  patientName: string;
-  // Box 3: Patient DOB + Sex
-  patientDob: string; // MM/DD/YYYY
-  patientSex: 'M' | 'F' | '';
-  // Box 4: Insured's name
-  insuredName: string;
-  // Box 5: Patient address
-  patientAddress: string;
-  patientCity: string;
-  patientState: string;
-  patientZip: string;
-  patientPhone: string;
-  // Box 6: Patient relationship to insured
-  patientRelationship: 'self' | 'spouse' | 'child' | 'other';
-  // Box 7: Insured's address (when different)
-  insuredAddress: string;
-  insuredCity: string;
-  insuredState: string;
-  insuredZip: string;
-  insuredPhone: string;
-  // Box 9: Other insured's name
-  otherInsuredName: string;
-  // Box 9a: Other insured's policy/group
-  otherInsuredPolicy: string;
-  // Box 10: Condition related to
-  employmentRelated: boolean;
-  autoAccident: boolean;
-  autoAccidentState: string;
-  otherAccident: boolean;
-  // Box 11: Insured's group number
-  insuredGroupNumber: string;
-  // Box 11a: Insured DOB + Sex
-  insuredDob: string;
-  insuredSex: 'M' | 'F' | '';
-  // Box 11c: Insurance plan/program name
-  insurancePlanName: string;
-  // Box 11d: Other insurance?
-  otherInsurance: boolean;
-  // Box 12: Patient signature
-  patientSignature: string; // "Signature On File" or date
-  patientSignatureDate: string;
-  // Box 13: Insured signature
-  insuredSignature: string;
-  // Box 14: Date of current illness
-  dateOfIllness: string;
-  dateOfIllnessQualifier: string;
-  // Box 17: Referring provider
-  referringProvider: string;
-  referringProviderQualifier: string;
-  // Box 17a: ID number
-  referringProviderId: string;
-  // Box 17b: NPI
-  referringProviderNpi: string;
-  // Box 19: Additional claim info
-  additionalClaimInfo: string;
-  // Box 21: Diagnoses (A-L)
-  diagnoses: string[]; // Up to 12 ICD-10 codes
-  // Box 22: Resubmission code / original ref
-  resubmissionCode: string;
-  originalRefNumber: string;
-  // Box 23: Prior authorization
-  priorAuthNumber: string;
-  // Box 24: Service lines (up to 6 per page)
-  serviceLines: CMS1500ServiceLine[];
-  // Box 25: Federal Tax ID
-  federalTaxId: string;
-  federalTaxIdType: 'SSN' | 'EIN';
-  // Box 26: Patient account number
-  patientAccountNumber: string;
-  // Box 27: Accept assignment
-  acceptAssignment: boolean;
-  // Box 28: Total charge
-  totalCharge: string;
-  // Box 29: Amount paid
-  amountPaid: string;
-  // Box 31: Signature of physician
-  physicianSignature: string;
-  physicianSignatureDate: string;
-  // Box 32: Service facility
-  serviceFacilityName: string;
-  serviceFacilityAddress: string;
-  serviceFacilityCity: string;
-  serviceFacilityState: string;
-  serviceFacilityZip: string;
-  serviceFacilityNpi: string;
-  // Box 33: Billing provider
-  billingProviderName: string;
-  billingProviderAddress: string;
-  billingProviderCity: string;
-  billingProviderState: string;
-  billingProviderZip: string;
-  billingProviderPhone: string;
-  billingProviderNpi: string;
+interface DateParts {
+  mm: string;
+  dd: string;
+  yyyy: string;
 }
 
 interface CMS1500ServiceLine {
-  // Columns A-J
-  dateFrom: string;       // MM/DD/YY
-  dateTo: string;         // MM/DD/YY
-  placeOfService: string; // 2-digit POS code
-  emg: string;            // Emergency indicator
-  cptCode: string;
-  modifier1: string;
-  modifier2: string;
-  modifier3: string;
-  modifier4: string;
-  diagnosisPointers: string; // e.g. "A", "AB", "ABCD"
-  charges: string;          // e.g. "150.00"
-  units: string;            // e.g. "4"
-  renderingNpi: string;
+  date: DateParts | null;   // 24A, from and to (one day per line)
+  placeOfService: string;   // 24B
+  cptCode: string;          // 24D
+  modifiers: string[];      // 24D, up to 4
+  diagnosisPointers: string; // 24E
+  chargeCents: number;      // 24F
+  units: string;            // 24G
+  renderingNpi: string;     // 24J
 }
 
-// ── Types ── Print Mode & Alignment
+interface CMS1500Address {
+  name: string;
+  address: string;
+  city: string;
+  state: string;
+  zip: string;
+}
+
+interface CMS1500Data {
+  payerName: string;                 // carrier block
+  insuranceType: ClaimInsuranceType; // 1
+  insuredId: string;                 // 1a
+  patientName: string;               // 2
+  patientDob: DateParts | null;      // 3
+  patientSex: 'M' | 'F' | '';
+  insuredName: string;               // 4
+  patientAddress: CMS1500Address;    // 5
+  patientPhone: string;
+  patientRelationship: 'self' | 'spouse' | 'child' | 'other' | ''; // 6
+  insuredAddress: CMS1500Address;    // 7
+  insuredPhone: string;
+  employmentRelated: boolean;        // 10a
+  autoAccident: boolean;             // 10b
+  autoAccidentState: string;
+  otherAccident: boolean;            // 10c
+  insuredGroupNumber: string;        // 11
+  insuredDob: DateParts | null;      // 11a
+  insuredSex: 'M' | 'F' | '';
+  insurancePlanName: string;         // 11c
+  otherHealthPlan: boolean | null;   // 11d (null = leave blank)
+  patientSignature: string;          // 12
+  insuredSignature: string;          // 13
+  dateOfIllness: DateParts | null;   // 14
+  dateOfIllnessQualifier: string;
+  referringProvider: string;         // 17
+  referringProviderQualifier: string;
+  referringProviderNpi: string;      // 17b
+  additionalClaimInfo: string;       // 19
+  diagnoses: string[];               // 21 (A-L)
+  priorAuthNumber: string;           // 23
+  serviceLines: CMS1500ServiceLine[]; // 24
+  federalTaxId: string;              // 25
+  federalTaxIdType: 'SSN' | 'EIN';
+  patientAccountNumber: string;      // 26
+  acceptAssignment: boolean;         // 27
+  providerSignature: string;         // 31
+  providerSignatureDate: DateParts;
+  serviceFacility: CMS1500Address;   // 32
+  serviceFacilityNpi: string;        // 32a
+  billingProvider: CMS1500Address;   // 33
+  billingProviderPhone: string;
+  billingProviderNpi: string;        // 33a
+}
 
 export type CMS1500PrintMode = 'full' | 'data-only';
 
 export interface CMS1500Options {
   printMode: CMS1500PrintMode;
-  offsetX: number;  // Horizontal offset in points — positive = shift right
-  offsetY: number;  // Vertical offset in points — positive = shift down
+  offsetX: number;  // points, positive = right. Used in data-only mode.
+  offsetY: number;  // points, positive = down. Used in data-only mode.
 }
 
 const DEFAULT_OPTIONS: CMS1500Options = {
@@ -147,1310 +113,730 @@ const DEFAULT_OPTIONS: CMS1500Options = {
   offsetY: 0,
 };
 
-// ── Coordinate Constants ──
-// All coordinates in points (72pt = 1 inch) on letter paper (612 x 792)
+const LINES_PER_PAGE = 6;
 
-const FONT_SIZE = 8;
-const SMALL_FONT = 6;
-const LABEL_FONT = 5;
-const PAGE_W = 612;
-const PAGE_H = 792;
+// ── The typewriter grid ──
+// Letter paper, points, origin top-left.
 
-// Margins for the form
-const LEFT = 36;   // 0.5 inch
-const RIGHT = 576;  // 8 inch
-const TOP = 50;
+const CHAR_W = 7.2;    // 10 characters per inch
+const LINE_H = 12;     // 6 lines per inch
+const GRID_X0 = 26.5;  // left edge of column 1 (the centre of the Medicare tick box is 30.1)
+const DATA_FONT_SIZE = 12;
 
-// ── Offset-aware coordinate helpers (for data-only alignment) ──
-function ox(x: number, opts: CMS1500Options): number {
-  return x + opts.offsetX;
-}
-function oy(y: number, opts: CMS1500Options): number {
-  return y + opts.offsetY;
+/** Left edge of a column (1-based). */
+function colX(col: number): number {
+  return GRID_X0 + (col - 1) * CHAR_W;
 }
 
-// ── Color Constants ──
-// Pantone 185 Red — official CMS-1500 form chrome color
-const RED = { r: 218, g: 41, b: 28 };
-const LIGHT_PINK = { r: 252, g: 235, b: 234 };
-const BLACK = { r: 0, g: 0, b: 0 };
-
-function setRedChrome(doc: jsPDF) {
-  doc.setDrawColor(RED.r, RED.g, RED.b);
-  doc.setTextColor(RED.r, RED.g, RED.b);
+/** Text baseline of a page line (1-based). */
+function lineY(line: number): number {
+  return line * LINE_H - 3;
 }
 
-function setBlackData(doc: jsPDF) {
-  doc.setDrawColor(BLACK.r, BLACK.g, BLACK.b);
-  doc.setTextColor(BLACK.r, BLACK.g, BLACK.b);
+// Outline of the form, measured on the published form.
+const X_L = 24.1;    // left border
+const X_2 = 230.4;   // start of the middle column (items 3, 6, 8, 10)
+const X_3 = 375.1;   // start of the right column (items 1a, 4, 7, 11 ... 33)
+const X_R = 592.6;   // right border
+const Y_TOP = 96;    // top border = top of line 9
+const Y_BOT = 756;   // bottom border = bottom of line 63
+
+// First unshaded service line is page line 46; each service row is two lines.
+const SVC_FIRST_LINE = 46;
+
+// ── Text clean-up ──
+
+/** Capital letters, plain characters only, single spaces. */
+function clean(val: unknown): string {
+  return String(val ?? '')
+    .toUpperCase()
+    .replace(/[^\x20-\x7E]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
-// ── Data-Only (OCR) Formatting ──
-// Medicare OCR requires: Courier regular (not bold), 10pt, ALL CAPS, black only
-function setDataOnlyFont(doc: jsPDF): void {
-  doc.setFont('Courier', 'normal');
-  doc.setFontSize(10);
-  doc.setTextColor(0, 0, 0);
+/** Addresses and provider names: no punctuation or symbols (NUCC items 5, 17, 32, 33). */
+function noPunct(val: unknown): string {
+  return clean(val).replace(/[^A-Z0-9 /]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function uc(val: string | undefined | null): string {
-  return (val || '').toUpperCase();
+/** Person names: letters, comma, hyphen, apostrophe. */
+function nameText(val: unknown): string {
+  return clean(val).replace(/[^A-Z0-9 ,'-]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-// ── NUCC Typewriter Grid Coordinates ──
-// CMS-1500 (02/12 revision) designed for 10 CPI (7.2pt/char) × 6 LPI (12pt/line)
-// Calibrated from physical CMS-1500 (02/12) measurements — fine-tune per printer using Settings offsets
-// All Y values: inches from top of letter paper × 72 pt/inch
-// All X values: inches from left edge × 72 pt/inch
-const NUCC = {
-  // Box 1 — Insurance type checkboxes (top row, ~1.05" from top = 76pt)
-  box1_medicare:  { x: 50,  y: 76 },
-  box1_medicaid:  { x: 109, y: 76 },
-  box1_tricare:   { x: 158, y: 76 },
-  box1_champva:   { x: 204, y: 76 },
-  box1_group:     { x: 246, y: 76 },
-  box1_feca:      { x: 296, y: 76 },
-  box1_other:     { x: 345, y: 76 },
-
-  // Box 1a — Insured's ID Number (~1.2" = 86pt)
-  box1a: { x: 310, y: 86 },
-
-  // Box 2 — Patient Name (~1.7" = 122pt)
-  box2: { x: 18, y: 122 },
-
-  // Box 3 — Patient DOB and Sex (~1.5" = 108pt)
-  box3_dob: { x: 310, y: 108 },
-  box3_sex_m: { x: 430, y: 108 },
-  box3_sex_f: { x: 468, y: 108 },
-
-  // Box 4 — Insured's Name (~1.95" = 140pt)
-  box4: { x: 310, y: 140 },
-
-  // Box 5 — Patient's Address (~2.25" street = 162pt, ~2.6" CSZ = 187pt, ~2.85" phone = 205pt)
-  box5_street: { x: 18, y: 162 },
-  box5_city:   { x: 18, y: 187 },
-  box5_state:  { x: 155, y: 187 },
-  box5_zip:    { x: 200, y: 187 },
-  box5_phone:  { x: 18, y: 205 },
-
-  // Box 6 — Patient Relationship (checkboxes, same row as Box 4, ~1.95" = 140pt)
-  box6_self:   { x: 350, y: 140 },
-  box6_spouse: { x: 392, y: 140 },
-  box6_child:  { x: 432, y: 140 },
-  box6_other:  { x: 472, y: 140 },
-
-  // Box 7 — Insured's Address (same rows as Box 5)
-  box7_street: { x: 310, y: 162 },
-  box7_city:   { x: 310, y: 187 },
-  box7_state:  { x: 460, y: 187 },
-  box7_zip:    { x: 505, y: 187 },
-
-  // Box 8 — Reserved
-  // Box 9 — Other Insured's Name (~3.1" = 223pt)
-  box9: { x: 18, y: 223 },
-  // Box 9a — Other Insured's Policy or Group Number
-  box9a: { x: 18, y: 236 },
-
-  // Box 10 — Condition Related To (~3.55" = 256pt, rows ~14pt apart)
-  box10a_yes: { x: 207, y: 256 },
-  box10a_no:  { x: 237, y: 256 },
-  box10b_yes: { x: 207, y: 270 },
-  box10b_no:  { x: 237, y: 270 },
-  box10b_state: { x: 256, y: 270 },
-  box10c_yes: { x: 207, y: 284 },
-  box10c_no:  { x: 237, y: 284 },
-
-  // Box 11 — Insured's Policy Group or FECA Number (~3.1" = 223pt)
-  box11: { x: 310, y: 223 },
-  // Box 11a — Insured's DOB and Sex (~3.35" = 241pt)
-  box11a_dob: { x: 340, y: 241 },
-  box11a_sex_m: { x: 476, y: 241 },
-  box11a_sex_f: { x: 514, y: 241 },
-  // Box 11b — Other Claim ID (~3.55" = 256pt)
-  box11b: { x: 310, y: 256 },
-  // Box 11c — Insurance Plan Name (~3.75" = 270pt)
-  box11c: { x: 310, y: 270 },
-  // Box 11d — Is There Another Health Benefit Plan? (~3.95" = 284pt)
-  box11d_yes: { x: 376, y: 284 },
-  box11d_no:  { x: 416, y: 284 },
-
-  // Box 12 — Patient's or Authorized Person's Signature (~4.55" = 328pt)
-  box12:      { x: 18,  y: 328 },
-  box12_date: { x: 200, y: 328 },
-  // Box 13 — Insured's or Authorized Person's Signature
-  box13: { x: 310, y: 328 },
-
-  // Box 14 — Date of Current Illness (~5.3" = 382pt)
-  box14:           { x: 18,  y: 382 },
-  box14_qualifier: { x: 200, y: 382 },
-
-  // Box 15 — Other Date (qual) (~5.3" = 382pt)
-  box15: { x: 310, y: 382 },
-  // Box 16 — Dates Patient Unable to Work
-  box16_from: { x: 426, y: 382 },
-  box16_to:   { x: 506, y: 382 },
-
-  // Box 17 — Name of Referring Provider (~5.6" = 403pt)
-  box17: { x: 18, y: 403 },
-  // Box 17a — ID Number of Referring Provider (qualifier)
-  box17a_qual: { x: 310, y: 403 },
-  // Box 17b — NPI (~5.75" = 414pt)
-  box17b: { x: 386, y: 414 },
-
-  // Box 18 — Hospitalization Dates
-  box18_from: { x: 310, y: 414 },
-  box18_to:   { x: 426, y: 414 },
-
-  // Box 19 — Additional Claim Information (~5.95" = 428pt)
-  box19: { x: 18, y: 428 },
-
-  // Box 20 — Outside Lab
-  box20_yes:    { x: 376, y: 428 },
-  box20_no:     { x: 416, y: 428 },
-  box20_charges: { x: 476, y: 428 },
-
-  // Box 21 — Diagnosis Codes (ICD indicator + up to 12 codes, ~6.25" = 450pt)
-  box21_icd: { x: 18, y: 450 },
-  // Diagnosis positions: 4 columns, 3 rows
-  // Col 0: x=18, Col 1: x=155, Col 2: x=310, Col 3: x=446
-  // Row 0: y=461, Row 1: y=472, Row 2: y=482
-  dx_colX: [18, 155, 310, 446] as readonly number[],
-  dx_rowY: [461, 472, 482] as readonly number[],
-
-  // Box 22 — Resubmission Code / Original Ref Number (~6.85" = 493pt)
-  box22_code: { x: 18,  y: 493 },
-  box22_ref:  { x: 100, y: 493 },
-  // Box 23 — Prior Authorization Number
-  box23: { x: 310, y: 493 },
-
-  // Box 24 — Service Lines (up to 6 per page)
-  // Row Y positions: ~7.1" to ~8.35", each row ~18pt apart
-  svc_rowY: [511, 529, 547, 565, 583, 601] as readonly number[],
-  // Column X positions (per NUCC reference)
-  svc_dateFrom:  30,   // A. Date From  (~0.42")
-  svc_dateTo:    84,   // A. Date To    (~1.17")
-  svc_pos:       150,  // B. POS        (~2.08")
-  svc_emg:       170,  // C. EMG        (~2.36")
-  svc_cpt:       180,  // D. CPT/HCPCS  (~2.50")
-  svc_mod1:      230,  // D. Modifier 1 (~3.19")
-  svc_mod2:      250,  // D. Modifier 2 (~3.47")
-  svc_mod3:      270,  // D. Modifier 3 (~3.75")
-  svc_mod4:      290,  // D. Modifier 4 (~4.03")
-  svc_dxPtr:     310,  // E. Dx Pointer (~4.31")
-  svc_charges:   330,  // F. Charges    (~4.58")
-  svc_units:     400,  // G. Days/Units (~5.56")
-  svc_epsdt:     430,  // H. EPSDT      (~5.97")
-  svc_idQual:    450,  // I. ID Qual    (~6.25")
-  svc_npi:       470,  // J. NPI        (~6.53")
-
-  // Box 25 — Federal Tax ID Number (~8.9" = 641pt)
-  box25:     { x: 18,  y: 641 },
-  box25_ssn: { x: 155, y: 641 },
-  box25_ein: { x: 175, y: 641 },
-
-  // Box 26 — Patient's Account Number (~8.9" = 641pt)
-  box26: { x: 200, y: 641 },
-
-  // Box 27 — Accept Assignment (~8.9" = 641pt)
-  box27_yes: { x: 386, y: 641 },
-  box27_no:  { x: 426, y: 641 },
-
-  // Box 28 — Total Charge (~8.9" = 641pt)
-  box28: { x: 476, y: 641 },
-
-  // Box 29 — Amount Paid (~9.05" = 652pt)
-  box29: { x: 18, y: 652 },
-
-  // Box 30 — Reserved
-  // Box 31 — Signature of Physician (~9.4" = 677pt, date ~9.55" = 688pt)
-  box31_sig:  { x: 18,  y: 677 },
-  box31_date: { x: 18,  y: 688 },
-
-  // Box 32 — Service Facility (name ~9.4" = 677pt, addr = 688, CSZ = 698, NPI = 709)
-  box32_name:    { x: 200, y: 677 },
-  box32_addr:    { x: 200, y: 688 },
-  box32_csz:     { x: 200, y: 698 },
-  box32a_npi:    { x: 200, y: 709 },
-
-  // Box 33 — Billing Provider (phone ~9.25" = 666pt, name = 677, addr = 688, CSZ = 698, NPI = 709)
-  box33_phone:   { x: 400, y: 666 },
-  box33_name:    { x: 400, y: 677 },
-  box33_addr:    { x: 400, y: 688 },
-  box33_csz:     { x: 400, y: 698 },
-  box33a_npi:    { x: 400, y: 709 },
-};
-
-function drawCheckbox(doc: jsPDF, x: number, y: number, size: number = 6) {
-  setRedChrome(doc);
-  doc.rect(x, y - size + 1, size, size);
+function digits(val: unknown): string {
+  return String(val ?? '').replace(/\D/g, '');
 }
 
-/**
- * Generate a CMS-1500 PDF
- */
+function alnum(val: unknown): string {
+  return clean(val).replace(/[^A-Z0-9]/g, '');
+}
+
+function dateParts(iso: unknown): DateParts | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso ?? ''));
+  return m ? { yyyy: m[1], mm: m[2], dd: m[3] } : null;
+}
+
+function todayParts(): DateParts {
+  const d = new Date();
+  return {
+    yyyy: String(d.getFullYear()),
+    mm: String(d.getMonth() + 1).padStart(2, '0'),
+    dd: String(d.getDate()).padStart(2, '0'),
+  };
+}
+
+/** Break text into at most `maxLines` lines of `width` characters, at spaces where possible. */
+function wrapWords(text: string, width: number, maxLines: number): string[] {
+  const lines: string[] = [];
+  let current = '';
+  for (const word of text.split(' ')) {
+    const next = current ? `${current} ${word}` : word;
+    if (next.length <= width || !current) current = next;
+    else { lines.push(current); current = word; }
+  }
+  if (current) lines.push(current);
+  return lines.slice(0, maxLines).map((l) => l.slice(0, width));
+}
+
+// ── Public API ──
+
+function pageCount(data: CMS1500Data): number {
+  return Math.max(1, Math.ceil(data.serviceLines.length / LINES_PER_PAGE));
+}
+
+function renderPage(doc: jsPDF, data: CMS1500Data, page: number, opts: CMS1500Options) {
+  if (opts.printMode === 'full') {
+    drawFormChrome(doc);
+    // The drawing and the data share one grid, so nothing is shifted in this mode.
+    placeData(doc, data, page, { ...opts, offsetX: 0, offsetY: 0 });
+  } else {
+    placeData(doc, data, page, opts);
+  }
+}
+
+/** Generate a CMS-1500 PDF for one client. Returns base64. */
 export function generateCMS1500(data: CMS1500Data, options: Partial<CMS1500Options> = {}): string {
   const opts = { ...DEFAULT_OPTIONS, ...options };
-  const doc = new jsPDF({
-    orientation: 'portrait',
-    unit: 'pt',
-    format: 'letter',
-  });
-
-  // Calculate pages needed (6 service lines per page)
-  const pages = Math.max(1, Math.ceil(data.serviceLines.length / 6));
-
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'letter' });
+  const pages = pageCount(data);
   for (let page = 0; page < pages; page++) {
     if (page > 0) doc.addPage();
-
-    // Only draw chrome in full mode
-    if (opts.printMode === 'full') {
-      drawFormChrome(doc);
-    }
-
-    // Place data (with alignment offsets applied)
-    placePatientData(doc, data, opts);
-    placeInsuranceData(doc, data, opts);
-    placeClaimData(doc, data, opts);
-    placeDiagnoses(doc, data, opts);
-    placeServiceLines(doc, data, page, opts);
-    placeTotals(doc, data, opts);
-    placeProviderData(doc, data, opts);
+    renderPage(doc, data, page, opts);
   }
-
-  return doc.output('datauristring').split(',')[1]; // base64
+  return doc.output('datauristring').split(',')[1];
 }
 
 /**
- * Render a single CMS-1500 form onto an existing jsPDF document.
- * Used by bulk generation to compose multi-client combined PDFs.
+ * Render one client's claim onto an existing document (bulk generation). The caller adds
+ * the page break between clients; this adds the ones between a client's own pages.
  */
 export function renderCMS1500Pages(doc: jsPDF, data: CMS1500Data, options: Partial<CMS1500Options> = {}): void {
   const opts = { ...DEFAULT_OPTIONS, ...options };
-  const pages = Math.max(1, Math.ceil(data.serviceLines.length / 6));
-
+  const pages = pageCount(data);
   for (let page = 0; page < pages; page++) {
-    if (opts.printMode === 'full') {
-      drawFormChrome(doc);
-    }
-    placePatientData(doc, data, opts);
-    placeInsuranceData(doc, data, opts);
-    placeClaimData(doc, data, opts);
-    placeDiagnoses(doc, data, opts);
-    placeServiceLines(doc, data, page, opts);
-    placeTotals(doc, data, opts);
-    placeProviderData(doc, data, opts);
-
-    // Add page break between multi-page service lines for this client
-    if (page < pages - 1) {
-      doc.addPage();
-    }
+    renderPage(doc, data, page, opts);
+    if (page < pages - 1) doc.addPage();
   }
 }
 
-// ── Form Chrome Drawing ──
+// ── Data layer (both modes) ──
+
+function placeData(doc: jsPDF, data: CMS1500Data, page: number, opts: CMS1500Options) {
+  doc.setFont('Courier', 'normal');
+  doc.setFontSize(DATA_FONT_SIZE);
+  doc.setTextColor(0, 0, 0);
+
+  /** Print text starting in a column. `max` is the field's length in characters. */
+  const put = (col: number, line: number, text: string, max?: number, lift = 0, nudge = 0) => {
+    const t = max ? text.slice(0, max) : text;
+    if (!t) return;
+    doc.text(t, colX(col) + nudge + opts.offsetX, lineY(line) - lift + opts.offsetY);
+  };
+  /** Print text so that its last character lands in `endCol`. */
+  const putRight = (endCol: number, line: number, text: string, max: number) => {
+    const t = text.slice(-max);
+    put(endCol - t.length + 1, line, t);
+  };
+  const mark = (col: number, line: number) => put(col, line, 'X');
+  /** MM DD CCYY under the form's MM | DD | YY headings. */
+  const putDate8 = (col: number, line: number, d: DateParts | null) => {
+    if (!d) return;
+    put(col, line, d.mm);
+    put(col + 3, line, d.dd);
+    put(col + 6, line, d.yyyy);
+  };
+  /** MM DD YY (6-digit, the same length as the service dates in 24A). */
+  const putDate6 = (col: number, line: number, d: DateParts | null) => {
+    if (!d) return;
+    put(col, line, d.mm);
+    put(col + 3, line, d.dd);
+    put(col + 6, line, d.yyyy.slice(2));
+  };
+  const putPhone = (areaCol: number, line: number, phone: string, nudge = 0) => {
+    const p = digits(phone).slice(-10);
+    if (p.length !== 10) return;
+    put(areaCol, line, p.slice(0, 3), 3, 0, nudge);
+    put(areaCol + 4, line, p.slice(3));
+  };
+  /** Dollars right-justified up to `dollarEndCol`, cents in the two columns after it. */
+  const putMoney = (dollarEndCol: number, line: number, cents: number, dollarDigits: number) => {
+    const whole = Math.floor(Math.max(0, cents) / 100);
+    putRight(dollarEndCol, line, String(whole), dollarDigits);
+    put(dollarEndCol + 1, line, String(Math.max(0, cents) % 100).padStart(2, '0'));
+  };
+  const cityStateZip = (a: CMS1500Address) => [noPunct(a.city), noPunct(a.state), digits(a.zip)].filter(Boolean).join(' ');
+
+  // Carrier block: who the claim goes to (lines 4-7, columns 38-78)
+  put(38, 4, clean(data.payerName), 41);
+
+  // 1 / 1a
+  const typeCol: Record<ClaimInsuranceType, number> = { medicare: 1, medicaid: 8, tricare: 15, champva: 24, group: 31, feca: 39, other: 45 };
+  mark(typeCol[data.insuranceType] ?? 45, 10);
+  put(50, 10, clean(data.insuredId), 29);
+
+  // 2 / 3 / 4
+  put(1, 12, nameText(data.patientName), 28);
+  putDate8(31, 12, data.patientDob);
+  if (data.patientSex === 'M') mark(42, 12);
+  if (data.patientSex === 'F') mark(47, 12);
+  put(50, 12, nameText(data.insuredName), 29);
+
+  // 5 / 6 / 7
+  put(1, 14, noPunct(data.patientAddress.address), 28);
+  put(1, 16, noPunct(data.patientAddress.city), 24);
+  put(26, 16, noPunct(data.patientAddress.state), 3);
+  put(1, 18, digits(data.patientAddress.zip), 12);
+  putPhone(15, 18, data.patientPhone);
+  const relCol = { self: 33, spouse: 38, child: 42, other: 47 } as const;
+  if (data.patientRelationship) mark(relCol[data.patientRelationship], 14);
+  put(50, 14, noPunct(data.insuredAddress.address), 29);
+  put(50, 16, noPunct(data.insuredAddress.city), 23);
+  put(74, 16, noPunct(data.insuredAddress.state), 3);
+  put(50, 18, digits(data.insuredAddress.zip), 12);
+  putPhone(65, 18, data.insuredPhone);
+
+  // 10a-c
+  mark(data.employmentRelated ? 35 : 41, 22);
+  mark(data.autoAccident ? 35 : 41, 24);
+  if (data.autoAccident) put(45, 24, noPunct(data.autoAccidentState), 2);
+  mark(data.otherAccident ? 35 : 41, 26);
+
+  // 11, 11a, 11c, 11d
+  put(50, 20, clean(data.insuredGroupNumber), 29);
+  putDate8(53, 22, data.insuredDob);
+  if (data.insuredSex === 'M') mark(68, 22);
+  if (data.insuredSex === 'F') mark(75, 22);
+  put(50, 26, clean(data.insurancePlanName), 29);
+  if (data.otherHealthPlan === true) mark(52, 28);
+  if (data.otherHealthPlan === false) mark(57, 28);
+
+  // 12 / 13: sit just above the signature rule
+  put(10, 32, clean(data.patientSignature), 24, 1.5);
+  put(57, 32, clean(data.insuredSignature), 21, 1.5);
+
+  // 14: 6-digit date, qualifier right of the dotted line
+  putDate6(2, 34, data.dateOfIllness);
+  if (data.dateOfIllness) put(16, 34, clean(data.dateOfIllnessQualifier), 3);
+
+  // 17 / 17b: qualifier left of the dotted line, name right of it
+  if (data.referringProvider) {
+    put(1, 36, clean(data.referringProviderQualifier), 2);
+    put(4, 36, noPunct(data.referringProvider), 23);
+    put(33, 36, digits(data.referringProviderNpi), 10);
+  }
+
+  // 19
+  put(1, 38, clean(data.additionalClaimInfo), 48);
+
+  // 21: ICD indicator 0 (ICD-10), codes across each row (A B C D / E F G H / I J K L), no decimal point
+  const dx = data.diagnoses.slice(0, 12);
+  if (dx.length > 0) put(42, 39, '0');
+  const dxCol = [3, 16, 29, 42];
+  dx.forEach((code, i) => put(dxCol[i % 4], 40 + Math.floor(i / 4), alnum(code), 7));
+
+  // 23
+  put(50, 42, clean(data.priorAuthNumber), 29);
+
+  // 24: six lines to a page
+  const lines = data.serviceLines.slice(page * LINES_PER_PAGE, (page + 1) * LINES_PER_PAGE);
+  let pageCents = 0;
+  lines.forEach((line, i) => {
+    const ln = SVC_FIRST_LINE + i * 2;
+    putDate6(1, ln, line.date);
+    putDate6(10, ln, line.date);
+    put(19, ln, clean(line.placeOfService), 2);
+    put(25, ln, alnum(line.cptCode), 6);
+    line.modifiers.slice(0, 4).forEach((m, k) => put(33 + k * 3, ln, alnum(m), 2));
+    put(45, ln, alnum(line.diagnosisPointers), 4);
+    putMoney(55, ln, line.chargeCents, 6);
+    put(59, ln, clean(line.units), 3);
+    put(68, ln, digits(line.renderingNpi), 10);
+    pageCents += line.chargeCents;
+  });
+
+  // 25 / 26 / 27 / 28 (29 is left blank: nothing has been paid on a first claim)
+  put(1, 58, alnum(data.federalTaxId), 15);
+  mark(data.federalTaxIdType === 'SSN' ? 17 : 19, 58);
+  put(23, 58, clean(data.patientAccountNumber), 14);
+  mark(data.acceptAssignment ? 38 : 43, 58);
+  // Each page is a claim of its own with its own total (Noridian: never "continued").
+  if (lines.length > 0) putMoney(57, 58, pageCents, 7);
+
+  // 31: name and credentials, then the date, both inside the box
+  const sigLines = wrapWords(nameText(data.providerSignature), 21, 2);
+  sigLines.forEach((t, i) => put(1, 62 - (sigLines.length - 1) + i, t, 21));
+  const sd = data.providerSignatureDate;
+  put(6, 63, `${sd.mm}${sd.dd}${sd.yyyy.slice(2)}`);
+
+  // 32 / 32a: where the service was given
+  put(23, 60, noPunct(data.serviceFacility.name), 26);
+  put(23, 61, noPunct(data.serviceFacility.address), 26);
+  put(23, 62, cityStateZip(data.serviceFacility), 26);
+  put(24, 63, digits(data.serviceFacilityNpi), 10, 0, -2);   // -2: keep clear of the 32b rule
+
+  // 33 / 33a: who is paid
+  putPhone(66, 59, data.billingProviderPhone, -1.8);         // centred between the brackets
+  put(50, 60, noPunct(data.billingProvider.name), 29);
+  put(50, 61, noPunct(data.billingProvider.address), 29);
+  put(50, 62, cityStateZip(data.billingProvider), 29);
+  put(51, 63, digits(data.billingProviderNpi), 10, 0, -2);   // -2: keep clear of the 33b rule
+}
+
+// ── Plain-paper drawing of the form ('full' mode) ──
+// Drawn on the same grid as the data, so each value sits in its own box.
+
+const RED = { r: 218, g: 41, b: 28 };
+const PINK = { r: 252, g: 232, b: 230 };
 
 function drawFormChrome(doc: jsPDF) {
-  setRedChrome(doc);
-  doc.setLineWidth(0.5);
+  doc.setDrawColor(RED.r, RED.g, RED.b);
+  doc.setTextColor(RED.r, RED.g, RED.b);
 
-  const midX = (LEFT + RIGHT) / 2;
-
-  // ── Title ──
-  doc.setFont('Helvetica', 'bold');
-  doc.setFontSize(10);
-  doc.text('HEALTH INSURANCE CLAIM FORM', PAGE_W / 2, TOP - 10, { align: 'center' });
-  doc.setFontSize(LABEL_FONT);
-  doc.setFont('Helvetica', 'normal');
-  doc.text('APPROVED BY NATIONAL UNIFORM CLAIM COMMITTEE (NUCC) 02/12', PAGE_W / 2, TOP - 2, { align: 'center' });
-
-  // ── Shaded section bands (drawn first so lines & text render on top) ──
-  doc.setFillColor(LIGHT_PINK.r, LIGHT_PINK.g, LIGHT_PINK.b);
-  // Band above Box 9/11 section
-  doc.rect(LEFT, TOP + 140, RIGHT - LEFT, 10, 'F');
-  // Band above Box 12/13 signatures
-  doc.rect(LEFT, TOP + 224, RIGHT - LEFT, 10, 'F');
-  // Service line header band
-  doc.rect(LEFT, TOP + 380, RIGHT - LEFT, 20, 'F');
-  // Alternating shaded sub-rows within service lines (supplemental info rows)
-  for (let i = 0; i < 6; i++) {
-    const subRowY = TOP + 411 + i * 22;
-    doc.rect(LEFT, subRowY, RIGHT - LEFT, 11, 'F');
-  }
-  // Bottom totals band
-  doc.rect(LEFT, TOP + 554, RIGHT - LEFT, 10, 'F');
-
-  // ── Main border & horizontal dividers ──
-  setRedChrome(doc);
-  doc.setLineWidth(1.0);
-  doc.rect(LEFT, TOP, RIGHT - LEFT, 700);
-  doc.setLineWidth(0.5);
-
-  const hLines = [
-    TOP + 28,    // Below Box 1-1a row
-    TOP + 56,    // Below Box 2-3 row
-    TOP + 84,    // Below Box 5 address row
-    TOP + 112,   // Below Box 5 city/state row
-    TOP + 140,   // Below Box 9/11 header band
-    TOP + 168,   // Below Box 10 row
-    TOP + 196,   // Below Box 11 row
-    TOP + 224,   // Below Box 11d row / signature band
-    TOP + 252,   // Below Box 12-13 row
-    TOP + 280,   // Below Box 14-16 row
-    TOP + 308,   // Below Box 17 row
-    TOP + 336,   // Below Box 19 row
-    TOP + 380,   // Below Box 21 diagnoses / service header band
-    TOP + 400,   // Below service line header
-    // 6 service line rows, each 22pt
-    TOP + 422,
-    TOP + 444,
-    TOP + 466,
-    TOP + 488,
-    TOP + 510,
-    TOP + 532,
-    TOP + 554,   // Below last service line
-    TOP + 582,   // Below Box 25-28
-    TOP + 610,   // Below Box 29-30
-    TOP + 660,   // Below Box 31-33
-    TOP + 700,   // Bottom
-  ];
-
-  for (const y of hLines) {
-    doc.line(LEFT, y, RIGHT, y);
-  }
-
-  // ── Vertical dividers ──
-  // Center line for patient/insurance top section
-  doc.line(midX, TOP, midX, TOP + 252);
-  // Center divider for middle section rows
-  doc.line(midX, TOP + 252, midX, TOP + 336);
-  // Vertical dividers in diagnosis row area
-  doc.line(midX, TOP + 336, midX, TOP + 380);
-  // Vertical dividers in totals area
-  doc.line(LEFT + 192, TOP + 554, LEFT + 192, TOP + 582);  // Between Box 25 and 26
-  doc.line(LEFT + 330, TOP + 554, LEFT + 330, TOP + 582);  // Between Box 26 and 27
-  doc.line(RIGHT - 130, TOP + 554, RIGHT - 130, TOP + 610); // Between Box 27/29 and 28/30
-  doc.line(LEFT + 192, TOP + 582, LEFT + 192, TOP + 610);  // Between Box 29 and 30
-  // Vertical dividers in provider section
-  doc.line(LEFT + 192, TOP + 610, LEFT + 192, TOP + 700);  // Between Box 31 and 32
-  doc.line(RIGHT - 180, TOP + 610, RIGHT - 180, TOP + 700); // Between Box 32 and 33
-
-  // ── Box Numbers & Labels ──
-  doc.setFont('Helvetica', 'bold');
-  doc.setFontSize(LABEL_FONT);
-
-  // Helper to draw box number + label on same line
-  const boxLabel = (num: string, label: string, x: number, y: number) => {
-    doc.setFont('Helvetica', 'bold');
-    doc.setFontSize(LABEL_FONT);
-    doc.text(num, x, y);
-    doc.setFont('Helvetica', 'normal');
-    doc.text(label, x + doc.getTextWidth(num) + 2, y);
+  const h = (y: number, x1: number = X_L, x2: number = X_R, w = 0.5) => { doc.setLineWidth(w); doc.line(x1, y, x2, y); };
+  const v = (x: number, y1: number, y2: number, w = 0.5) => { doc.setLineWidth(w); doc.line(x, y1, x, y2); };
+  const dashV = (x: number, y1: number, y2: number) => {
+    doc.setLineWidth(0.4);
+    doc.setLineDashPattern([2, 1.5], 0);
+    doc.line(x, y1, x, y2);
+    doc.setLineDashPattern([], 0);
+  };
+  const lineTop = (line: number) => (line - 1) * LINE_H;
+  /** A tick box around one grid cell. */
+  const tick = (col: number, line: number) => { doc.setLineWidth(0.6); doc.rect(colX(col) - 1.9, lineTop(line) + 0.4, 11, 11); };
+  const label = (text: string, x: number, y: number, size = 5.2, style: 'normal' | 'bold' = 'normal') => {
+    doc.setFont('Helvetica', style);
+    doc.setFontSize(size);
+    doc.text(text, x, y);
+  };
+  const shade = (x: number, y: number, w: number, hgt: number) => {
+    doc.setFillColor(PINK.r, PINK.g, PINK.b);
+    doc.rect(x, y, w, hgt, 'F');
+  };
+  const yesNo = (yesCol: number, noCol: number, line: number) => {
+    tick(yesCol, line);
+    tick(noCol, line);
+    label('YES', colX(yesCol) + 10.5, lineY(line) - 1);
+    label('NO', colX(noCol) + 10.5, lineY(line) - 1);
   };
 
-  // Row 1: Box 1 (Insurance type) + Box 1a (Insured ID)
-  boxLabel('1.', 'MEDICARE   MEDICAID   TRICARE   CHAMPVA   GROUP   FECA   OTHER', LEFT + 4, TOP + 9);
-  // Checkbox outlines for insurance types
-  const insTypeX = [LEFT + 50, LEFT + 90, LEFT + 130, LEFT + 170, LEFT + 206, LEFT + 236, LEFT + 260];
-  for (const cx of insTypeX) {
-    drawCheckbox(doc, cx, TOP + 20, 6);
+  // Shading first, rules on top
+  shade(216.5, 408, X_3 - 216.5, 12);                       // 17a
+  for (let i = 0; i < LINES_PER_PAGE; i++) shade(X_L, 528 + i * 24, X_R - X_L, 12); // 24 shaded halves
+  shade(263.9, 744, X_3 - 263.9, 12);                       // 32b
+  shade(458.1, 744, X_R - 458.1, 12);                       // 33b
+
+  // Title
+  label('HEALTH INSURANCE CLAIM FORM', X_L, 62, 11, 'bold');
+  label('PLAIN-PAPER COPY OF THE CMS-1500 (02/12) LAYOUT', X_L, 72, 5.5);
+  label('Plain-paper copy. Medicare, and many other payers, accept only the original red CMS-1500 form.', X_L, 767, 6);
+
+  // Horizontal rules
+  h(Y_TOP, X_L, X_R, 1.5);
+  [120, 144, 168, 216, 312, 336, 408, 432, 456, 504, 528, 552, 576, 600, 624, 648, 672, 696].forEach((y) => h(y));
+  [192, 240, 264, 288].forEach((y) => { h(y, X_L, X_2); h(y, X_3, X_R); });
+  h(384, X_L, X_R, 1.5);
+  h(480, X_3, X_R);
+  h(744, 180.4, X_R);
+  h(Y_BOT, X_L, X_R, 1.5);
+
+  // Vertical rules
+  v(X_L, Y_TOP, Y_BOT);
+  v(X_R, Y_TOP, Y_BOT);
+  v(X_3, Y_TOP, Y_BOT, 0.9);
+  v(X_2, 120, 336);
+  v(203.9, 168, 192);  v(545.9, 168, 192);   // state
+  v(117.5, 192, 216);  v(467.8, 192, 216);   // zip | telephone
+  v(216.5, 384, 432);                        // 14 | 15, 17 | 17a
+  v(232.9, 408, 432);  v(248.4, 408, 432);
+  v(457.8, 468, 480);                        // 22 code | original ref
+  [86.5, 150.9, 173.9, 195.5, 247.9, 338.4, 438.9, 467.9, 482.8, 503.8].forEach((x) => v(x, 504, 672));
+  v(180.4, 672, Y_BOT);
+  v(286, 672, 696);  v(455.9, 672, 696);  v(524.4, 672, 696);
+  v(263.9, 744, Y_BOT);  v(458.1, 744, Y_BOT);
+
+  // Dotted dividers inside fields
+  dashV(259.4, 132, 143);  dashV(281.6, 132, 143);          // 3 MM|DD|YY
+  dashV(418.4, 252, 263);  dashV(439.4, 252, 263);          // 11a
+  dashV(51, 396, 407);  dashV(72, 396, 407);  dashV(130, 396, 407); // 14
+  dashV(44.8, 420, 431);                                   // 17 qualifier | name
+  dashV(319, 458, 468);  dashV(332.4, 458, 468);            // 21 ICD indicator
+  for (let i = 0; i < LINES_PER_PAGE; i++) {
+    const y1 = 540 + i * 24;
+    [43.4, 64.4, 107.4, 130.2, 273.6, 295, 316.4, 421].forEach((x) => dashV(x, y1, y1 + 12));
   }
-  setRedChrome(doc);
-  boxLabel('1a.', "INSURED'S I.D. NUMBER (For Program in Item 1)", midX + 4, TOP + 9);
+  dashV(436.4, 684, 696);  dashV(508, 684, 696);            // 28, 29 dollars | cents
 
-  // Row 2: Box 2 (Patient name) + Box 3 (DOB/Sex)
-  boxLabel('2.', "PATIENT'S NAME (Last Name, First Name, Middle Initial)", LEFT + 4, TOP + 37);
-  boxLabel('3.', "PATIENT'S BIRTH DATE", midX + 4, TOP + 37);
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT);
-  doc.text('MM  DD  YY', midX + 60, TOP + 47);
-  doc.text('SEX', midX + 165, TOP + 37);
-  doc.text('M', midX + 162, TOP + 45);
-  doc.text('F', midX + 190, TOP + 45);
-  drawCheckbox(doc, midX + 160, TOP + 54, 6);
-  drawCheckbox(doc, midX + 188, TOP + 54, 6);
-  setRedChrome(doc);
+  // Tick boxes
+  [1, 8, 15, 24, 31, 39, 45].forEach((c) => tick(c, 10));   // 1
+  tick(42, 12);  tick(47, 12);                              // 3 sex
+  [33, 38, 42, 47].forEach((c) => tick(c, 14));             // 6
+  yesNo(35, 41, 22);  yesNo(35, 41, 24);  yesNo(35, 41, 26); // 10a-c
+  tick(68, 22);  tick(75, 22);                              // 11a sex
+  yesNo(52, 57, 28);                                        // 11d
+  yesNo(52, 57, 38);                                        // 20
+  tick(17, 58);  tick(19, 58);                              // 25
+  yesNo(38, 43, 58);                                        // 27
 
-  // Row 3: Box 4 (Insured name) + Box 6 (Relationship)
-  boxLabel('4.', "INSURED'S NAME (Last Name, First Name, Middle Initial)", LEFT + 4, TOP + 65);
-  boxLabel('6.', 'PATIENT RELATIONSHIP TO INSURED', midX + 4, TOP + 65);
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT);
-  // Labels above checkboxes
-  doc.text('Self', midX + 10, TOP + 73);
-  doc.text('Spouse', midX + 48, TOP + 73);
-  doc.text('Child', midX + 88, TOP + 73);
-  doc.text('Other', midX + 128, TOP + 73);
-  // Checkboxes below labels — box interior spans TOP+75 to TOP+81
-  drawCheckbox(doc, midX + 10, TOP + 82, 6);
-  drawCheckbox(doc, midX + 52, TOP + 82, 6);
-  drawCheckbox(doc, midX + 92, TOP + 82, 6);
-  drawCheckbox(doc, midX + 132, TOP + 82, 6);
-  setRedChrome(doc);
-
-  // Row 4: Box 5 (Patient address) + Box 7 (Insured address)
-  boxLabel('5.', "PATIENT'S ADDRESS (No., Street)", LEFT + 4, TOP + 93);
-  boxLabel('7.', "INSURED'S ADDRESS (No., Street)", midX + 4, TOP + 93);
-
-  // Row 5: City/State/Zip sub-row labels
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT);
-  doc.text('CITY', LEFT + 4, TOP + 115);
-  doc.text('STATE', LEFT + 140, TOP + 115);
-  doc.text('ZIP CODE', LEFT + 180, TOP + 115);
-  doc.text('TELEPHONE (Include Area Code)', LEFT + 4, TOP + 135);
-  doc.text('CITY', midX + 4, TOP + 115);
-  doc.text('STATE', midX + 140, TOP + 115);
-  doc.text('ZIP CODE', midX + 180, TOP + 115);
-
-  // Row 6: Box 9 (Other insured) + Box 11 (Insured policy)
-  boxLabel('9.', "OTHER INSURED'S NAME (Last Name, First Name, Middle Initial)", LEFT + 4, TOP + 149);
-  boxLabel('11.', "INSURED'S POLICY GROUP OR FECA NUMBER", midX + 4, TOP + 149);
-
-  // Row 7: Box 10 (Condition) + sub-labels
-  boxLabel('10.', "IS PATIENT'S CONDITION RELATED TO:", LEFT + 4, TOP + 175);
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT);
-  // Employment row — label left, YES/NO labels above checkboxes
-  doc.text('a. EMPLOYMENT? (Current or Previous)', LEFT + 14, TOP + 183);
-  doc.text('YES', LEFT + 172, TOP + 183);
-  doc.text('NO', LEFT + 202, TOP + 183);
-  drawCheckbox(doc, LEFT + 170, TOP + 192, 6);
-  drawCheckbox(doc, LEFT + 200, TOP + 192, 6);
-  setRedChrome(doc);
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT);
-  // Auto accident row
-  doc.text('b. AUTO ACCIDENT?', LEFT + 14, TOP + 191);
-  doc.text('PLACE (State)', LEFT + 100, TOP + 191);
-  doc.text('YES', LEFT + 172, TOP + 191);
-  doc.text('NO', LEFT + 202, TOP + 191);
-  drawCheckbox(doc, LEFT + 170, TOP + 200, 6);
-  drawCheckbox(doc, LEFT + 200, TOP + 200, 6);
-  setRedChrome(doc);
-
-  // Box 11a/11b/11c labels — spaced to fit data between label rows
-  boxLabel('11a.', "INSURED'S DATE OF BIRTH    SEX", midX + 4, TOP + 172);
-  boxLabel('11b.', "OTHER CLAIM ID (Designated by NUCC)", midX + 4, TOP + 185);
-  boxLabel('11c.', "INSURANCE PLAN NAME OR PROGRAM NAME", midX + 4, TOP + 198);
-
-  // Row 8: Box 11d
-  boxLabel('11d.', 'IS THERE ANOTHER HEALTH BENEFIT PLAN?', midX + 4, TOP + 210);
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT);
-  doc.text('YES', midX + 172, TOP + 213);
-  doc.text('NO', midX + 202, TOP + 213);
-  drawCheckbox(doc, midX + 170, TOP + 222, 6);
-  drawCheckbox(doc, midX + 200, TOP + 222, 6);
-  setRedChrome(doc);
-
-  // Row 9: Box 12 + Box 13 (Signatures)
-  boxLabel('12.', "PATIENT'S OR AUTHORIZED PERSON'S SIGNATURE", LEFT + 4, TOP + 229);
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT - 1);
-  doc.text('I authorize the release of any medical or other information necessary', LEFT + 14, TOP + 235);
-  doc.text('to process this claim. I also request payment of government benefits', LEFT + 14, TOP + 240);
-  doc.setFontSize(LABEL_FONT);
-  boxLabel('13.', "INSURED'S OR AUTHORIZED PERSON'S SIGNATURE", midX + 4, TOP + 229);
-
-  // ── Middle Section (Boxes 14–23) ──
-
-  // Row 10: Box 14 + Box 15/16
-  boxLabel('14.', 'DATE OF CURRENT ILLNESS, INJURY, or PREGNANCY (LMP)', LEFT + 4, TOP + 261);
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT);
-  doc.text('QUAL.', LEFT + 200, TOP + 271);
-  boxLabel('15.', 'OTHER DATE', midX + 4, TOP + 261);
-  boxLabel('16.', 'DATES PATIENT UNABLE TO WORK IN CURRENT OCCUPATION', midX + 120, TOP + 261);
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT);
-  doc.text('FROM                      TO', midX + 120, TOP + 274);
-
-  // Row 11: Box 17 + 17a/17b
-  boxLabel('17.', 'NAME OF REFERRING PROVIDER OR OTHER SOURCE', LEFT + 4, TOP + 289);
-  boxLabel('17a.', '', midX + 4, TOP + 289);
-  boxLabel('17b.', 'NPI', midX + 80, TOP + 289);
-
-  // Row 12: Box 18 (left top) + 19 (left bottom) + 20 (right)
-  boxLabel('18.', 'HOSPITALIZATION DATES RELATED TO CURRENT SERVICES', LEFT + 4, TOP + 312);
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT);
-  doc.text('FROM                      TO', LEFT + 14, TOP + 320);
-
-  boxLabel('19.', 'ADDITIONAL CLAIM INFORMATION (Designated by NUCC)', LEFT + 4, TOP + 328);
-  boxLabel('20.', 'OUTSIDE LAB?    $ CHARGES', midX + 4, TOP + 312);
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT);
-  doc.text('YES', midX + 72, TOP + 322);
-  doc.text('NO', midX + 102, TOP + 322);
-  drawCheckbox(doc, midX + 70, TOP + 331, 6);
-  drawCheckbox(doc, midX + 100, TOP + 331, 6);
-  setRedChrome(doc);
-
-  // Box 21: Diagnoses
-  boxLabel('21.', 'DIAGNOSIS OR NATURE OF ILLNESS OR INJURY', LEFT + 4, TOP + 345);
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT);
-  doc.text('Relate A-L to service line below (24E)', LEFT + 170, TOP + 345);
-  doc.text('ICD Ind.', RIGHT - 60, TOP + 345);
-
-  // Diagnosis slot labels (A-L in 4 columns x 3 rows)
-  const dxLabelStartX = LEFT + 8;
-  const dxLabelStartY = TOP + 358;
-  const dxColWidth = 130;
-  const dxRowHeight = 10;
-  for (let i = 0; i < 12; i++) {
-    const col = Math.floor(i / 3);
-    const row = i % 3;
-    const letter = String.fromCharCode(65 + i);
-    const x = dxLabelStartX + col * dxColWidth;
-    const y = dxLabelStartY + row * dxRowHeight;
-    doc.setFont('Helvetica', 'bold');
-    doc.setFontSize(LABEL_FONT);
-    doc.text(`${letter}.`, x, y);
+  // Labels. Each sits in the top line of its box; the data prints in the line below.
+  const top = 6.3; // label baseline below a box's top rule
+  ['1.  MEDICARE', 'MEDICAID', 'TRICARE', 'CHAMPVA', 'GROUP PLAN', 'FECA', 'OTHER']
+    .forEach((t, i) => label(t, colX([1, 8, 15, 24, 31, 39, 45][i]), 96 + top));
+  label('1a. INSURED\'S I.D. NUMBER', 378, 96 + top);
+  label('(For Program in Item 1)', 520, 96 + top);
+  label('2. PATIENT\'S NAME (Last Name, First Name, Middle Initial)', 27, 120 + top);
+  label('3. PATIENT\'S BIRTH DATE', 233, 120 + top);
+  label('SEX', 334, 120 + top);
+  label('MM', 245, 131, 4.5);  label('DD', 267, 131, 4.5);  label('YY', 294, 131, 4.5);
+  label('M', 313, 140);  label('F', 350, 140);
+  label('4. INSURED\'S NAME (Last Name, First Name, Middle Initial)', 378, 120 + top);
+  label('5. PATIENT\'S ADDRESS (No., Street)', 27, 144 + top);
+  label('6. PATIENT RELATIONSHIP TO INSURED', 233, 144 + top);
+  label('Self', 243, 164);  label('Spouse', 272, 164);  label('Child', 305, 164);  label('Other', 340, 164);
+  label('7. INSURED\'S ADDRESS (No., Street)', 378, 144 + top);
+  label('CITY', 27, 168 + top);  label('STATE', 206, 168 + top);
+  label('8. RESERVED FOR NUCC USE', 233, 168 + top);
+  label('CITY', 378, 168 + top);  label('STATE', 548, 168 + top);
+  label('ZIP CODE', 27, 192 + top);  label('TELEPHONE (Include Area Code)', 120, 192 + top);
+  label('(', 122, 213.5, 10);  label(')', 150.5, 213.5, 10);
+  label('ZIP CODE', 378, 192 + top);  label('TELEPHONE (Include Area Code)', 470, 192 + top);
+  label('(', 482, 213.5, 10);  label(')', 510.5, 213.5, 10);
+  label('9. OTHER INSURED\'S NAME (Last Name, First Name, Middle Initial)', 27, 216 + top);
+  label('10. IS PATIENT\'S CONDITION RELATED TO:', 233, 216 + top);
+  label('11. INSURED\'S POLICY GROUP OR FECA NUMBER', 378, 216 + top);
+  label('a. OTHER INSURED\'S POLICY OR GROUP NUMBER', 27, 240 + top);
+  label('a. EMPLOYMENT? (Current or Previous)', 233, 240 + top);
+  label('a. INSURED\'S DATE OF BIRTH', 378, 240 + top);  label('SEX', 535, 240 + top);
+  label('MM', 403, 251, 4.5);  label('DD', 425, 251, 4.5);  label('YY', 452, 251, 4.5);
+  label('M', 500, 260);  label('F', 551, 260);
+  label('b. RESERVED FOR NUCC USE', 27, 264 + top);
+  label('b. AUTO ACCIDENT?', 233, 264 + top);  label('PLACE (State)', 338, 264 + top);
+  doc.setLineWidth(0.4);
+  doc.line(340, 281, 340, 286);  doc.line(340, 286, 360, 286);  doc.line(360, 281, 360, 286);
+  label('b. OTHER CLAIM ID (Designated by NUCC)', 378, 264 + top);
+  label('c. RESERVED FOR NUCC USE', 27, 288 + top);
+  label('c. OTHER ACCIDENT?', 233, 288 + top);
+  label('c. INSURANCE PLAN NAME OR PROGRAM NAME', 378, 288 + top);
+  label('d. INSURANCE PLAN NAME OR PROGRAM NAME', 27, 312 + top);
+  label('10d. CLAIM CODES (Designated by NUCC)', 233, 312 + top);
+  label('d. IS THERE ANOTHER HEALTH BENEFIT PLAN?', 378, 312 + top);
+  label('If yes, complete items 9, 9a, and 9d.', 460, 332);
+  label('12. PATIENT\'S OR AUTHORIZED PERSON\'S SIGNATURE  I authorize the release of any medical or other information necessary', 27, 336 + top);
+  label('to process this claim. I also request payment of government benefits either to myself or to the party who accepts assignment below.', 36, 336 + top + 6);
+  label('SIGNED', 27, 381);  h(382.2, 61, 240, 0.4);
+  label('DATE', 259, 381);  h(382.2, 277, 370, 0.4);
+  label('13. INSURED\'S OR AUTHORIZED PERSON\'S SIGNATURE  I authorize', 378, 336 + top);
+  label('payment of medical benefits to the undersigned physician or supplier for', 387, 336 + top + 6);
+  label('services described below.', 387, 336 + top + 12);
+  label('SIGNED', 392, 381);  h(382.2, 417, 588, 0.4);
+  label('14. DATE OF CURRENT ILLNESS, INJURY, or PREGNANCY (LMP)', 27, 384 + top);
+  label('MM', 36, 395.5, 4.5);  label('DD', 58, 395.5, 4.5);  label('YY', 80, 395.5, 4.5);  label('QUAL.', 112, 405);
+  label('15. OTHER DATE', 219, 384 + top);
+  label('16. DATES PATIENT UNABLE TO WORK IN CURRENT OCCUPATION', 378, 384 + top);
+  label('17. NAME OF REFERRING PROVIDER OR OTHER SOURCE', 27, 408 + top);
+  label('17a.', 219, 417);  label('17b.', 219, 429);  label('NPI', 235, 429);
+  doc.setLineWidth(0.3);
+  doc.setLineDashPattern([2, 1.5], 0);
+  doc.line(216.5, 420, X_3, 420);
+  doc.setLineDashPattern([], 0);
+  label('18. HOSPITALIZATION DATES RELATED TO CURRENT SERVICES', 378, 408 + top);
+  label('19. ADDITIONAL CLAIM INFORMATION (Designated by NUCC)', 27, 432 + top);
+  label('20. OUTSIDE LAB?', 378, 432 + top);  label('$ CHARGES', 480, 432 + top);
+  label('21. DIAGNOSIS OR NATURE OF ILLNESS OR INJURY   Relate A-L to service line below (24E)', 27, 456 + top);
+  label('ICD Ind.', 296, 466);
+  'ABCDEFGHIJKL'.split('').forEach((letter, i) => {
+    const c = [3, 16, 29, 42][i % 4];
+    const ln = 40 + Math.floor(i / 4);
+    label(`${letter}.`, colX(c) - 11, lineY(ln));
+    doc.setLineWidth(0.4);
+    doc.line(colX(c) - 3, lineY(ln) - 5, colX(c) - 3, lineY(ln) + 1.6);
+    doc.line(colX(c) - 3, lineY(ln) + 1.6, colX(c) + 49, lineY(ln) + 1.6);
+  });
+  label('22. RESUBMISSION', 378, 456 + top);  label('CODE', 387, 456 + top + 5.5);
+  label('ORIGINAL REF. NO.', 470, 456 + top + 5.5);
+  label('23. PRIOR AUTHORIZATION NUMBER', 378, 480 + top);
+  label('24. A.     DATE(S) OF SERVICE', 27, 504 + top);
+  label('From', 48, 517);  label('To', 113, 517);
+  [29, 50, 72, 93, 115, 137].forEach((x, i) => label(['MM', 'DD', 'YY'][i % 3], x, 525, 4.5));
+  label('B.', 159, 504 + top);  label('PLACE OF', 152.5, 517, 4.2);  label('SERVICE', 153.5, 524, 4.2);
+  label('C.', 181, 504 + top);  label('EMG', 179, 524, 4.5);
+  label('D. PROCEDURES, SERVICES, OR SUPPLIES', 199, 504 + top);
+  label('(Explain Unusual Circumstances)', 215, 517, 4.5);
+  label('CPT/HCPCS', 203, 525, 4.5);  label('MODIFIER', 282, 525, 4.5);
+  label('E.', 353, 504 + top);  label('DIAGNOSIS', 344, 517, 4.5);  label('POINTER', 346, 524, 4.5);
+  label('F.', 404, 504 + top);  label('$ CHARGES', 393, 524, 4.5);
+  label('G.', 450, 504 + top);  label('DAYS OR', 443, 517, 4.2);  label('UNITS', 446, 524, 4.2);
+  label('H.', 472, 504 + top);  label('EPSDT', 469, 517, 3.6);
+  label('I.', 491, 504 + top);  label('ID. QUAL.', 484, 524, 3.8);
+  label('J.', 545, 504 + top);  label('RENDERING PROVIDER ID. #', 513, 524, 4.5);
+  for (let i = 0; i < LINES_PER_PAGE; i++) {
+    label(String(i + 1), 13, 548 + i * 24, 11);
+    label('NPI', 487, 549 + i * 24, 4.5);
+    doc.setLineWidth(0.3);
+    doc.setLineDashPattern([2, 1.5], 0);
+    doc.line(482.8, 540 + i * 24, X_R, 540 + i * 24);
+    doc.setLineDashPattern([], 0);
   }
-
-  // Box 22-23
-  boxLabel('22.', 'RESUBMISSION CODE', LEFT + 4, TOP + 365);
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT);
-  doc.text('ORIGINAL REF. NO.', LEFT + 100, TOP + 365);
-  boxLabel('23.', 'PRIOR AUTHORIZATION NUMBER', midX + 4, TOP + 365);
-
-  // ── Service Line Header (Box 24) ──
-  doc.setFont('Helvetica', 'bold');
-  doc.setFontSize(LABEL_FONT);
-  const slHeaderY = TOP + 388;
-  doc.text('24.', LEFT + 4, slHeaderY);
-
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT - 1);
-  // Column headers across the shaded band
-  doc.text('A. DATE(S) OF SERVICE', LEFT + 18, slHeaderY);
-  doc.text('FROM        TO', LEFT + 18, slHeaderY + 7);
-  doc.text('B.', LEFT + 110, slHeaderY);
-  doc.text('PLACE OF', LEFT + 104, slHeaderY + 4);
-  doc.text('SERVICE', LEFT + 106, slHeaderY + 8);
-  doc.text('C.', LEFT + 132, slHeaderY);
-  doc.text('EMG', LEFT + 128, slHeaderY + 6);
-  doc.text('D. PROCEDURES, SERVICES, OR SUPPLIES', LEFT + 148, slHeaderY);
-  doc.text('CPT/HCPCS          MODIFIER', LEFT + 152, slHeaderY + 7);
-  doc.text('E.', LEFT + 290, slHeaderY);
-  doc.text('DIAGNOSIS', LEFT + 282, slHeaderY + 4);
-  doc.text('POINTER', LEFT + 284, slHeaderY + 8);
-  doc.text('F.', LEFT + 320, slHeaderY);
-  doc.text('$ CHARGES', LEFT + 314, slHeaderY + 6);
-  doc.text('G.', LEFT + 378, slHeaderY);
-  doc.text('DAYS OR', LEFT + 372, slHeaderY + 4);
-  doc.text('UNITS', LEFT + 376, slHeaderY + 8);
-  doc.text('H.', LEFT + 408, slHeaderY);
-  doc.text('EPSDT', LEFT + 404, slHeaderY + 6);
-  doc.text('J.', LEFT + 432, slHeaderY);
-  doc.text('RENDERING', LEFT + 424, slHeaderY + 4);
-  doc.text('PROVIDER ID. #', LEFT + 422, slHeaderY + 8);
-
-  // Service line row numbers (1-6)
-  doc.setFont('Helvetica', 'bold');
-  doc.setFontSize(LABEL_FONT);
-  for (let i = 0; i < 6; i++) {
-    const rowY = TOP + 408 + i * 22;
-    doc.text(String(i + 1), LEFT + 2, rowY);
-  }
-
-  // ── Bottom Section (Boxes 25–33) ──
-  doc.setFont('Helvetica', 'bold');
-  doc.setFontSize(LABEL_FONT);
-
-  boxLabel('25.', 'FEDERAL TAX I.D. NUMBER', LEFT + 4, TOP + 562);
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT);
-  doc.text('SSN', LEFT + 132, TOP + 571);
-  doc.text('EIN', LEFT + 155, TOP + 571);
-  drawCheckbox(doc, LEFT + 130, TOP + 580, 6);
-  drawCheckbox(doc, LEFT + 153, TOP + 580, 6);
-  setRedChrome(doc);
-
-  boxLabel('26.', "PATIENT'S ACCOUNT NO.", LEFT + 200, TOP + 562);
-  boxLabel('27.', 'ACCEPT ASSIGNMENT?', LEFT + 338, TOP + 562);
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT);
-  // Labels above, checkboxes below
-  doc.text('YES', LEFT + 350, TOP + 571);
-  doc.text('NO', LEFT + 382, TOP + 571);
-  drawCheckbox(doc, LEFT + 348, TOP + 580, 6);
-  drawCheckbox(doc, LEFT + 380, TOP + 580, 6);
-  setRedChrome(doc);
-
-  boxLabel('28.', 'TOTAL CHARGE', RIGHT - 120, TOP + 562);
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT);
-  doc.text('$', RIGHT - 120, TOP + 574);
-
-  boxLabel('29.', 'AMOUNT PAID', LEFT + 4, TOP + 590);
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT);
-  doc.text('$', LEFT + 4, TOP + 604);
-
-  boxLabel('30.', 'Rsvd for NUCC Use', LEFT + 200, TOP + 590);
-
-  // Provider section
-  boxLabel('31.', 'SIGNATURE OF PHYSICIAN OR SUPPLIER', LEFT + 4, TOP + 620);
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT - 1);
-  doc.text('INCLUDING DEGREES OR CREDENTIALS', LEFT + 14, TOP + 628);
-  doc.text('(I certify that the statements on the reverse', LEFT + 14, TOP + 634);
-  doc.text('apply to this bill and are made a part thereof.)', LEFT + 14, TOP + 640);
-
-  boxLabel('32.', 'SERVICE FACILITY LOCATION INFORMATION', LEFT + 200, TOP + 620);
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT);
-  doc.text('a. NPI', LEFT + 200, TOP + 664);
-  doc.text('b.', LEFT + 270, TOP + 664);
-
-  boxLabel('33.', 'BILLING PROVIDER INFO & PH #', RIGHT - 172, TOP + 620);
-  doc.setFont('Helvetica', 'normal');
-  doc.setFontSize(LABEL_FONT);
-  doc.text('a. NPI', RIGHT - 172, TOP + 674);
-  doc.text('b.', RIGHT - 110, TOP + 674);
+  label('25. FEDERAL TAX I.D. NUMBER', 27, 672 + top);  label('SSN  EIN', 140, 672 + top);
+  label('26. PATIENT\'S ACCOUNT NO.', 183, 672 + top);
+  label('27. ACCEPT ASSIGNMENT?', 289, 672 + top);
+  label('28. TOTAL CHARGE', 378, 672 + top);  label('$', 379, 693, 7);
+  label('29. AMOUNT PAID', 459, 672 + top);  label('$', 459, 693, 7);
+  label('30. Rsvd for NUCC Use', 527, 672 + top);
+  label('31. SIGNATURE OF PHYSICIAN OR SUPPLIER', 27, 696 + top);
+  label('INCLUDING DEGREES OR CREDENTIALS', 36, 696 + top + 5.5);
+  label('(I certify that the statements on the reverse', 36, 696 + top + 11, 4.5);
+  label('apply to this bill and are made a part thereof.)', 36, 696 + top + 16, 4.5);
+  label('SIGNED', 27, 753.5);  label('DATE', 135, 753.5);
+  label('32. SERVICE FACILITY LOCATION INFORMATION', 183, 696 + top);
+  label('a.', 183, 752.5);  label('b.', 266, 752.5);
+  label('33. BILLING PROVIDER INFO & PH #', 378, 696 + top);
+  label('(', 489, 705.5, 10);  label(')', 517, 705.5, 10);
+  label('a.', 378, 752.5);  label('b.', 460, 752.5);
 }
 
-// ── Data Placement Functions ──
-
-function placePatientData(doc: jsPDF, data: CMS1500Data, opts: CMS1500Options) {
-  if (opts.printMode === 'data-only') {
-    setDataOnlyFont(doc);
-    // Box 1: Insurance type
-    const insType = (data.insuranceType || '').toLowerCase();
-    if (insType === 'medicare')  doc.text('X', ox(NUCC.box1_medicare.x, opts), oy(NUCC.box1_medicare.y, opts));
-    if (insType === 'medicaid')  doc.text('X', ox(NUCC.box1_medicaid.x, opts), oy(NUCC.box1_medicaid.y, opts));
-    if (insType === 'tricare')   doc.text('X', ox(NUCC.box1_tricare.x, opts), oy(NUCC.box1_tricare.y, opts));
-    if (insType === 'champva')   doc.text('X', ox(NUCC.box1_champva.x, opts), oy(NUCC.box1_champva.y, opts));
-    if (insType === 'group')     doc.text('X', ox(NUCC.box1_group.x, opts), oy(NUCC.box1_group.y, opts));
-    if (insType === 'feca')      doc.text('X', ox(NUCC.box1_feca.x, opts), oy(NUCC.box1_feca.y, opts));
-    if (insType === 'other')     doc.text('X', ox(NUCC.box1_other.x, opts), oy(NUCC.box1_other.y, opts));
-    // Box 1a: Insured ID
-    if (data.insuredId) doc.text(uc(data.insuredId), ox(NUCC.box1a.x, opts), oy(NUCC.box1a.y, opts));
-    // Box 2: Patient name
-    if (data.patientName) doc.text(uc(data.patientName), ox(NUCC.box2.x, opts), oy(NUCC.box2.y, opts));
-    // Box 3: DOB + Sex
-    if (data.patientDob) doc.text(uc(data.patientDob), ox(NUCC.box3_dob.x, opts), oy(NUCC.box3_dob.y, opts));
-    if (data.patientSex === 'M') doc.text('X', ox(NUCC.box3_sex_m.x, opts), oy(NUCC.box3_sex_m.y, opts));
-    if (data.patientSex === 'F') doc.text('X', ox(NUCC.box3_sex_f.x, opts), oy(NUCC.box3_sex_f.y, opts));
-    // Box 4: Insured name
-    if (data.insuredName) doc.text(uc(data.insuredName), ox(NUCC.box4.x, opts), oy(NUCC.box4.y, opts));
-    // Box 5: Patient address
-    if (data.patientAddress) doc.text(uc(data.patientAddress), ox(NUCC.box5_street.x, opts), oy(NUCC.box5_street.y, opts));
-    if (data.patientCity) doc.text(uc(data.patientCity), ox(NUCC.box5_city.x, opts), oy(NUCC.box5_city.y, opts));
-    if (data.patientState) doc.text(uc(data.patientState), ox(NUCC.box5_state.x, opts), oy(NUCC.box5_state.y, opts));
-    if (data.patientZip) doc.text(uc(data.patientZip), ox(NUCC.box5_zip.x, opts), oy(NUCC.box5_zip.y, opts));
-    if (data.patientPhone) doc.text(uc(data.patientPhone), ox(NUCC.box5_phone.x, opts), oy(NUCC.box5_phone.y, opts));
-    // Box 6: Relationship
-    if (data.patientRelationship === 'self')   doc.text('X', ox(NUCC.box6_self.x, opts), oy(NUCC.box6_self.y, opts));
-    if (data.patientRelationship === 'spouse') doc.text('X', ox(NUCC.box6_spouse.x, opts), oy(NUCC.box6_spouse.y, opts));
-    if (data.patientRelationship === 'child')  doc.text('X', ox(NUCC.box6_child.x, opts), oy(NUCC.box6_child.y, opts));
-    if (data.patientRelationship === 'other')  doc.text('X', ox(NUCC.box6_other.x, opts), oy(NUCC.box6_other.y, opts));
-    // Box 7: Insured address
-    if (data.insuredAddress) doc.text(uc(data.insuredAddress), ox(NUCC.box7_street.x, opts), oy(NUCC.box7_street.y, opts));
-    if (data.insuredCity) doc.text(uc(data.insuredCity), ox(NUCC.box7_city.x, opts), oy(NUCC.box7_city.y, opts));
-    if (data.insuredState) doc.text(uc(data.insuredState), ox(NUCC.box7_state.x, opts), oy(NUCC.box7_state.y, opts));
-    if (data.insuredZip) doc.text(uc(data.insuredZip), ox(NUCC.box7_zip.x, opts), oy(NUCC.box7_zip.y, opts));
-    return;
-  }
-
-  // ── Full-chrome mode — data positions derived from NUCC coordinates ──
-  setBlackData(doc);
-  doc.setFont('Courier', 'bold');
-  doc.setFontSize(FONT_SIZE);
-
-  // Box 1a: Insured ID
-  doc.text(data.insuredId, ox(NUCC.box1a.x, opts), oy(NUCC.box1a.y, opts));
-
-  // Box 2: Patient name
-  doc.text(data.patientName, ox(NUCC.box2.x, opts), oy(NUCC.box2.y, opts));
-
-  // Box 3: DOB + Sex
-  doc.text(data.patientDob, ox(NUCC.box3_dob.x, opts), oy(NUCC.box3_dob.y, opts));
-  if (data.patientSex === 'M') doc.text('X', ox(NUCC.box3_sex_m.x, opts), oy(NUCC.box3_sex_m.y, opts));
-  if (data.patientSex === 'F') doc.text('X', ox(NUCC.box3_sex_f.x, opts), oy(NUCC.box3_sex_f.y, opts));
-
-  // Box 4: Insured name
-  doc.text(data.insuredName, ox(NUCC.box4.x, opts), oy(NUCC.box4.y, opts));
-
-  // Box 5: Patient address
-  doc.text(data.patientAddress, ox(NUCC.box5_street.x, opts), oy(NUCC.box5_street.y, opts));
-  doc.text(data.patientCity, ox(NUCC.box5_city.x, opts), oy(NUCC.box5_city.y, opts));
-  doc.text(data.patientState, ox(NUCC.box5_state.x, opts), oy(NUCC.box5_state.y, opts));
-  doc.text(data.patientZip, ox(NUCC.box5_zip.x, opts), oy(NUCC.box5_zip.y, opts));
-  doc.text(data.patientPhone, ox(NUCC.box5_phone.x, opts), oy(NUCC.box5_phone.y, opts));
-
-  // Box 6: Relationship
-  if (data.patientRelationship === 'self') doc.text('X', ox(NUCC.box6_self.x, opts), oy(NUCC.box6_self.y, opts));
-  if (data.patientRelationship === 'spouse') doc.text('X', ox(NUCC.box6_spouse.x, opts), oy(NUCC.box6_spouse.y, opts));
-  if (data.patientRelationship === 'child') doc.text('X', ox(NUCC.box6_child.x, opts), oy(NUCC.box6_child.y, opts));
-  if (data.patientRelationship === 'other') doc.text('X', ox(NUCC.box6_other.x, opts), oy(NUCC.box6_other.y, opts));
-
-  // Box 7: Insured address
-  doc.text(data.insuredAddress, ox(NUCC.box7_street.x, opts), oy(NUCC.box7_street.y, opts));
-  doc.text(data.insuredCity, ox(NUCC.box7_city.x, opts), oy(NUCC.box7_city.y, opts));
-  doc.text(data.insuredState, ox(NUCC.box7_state.x, opts), oy(NUCC.box7_state.y, opts));
-  doc.text(data.insuredZip, ox(NUCC.box7_zip.x, opts), oy(NUCC.box7_zip.y, opts));
-}
-
-function placeInsuranceData(doc: jsPDF, data: CMS1500Data, opts: CMS1500Options) {
-  if (opts.printMode === 'data-only') {
-    setDataOnlyFont(doc);
-    // Box 9: Other insured name
-    if (data.otherInsuredName) doc.text(uc(data.otherInsuredName), ox(NUCC.box9.x, opts), oy(NUCC.box9.y, opts));
-    // Box 9a: Other insured policy
-    if ((data as any).otherInsuredPolicy) doc.text(uc((data as any).otherInsuredPolicy), ox(NUCC.box9a.x, opts), oy(NUCC.box9a.y, opts));
-    // Box 10a: Employment related
-    if (data.employmentRelated) doc.text('X', ox(NUCC.box10a_yes.x, opts), oy(NUCC.box10a_yes.y, opts));
-    else doc.text('X', ox(NUCC.box10a_no.x, opts), oy(NUCC.box10a_no.y, opts));
-    // Box 10b: Auto accident
-    if (data.autoAccident) {
-      doc.text('X', ox(NUCC.box10b_yes.x, opts), oy(NUCC.box10b_yes.y, opts));
-      if (data.autoAccidentState) doc.text(uc(data.autoAccidentState), ox(NUCC.box10b_state.x, opts), oy(NUCC.box10b_state.y, opts));
-    } else {
-      doc.text('X', ox(NUCC.box10b_no.x, opts), oy(NUCC.box10b_no.y, opts));
-    }
-    // Box 10c: Other accident
-    if ((data as any).otherAccident) doc.text('X', ox(NUCC.box10c_yes.x, opts), oy(NUCC.box10c_yes.y, opts));
-    else doc.text('X', ox(NUCC.box10c_no.x, opts), oy(NUCC.box10c_no.y, opts));
-    // Box 11: Insured group number
-    if (data.insuredGroupNumber) doc.text(uc(data.insuredGroupNumber), ox(NUCC.box11.x, opts), oy(NUCC.box11.y, opts));
-    // Box 11a: Insured DOB + Sex
-    if (data.insuredDob) doc.text(uc(data.insuredDob), ox(NUCC.box11a_dob.x, opts), oy(NUCC.box11a_dob.y, opts));
-    if ((data as any).insuredSex === 'M') doc.text('X', ox(NUCC.box11a_sex_m.x, opts), oy(NUCC.box11a_sex_m.y, opts));
-    if ((data as any).insuredSex === 'F') doc.text('X', ox(NUCC.box11a_sex_f.x, opts), oy(NUCC.box11a_sex_f.y, opts));
-    // Box 11b: Other claim ID
-    if ((data as any).otherClaimId) doc.text(uc((data as any).otherClaimId), ox(NUCC.box11b.x, opts), oy(NUCC.box11b.y, opts));
-    // Box 11c: Plan name
-    if (data.insurancePlanName) doc.text(uc(data.insurancePlanName), ox(NUCC.box11c.x, opts), oy(NUCC.box11c.y, opts));
-    // Box 11d: Is there another health benefit plan?
-    if ((data as any).otherHealthPlan === true) doc.text('X', ox(NUCC.box11d_yes.x, opts), oy(NUCC.box11d_yes.y, opts));
-    else if ((data as any).otherHealthPlan === false) doc.text('X', ox(NUCC.box11d_no.x, opts), oy(NUCC.box11d_no.y, opts));
-    // Box 12: Patient signature
-    if (data.patientSignature) doc.text(uc(data.patientSignature), ox(NUCC.box12.x, opts), oy(NUCC.box12.y, opts));
-    if (data.patientSignatureDate) doc.text(uc(data.patientSignatureDate), ox(NUCC.box12_date.x, opts), oy(NUCC.box12_date.y, opts));
-    // Box 13: Insured signature
-    if (data.insuredSignature) doc.text(uc(data.insuredSignature), ox(NUCC.box13.x, opts), oy(NUCC.box13.y, opts));
-    return;
-  }
-
-  // ── Full-chrome mode — data positions derived from NUCC coordinates ──
-  setBlackData(doc);
-  doc.setFont('Courier', 'bold');
-  doc.setFontSize(FONT_SIZE);
-
-  // Box 9: Other insured name
-  doc.text(data.otherInsuredName, ox(NUCC.box9.x, opts), oy(NUCC.box9.y, opts));
-
-  // Box 10: Condition related
-  if (data.employmentRelated) doc.text('X', ox(NUCC.box10a_yes.x, opts), oy(NUCC.box10a_yes.y, opts));
-  else doc.text('X', ox(NUCC.box10a_no.x, opts), oy(NUCC.box10a_no.y, opts));
-  if (data.autoAccident) {
-    doc.text('X', ox(NUCC.box10b_yes.x, opts), oy(NUCC.box10b_yes.y, opts));
-    if (data.autoAccidentState) doc.text(data.autoAccidentState, ox(NUCC.box10b_state.x, opts), oy(NUCC.box10b_state.y, opts));
-  } else {
-    doc.text('X', ox(NUCC.box10b_no.x, opts), oy(NUCC.box10b_no.y, opts));
-  }
-
-  // Box 11: Insured group
-  doc.text(data.insuredGroupNumber, ox(NUCC.box11.x, opts), oy(NUCC.box11.y, opts));
-
-  // Box 11a: Insured DOB/Sex
-  if (data.insuredDob) doc.text(data.insuredDob, ox(NUCC.box11a_dob.x, opts), oy(NUCC.box11a_dob.y, opts));
-
-  // Box 11c: Plan name
-  doc.text(data.insurancePlanName, ox(NUCC.box11c.x, opts), oy(NUCC.box11c.y, opts));
-
-  // Box 12: Patient signature
-  doc.setFontSize(7);
-  doc.text(data.patientSignature, ox(NUCC.box12.x + 50, opts), oy(NUCC.box12.y, opts));
-  if (data.patientSignatureDate) doc.text(data.patientSignatureDate, ox(NUCC.box12_date.x, opts), oy(NUCC.box12_date.y, opts));
-  doc.setFontSize(FONT_SIZE);
-
-  // Box 13: Insured signature
-  doc.setFontSize(7);
-  doc.text(data.insuredSignature, ox(NUCC.box13.x + 50, opts), oy(NUCC.box13.y, opts));
-  doc.setFontSize(FONT_SIZE);
-}
-
-function placeClaimData(doc: jsPDF, data: CMS1500Data, opts: CMS1500Options) {
-  if (opts.printMode === 'data-only') {
-    setDataOnlyFont(doc);
-    // Box 14: Date of illness
-    if (data.dateOfIllness) doc.text(uc(data.dateOfIllness), ox(NUCC.box14.x, opts), oy(NUCC.box14.y, opts));
-    if (data.dateOfIllnessQualifier) doc.text(uc(data.dateOfIllnessQualifier), ox(NUCC.box14_qualifier.x, opts), oy(NUCC.box14_qualifier.y, opts));
-    // Box 17: Referring provider
-    if (data.referringProvider) doc.text(uc(data.referringProvider), ox(NUCC.box17.x, opts), oy(NUCC.box17.y, opts));
-    if (data.referringProviderQualifier) doc.text(uc(data.referringProviderQualifier), ox(NUCC.box17a_qual.x, opts), oy(NUCC.box17a_qual.y, opts));
-    if (data.referringProviderNpi) doc.text(uc(data.referringProviderNpi), ox(NUCC.box17b.x, opts), oy(NUCC.box17b.y, opts));
-    // Box 19: Additional claim info
-    if (data.additionalClaimInfo) doc.text(uc(data.additionalClaimInfo).slice(0, 80), ox(NUCC.box19.x, opts), oy(NUCC.box19.y, opts));
-    // Box 22: Resubmission
-    if (data.resubmissionCode) doc.text(uc(data.resubmissionCode), ox(NUCC.box22_code.x, opts), oy(NUCC.box22_code.y, opts));
-    if (data.originalRefNumber) doc.text(uc(data.originalRefNumber), ox(NUCC.box22_ref.x, opts), oy(NUCC.box22_ref.y, opts));
-    // Box 23: Prior auth
-    if (data.priorAuthNumber) doc.text(uc(data.priorAuthNumber), ox(NUCC.box23.x, opts), oy(NUCC.box23.y, opts));
-    return;
-  }
-
-  // ── Full-chrome mode — data positions derived from NUCC coordinates ──
-  setBlackData(doc);
-  doc.setFont('Courier', 'bold');
-  doc.setFontSize(FONT_SIZE);
-
-  // Box 14: Date of illness
-  if (data.dateOfIllness) {
-    doc.text(data.dateOfIllness, ox(NUCC.box14.x, opts), oy(NUCC.box14.y, opts));
-  }
-  if (data.dateOfIllnessQualifier) {
-    doc.setFontSize(SMALL_FONT);
-    doc.text(data.dateOfIllnessQualifier, ox(NUCC.box14_qualifier.x, opts), oy(NUCC.box14_qualifier.y, opts));
-    doc.setFontSize(FONT_SIZE);
-  }
-
-  // Box 17: Referring provider
-  if (data.referringProvider) {
-    doc.text(data.referringProvider, ox(NUCC.box17.x, opts), oy(NUCC.box17.y, opts));
-  }
-  if (data.referringProviderQualifier) {
-    doc.text(data.referringProviderQualifier, ox(NUCC.box17a_qual.x, opts), oy(NUCC.box17a_qual.y, opts));
-  }
-  if (data.referringProviderNpi) {
-    doc.text(data.referringProviderNpi, ox(NUCC.box17b.x, opts), oy(NUCC.box17b.y, opts));
-  }
-
-  // Box 19: Additional claim info
-  if (data.additionalClaimInfo) {
-    doc.setFontSize(6);
-    doc.text(data.additionalClaimInfo.slice(0, 80), ox(NUCC.box19.x, opts), oy(NUCC.box19.y, opts));
-    doc.setFontSize(FONT_SIZE);
-  }
-
-  // Box 22: Resubmission code
-  if (data.resubmissionCode) doc.text(data.resubmissionCode, ox(NUCC.box22_code.x, opts), oy(NUCC.box22_code.y, opts));
-  if (data.originalRefNumber) doc.text(data.originalRefNumber, ox(NUCC.box22_ref.x, opts), oy(NUCC.box22_ref.y, opts));
-
-  // Box 23: Prior auth
-  doc.text(data.priorAuthNumber, ox(NUCC.box23.x, opts), oy(NUCC.box23.y, opts));
-}
-
-function placeDiagnoses(doc: jsPDF, data: CMS1500Data, opts: CMS1500Options) {
-  if (opts.printMode === 'data-only') {
-    setDataOnlyFont(doc);
-    // Box 21: ICD indicator
-    doc.text('0', ox(NUCC.box21_icd.x, opts), oy(NUCC.box21_icd.y, opts)); // 0 = ICD-10
-    // Up to 12 diagnoses in 4 columns × 3 rows
-    for (let i = 0; i < Math.min(12, data.diagnoses.length); i++) {
-      const col = Math.floor(i / 3);
-      const row = i % 3;
-      const letter = String.fromCharCode(65 + i);
-      const x = NUCC.dx_colX[col];
-      const y = NUCC.dx_rowY[row];
-      doc.text(`${letter}. ${uc(data.diagnoses[i] || '')}`, ox(x, opts), oy(y, opts));
-    }
-    return;
-  }
-
-  // ── Full-chrome mode — data positions derived from NUCC coordinates ──
-  setBlackData(doc);
-  doc.setFont('Courier', 'bold');
-  doc.setFontSize(FONT_SIZE);
-
-  // Box 21: Up to 12 diagnoses in 4 columns × 3 rows — using NUCC grid
-  // Small offset (+12pt) past the chrome "A." label prefix
-  for (let i = 0; i < Math.min(12, data.diagnoses.length); i++) {
-    if (!data.diagnoses[i]) continue;
-    const col = Math.floor(i / 3);
-    const row = i % 3;
-    const x = NUCC.dx_colX[col] + 12; // offset past "A." label
-    const y = NUCC.dx_rowY[row];
-    doc.text(data.diagnoses[i], ox(x, opts), oy(y, opts));
-  }
-}
-
-function placeServiceLines(doc: jsPDF, data: CMS1500Data, page: number, opts: CMS1500Options) {
-  if (opts.printMode === 'data-only') {
-    setDataOnlyFont(doc);
-    const startIdx = page * 6;
-    const endIdx = Math.min(startIdx + 6, data.serviceLines.length);
-
-    for (let i = startIdx; i < endIdx; i++) {
-      const line = data.serviceLines[i];
-      const row = i - startIdx;
-      const y = NUCC.svc_rowY[row];
-
-      doc.text(uc(line.dateFrom), ox(NUCC.svc_dateFrom, opts), oy(y, opts));
-      doc.text(uc(line.dateTo), ox(NUCC.svc_dateTo, opts), oy(y, opts));
-      doc.text(uc(line.placeOfService), ox(NUCC.svc_pos, opts), oy(y, opts));
-      doc.text(uc(line.emg), ox(NUCC.svc_emg, opts), oy(y, opts));
-      doc.text(uc(line.cptCode), ox(NUCC.svc_cpt, opts), oy(y, opts));
-      doc.text(uc(line.modifier1), ox(NUCC.svc_mod1, opts), oy(y, opts));
-      doc.text(uc(line.modifier2), ox(NUCC.svc_mod2, opts), oy(y, opts));
-      doc.text(uc(line.modifier3), ox(NUCC.svc_mod3, opts), oy(y, opts));
-      doc.text(uc(line.modifier4), ox(NUCC.svc_mod4, opts), oy(y, opts));
-      doc.text(uc(line.diagnosisPointers), ox(NUCC.svc_dxPtr, opts), oy(y, opts));
-      doc.text(uc(line.charges), ox(NUCC.svc_charges, opts), oy(y, opts));
-      doc.text(uc(line.units), ox(NUCC.svc_units, opts), oy(y, opts));
-      doc.text(uc(line.renderingNpi), ox(NUCC.svc_npi, opts), oy(y, opts));
-    }
-    return;
-  }
-
-  // ── Full-chrome mode — data positions derived from NUCC coordinates ──
-  setBlackData(doc);
-  doc.setFont('Courier', 'bold');
-  doc.setFontSize(7);
-
-  const startIdx = page * 6;
-  const endIdx = Math.min(startIdx + 6, data.serviceLines.length);
-
-  for (let i = startIdx; i < endIdx; i++) {
-    const line = data.serviceLines[i];
-    const row = i - startIdx;
-    const y = NUCC.svc_rowY[row];
-
-    doc.text(line.dateFrom, ox(NUCC.svc_dateFrom, opts), oy(y, opts));           // A. FROM
-    doc.text(line.dateTo, ox(NUCC.svc_dateTo, opts), oy(y, opts));               // A. TO
-    doc.text(line.placeOfService, ox(NUCC.svc_pos, opts), oy(y, opts));           // B. POS
-    if (line.emg) doc.text(line.emg, ox(NUCC.svc_emg, opts), oy(y, opts));       // C. EMG
-    doc.text(line.cptCode, ox(NUCC.svc_cpt, opts), oy(y, opts));                 // D. CPT/HCPCS
-    if (line.modifier1) doc.text(line.modifier1, ox(NUCC.svc_mod1, opts), oy(y, opts));
-    if (line.modifier2) doc.text(line.modifier2, ox(NUCC.svc_mod2, opts), oy(y, opts));
-    if (line.modifier3) doc.text(line.modifier3, ox(NUCC.svc_mod3, opts), oy(y, opts));
-    if (line.modifier4) doc.text(line.modifier4, ox(NUCC.svc_mod4, opts), oy(y, opts));
-    doc.text(line.diagnosisPointers, ox(NUCC.svc_dxPtr, opts), oy(y, opts));      // E. Dx Pointer
-    doc.text(line.charges, ox(NUCC.svc_charges, opts), oy(y, opts));              // F. Charges
-    doc.text(line.units, ox(NUCC.svc_units, opts), oy(y, opts));                  // G. Units
-    doc.text(line.renderingNpi, ox(NUCC.svc_npi, opts), oy(y, opts));             // J. Rendering NPI
-  }
-}
-
-function placeTotals(doc: jsPDF, data: CMS1500Data, opts: CMS1500Options) {
-  if (opts.printMode === 'data-only') {
-    setDataOnlyFont(doc);
-    // Box 25: Federal Tax ID
-    if (data.federalTaxId) doc.text(uc(data.federalTaxId), ox(NUCC.box25.x, opts), oy(NUCC.box25.y, opts));
-    if (data.federalTaxIdType === 'SSN') doc.text('X', ox(NUCC.box25_ssn.x, opts), oy(NUCC.box25_ssn.y, opts));
-    if (data.federalTaxIdType === 'EIN') doc.text('X', ox(NUCC.box25_ein.x, opts), oy(NUCC.box25_ein.y, opts));
-    // Box 26: Patient account number
-    if (data.patientAccountNumber) doc.text(uc(data.patientAccountNumber), ox(NUCC.box26.x, opts), oy(NUCC.box26.y, opts));
-    // Box 27: Accept assignment
-    if (data.acceptAssignment) doc.text('X', ox(NUCC.box27_yes.x, opts), oy(NUCC.box27_yes.y, opts));
-    else doc.text('X', ox(NUCC.box27_no.x, opts), oy(NUCC.box27_no.y, opts));
-    // Box 28: Total charge
-    if (data.totalCharge) doc.text(uc(data.totalCharge), ox(NUCC.box28.x, opts), oy(NUCC.box28.y, opts));
-    // Box 29: Amount paid
-    if (data.amountPaid) doc.text(uc(data.amountPaid), ox(NUCC.box29.x, opts), oy(NUCC.box29.y, opts));
-    return;
-  }
-
-  // ── Full-chrome mode — data positions derived from NUCC coordinates ──
-  setBlackData(doc);
-  doc.setFont('Courier', 'bold');
-  doc.setFontSize(FONT_SIZE);
-
-  // Box 25: Federal Tax ID
-  doc.text(data.federalTaxId, ox(NUCC.box25.x, opts), oy(NUCC.box25.y, opts));
-  if (data.federalTaxIdType === 'SSN') doc.text('X', ox(NUCC.box25_ssn.x, opts), oy(NUCC.box25_ssn.y, opts));
-  if (data.federalTaxIdType === 'EIN') doc.text('X', ox(NUCC.box25_ein.x, opts), oy(NUCC.box25_ein.y, opts));
-
-  // Box 26: Patient account number
-  doc.text(data.patientAccountNumber, ox(NUCC.box26.x, opts), oy(NUCC.box26.y, opts));
-
-  // Box 27: Accept assignment
-  if (data.acceptAssignment) doc.text('X', ox(NUCC.box27_yes.x, opts), oy(NUCC.box27_yes.y, opts));
-  else doc.text('X', ox(NUCC.box27_no.x, opts), oy(NUCC.box27_no.y, opts));
-
-  // Box 28: Total charge
-  if (data.totalCharge) doc.text('$ ' + data.totalCharge, ox(NUCC.box28.x, opts), oy(NUCC.box28.y, opts));
-
-  // Box 29: Amount paid
-  doc.text(data.amountPaid, ox(NUCC.box29.x, opts), oy(NUCC.box29.y, opts));
-}
-
-function placeProviderData(doc: jsPDF, data: CMS1500Data, opts: CMS1500Options) {
-  if (opts.printMode === 'data-only') {
-    setDataOnlyFont(doc);
-    // Box 31: Physician signature
-    if (data.physicianSignature) doc.text(uc(data.physicianSignature), ox(NUCC.box31_sig.x, opts), oy(NUCC.box31_sig.y, opts));
-    if (data.physicianSignatureDate) doc.text(uc(data.physicianSignatureDate), ox(NUCC.box31_date.x, opts), oy(NUCC.box31_date.y, opts));
-    // Box 32: Service facility
-    if (data.serviceFacilityName) doc.text(uc(data.serviceFacilityName), ox(NUCC.box32_name.x, opts), oy(NUCC.box32_name.y, opts));
-    if (data.serviceFacilityAddress) doc.text(uc(data.serviceFacilityAddress), ox(NUCC.box32_addr.x, opts), oy(NUCC.box32_addr.y, opts));
-    const fac_csz = `${data.serviceFacilityCity}${data.serviceFacilityState ? ', ' + data.serviceFacilityState : ''} ${data.serviceFacilityZip}`.trim();
-    if (fac_csz) doc.text(uc(fac_csz), ox(NUCC.box32_csz.x, opts), oy(NUCC.box32_csz.y, opts));
-    if (data.serviceFacilityNpi) doc.text(uc(data.serviceFacilityNpi), ox(NUCC.box32a_npi.x, opts), oy(NUCC.box32a_npi.y, opts));
-    // Box 33: Billing provider
-    if (data.billingProviderPhone) doc.text(uc(data.billingProviderPhone), ox(NUCC.box33_phone.x, opts), oy(NUCC.box33_phone.y, opts));
-    if (data.billingProviderName) doc.text(uc(data.billingProviderName), ox(NUCC.box33_name.x, opts), oy(NUCC.box33_name.y, opts));
-    if (data.billingProviderAddress) doc.text(uc(data.billingProviderAddress), ox(NUCC.box33_addr.x, opts), oy(NUCC.box33_addr.y, opts));
-    const bill_csz = `${data.billingProviderCity}${data.billingProviderState ? ', ' + data.billingProviderState : ''} ${data.billingProviderZip}`.trim();
-    if (bill_csz) doc.text(uc(bill_csz), ox(NUCC.box33_csz.x, opts), oy(NUCC.box33_csz.y, opts));
-    if (data.billingProviderNpi) doc.text(uc(data.billingProviderNpi), ox(NUCC.box33a_npi.x, opts), oy(NUCC.box33a_npi.y, opts));
-    return;
-  }
-
-  // ── Full-chrome mode — data positions derived from NUCC coordinates ──
-  setBlackData(doc);
-  doc.setFont('Courier', 'bold');
-  doc.setFontSize(7);
-
-  // Box 31: Physician signature
-  doc.text(data.physicianSignature, ox(NUCC.box31_sig.x, opts), oy(NUCC.box31_sig.y, opts));
-  doc.text(data.physicianSignatureDate, ox(NUCC.box31_date.x, opts), oy(NUCC.box31_date.y, opts));
-
-  // Box 32: Service facility
-  doc.text(data.serviceFacilityName, ox(NUCC.box32_name.x, opts), oy(NUCC.box32_name.y, opts));
-  doc.text(data.serviceFacilityAddress, ox(NUCC.box32_addr.x, opts), oy(NUCC.box32_addr.y, opts));
-  doc.text(
-    `${data.serviceFacilityCity}${data.serviceFacilityState ? ', ' + data.serviceFacilityState : ''} ${data.serviceFacilityZip}`,
-    ox(NUCC.box32_csz.x, opts), oy(NUCC.box32_csz.y, opts)
-  );
-  doc.text(data.serviceFacilityNpi, ox(NUCC.box32a_npi.x + 30, opts), oy(NUCC.box32a_npi.y, opts));
-
-  // Box 33: Billing provider
-  doc.text(data.billingProviderPhone, ox(NUCC.box33_phone.x + 60, opts), oy(NUCC.box33_phone.y, opts));
-  doc.text(data.billingProviderName, ox(NUCC.box33_name.x, opts), oy(NUCC.box33_name.y, opts));
-  doc.text(data.billingProviderAddress, ox(NUCC.box33_addr.x, opts), oy(NUCC.box33_addr.y, opts));
-  doc.text(
-    `${data.billingProviderCity}${data.billingProviderState ? ', ' + data.billingProviderState : ''} ${data.billingProviderZip}`,
-    ox(NUCC.box33_csz.x, opts), oy(NUCC.box33_csz.y, opts)
-  );
-  doc.text(data.billingProviderNpi, ox(NUCC.box33a_npi.x + 24, opts), oy(NUCC.box33a_npi.y, opts));
-}
-
-// ── Alignment Test Page ──
+// ── Alignment test page (for the pre-printed form) ──
 
 export function generateAlignmentTestPage(options: Partial<CMS1500Options> = {}): string {
   const opts = { ...DEFAULT_OPTIONS, ...options };
-  const doc = new jsPDF({
-    orientation: 'portrait',
-    unit: 'pt',
-    format: 'letter',
-  });
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'letter' });
+  const dx = opts.offsetX;
+  const dy = opts.offsetY;
 
+  // Instructions sit in the blank carrier area at the top right of the form.
   doc.setFont('Courier', 'normal');
-  doc.setFontSize(10);
-  doc.setDrawColor(0);
+  doc.setTextColor(0, 0, 0);
+  doc.setFontSize(7.5);
+  [
+    'CMS-1500 ALIGNMENT TEST - PRINT ON A RED FORM',
+    'EACH X SHOULD SIT INSIDE ITS BOX. THE 8S SHOULD SIT',
+    'IN THE DATE, CHARGE AND NPI SPACES OF LINES 1 AND 6.',
+    'IF THEY ARE OFF, CHANGE THE OFFSETS IN SETTINGS:',
+    'X MOVES RIGHT, Y MOVES DOWN. 7 POINTS = 1/10 INCH.',
+    `OFFSETS NOW: X ${dx}  Y ${dy}`,
+  ].forEach((t, i) => doc.text(t, 300, 26 + i * 9));
 
-  // Title
-  doc.text('CMS-1500 Printer Alignment Test Page', PAGE_W / 2, 40, { align: 'center' });
-  doc.setFontSize(8);
-  doc.text('Print this page on a pre-printed CMS-1500 form.', PAGE_W / 2, 55, { align: 'center' });
-  doc.text('The crosshairs should land in the center of each target box.', PAGE_W / 2, 67, { align: 'center' });
-  if (opts.offsetX !== 0 || opts.offsetY !== 0) {
-    doc.text(`Current offsets: X=${opts.offsetX}pt, Y=${opts.offsetY}pt`, PAGE_W / 2, 79, { align: 'center' });
-  }
+  doc.setFontSize(DATA_FONT_SIZE);
+  const put = (col: number, line: number, text: string) => doc.text(text, colX(col) + dx, lineY(line) + dy);
 
-  // Crosshairs derived directly from the NUCC coordinate object — never duplicate positions
-  const landmarks = [
-    { x: NUCC.box1a.x,          y: NUCC.box1a.y,          label: 'Box 1a (insured ID)' },
-    { x: NUCC.box2.x,           y: NUCC.box2.y,           label: 'Box 2 (patient name)' },
-    { x: NUCC.box5_street.x,    y: NUCC.box5_street.y,    label: 'Box 5 (patient address)' },
-    { x: NUCC.box21_icd.x,      y: NUCC.box21_icd.y,      label: 'Box 21 (diagnosis)' },
-    { x: NUCC.svc_dateFrom,     y: NUCC.svc_rowY[0],      label: 'Box 24 Line 1 (first service line)' },
-    { x: NUCC.svc_dateFrom,     y: NUCC.svc_rowY[5],      label: 'Box 24 Line 6 (last service line)' },
-    { x: NUCC.box25.x,          y: NUCC.box25.y,          label: 'Box 25 (tax ID)' },
-    { x: NUCC.box31_sig.x,      y: NUCC.box31_sig.y,      label: 'Box 31 (signature)' },
-    { x: NUCC.box33_name.x,     y: NUCC.box33_name.y,     label: 'Box 33 (billing provider)' },
-  ];
+  [1, 8, 15, 24, 31, 39, 45].forEach((c) => put(c, 10, 'X'));       // 1
+  put(50, 10, '1A INSURED ID');
+  put(1, 12, '2 PATIENT NAME');
+  put(31, 12, '88 88 8888');  put(42, 12, 'X');  put(47, 12, 'X');   // 3
+  [33, 38, 42, 47].forEach((c) => put(c, 14, 'X'));                  // 6
+  put(35, 22, 'X');  put(41, 22, 'X');                               // 10a
+  put(52, 28, 'X');  put(57, 28, 'X');                               // 11d
+  put(1, 36, 'DN');  put(4, 36, '17 REFERRING NAME');  put(33, 36, '8888888888');
+  put(42, 39, '0');
+  [3, 16, 29, 42].forEach((c) => put(c, 40, 'A12345'));
+  [0, 5].forEach((row) => {
+    const ln = SVC_FIRST_LINE + row * 2;
+    put(1, ln, '88 88 88 88 88 88');
+    put(19, ln, '88');  put(25, ln, '88888');
+    put(33, ln, '88 88 88 88');
+    put(45, ln, 'A');
+    put(50, ln, '88888888');
+    put(59, ln, '888');
+    put(68, ln, '8888888888');
+  });
+  put(1, 58, '888888888');  put(17, 58, 'X');  put(19, 58, 'X');     // 25
+  put(38, 58, 'X');  put(43, 58, 'X');                               // 27
+  put(51, 58, '888888888');                                          // 28
+  put(1, 62, '31 SIGNATURE');
+  put(23, 60, '32 FACILITY NAME');  put(24, 63, '8888888888');
+  put(50, 60, '33 BILLING PROVIDER');  put(51, 63, '8888888888');
 
-  for (const lm of landmarks) {
-    const lx = ox(lm.x, opts);
-    const ly = oy(lm.y, opts);
-    const size = 8;
-    doc.line(lx - size, ly, lx + size, ly);
-    doc.line(lx, ly - size, lx, ly + size);
-    doc.circle(lx, ly, 2);
-    doc.setFontSize(5);
-    doc.text(lm.label, lx + 12, ly + 2);
-    doc.setFontSize(8);
-  }
-
-  // Instructions at bottom
-  const instrY = PAGE_H - 100;
-  doc.setFontSize(8);
-  doc.text('INSTRUCTIONS:', LEFT, instrY);
-  doc.setFontSize(7);
-  doc.text('1. Load a pre-printed CMS-1500 form in your printer.', LEFT + 8, instrY + 14);
-  doc.text('2. Print this test page onto the form.', LEFT + 8, instrY + 26);
-  doc.text('3. Check if the crosshairs land inside the correct boxes.', LEFT + 8, instrY + 38);
-  doc.text('4. If off, measure the error and enter the offset in Settings > CMS-1500 Paper Claims.', LEFT + 8, instrY + 50);
-  doc.text('5. Positive X shifts right, positive Y shifts down. Typical adjustments: +/-5 to +/-15 points.', LEFT + 8, instrY + 62);
-  doc.text('   (72 points = 1 inch, so 7 points = ~0.1 inch)', LEFT + 8, instrY + 74);
+  // Corner marks: these should touch the corners of the form's outer border.
+  doc.setDrawColor(0, 0, 0);
+  doc.setLineWidth(0.4);
+  const corner = (x: number, y: number, sx: number, sy: number) => {
+    doc.line(x + dx, y + dy, x + dx + 10 * sx, y + dy);
+    doc.line(x + dx, y + dy, x + dx, y + dy + 10 * sy);
+  };
+  corner(X_L, Y_TOP, 1, 1);
+  corner(X_R, Y_TOP, -1, 1);
+  corner(X_L, Y_BOT, 1, -1);
+  corner(X_R, Y_BOT, -1, -1);
 
   return doc.output('datauristring').split(',')[1];
 }
 
-// ── Data Assembly Helper ──
+// ── Data Assembly ──
 
 interface AssembleParams {
   client: any;
   practice: any;
   notes: any[];
+  /** Fee schedule rows, to split a visit's charge between its codes. */
+  fees?: ClaimFee[];
+  /** The clinician's name and credentials for item 31 (Settings > Signature). */
+  signer?: { name?: string; credentials?: string };
+}
+
+// Medicare wants the referring provider's first and last name only, as in PECOS.
+const NAME_TITLES = /^(DR|DOCTOR)\s+|\s+(MD|DO|NP|FNP|DNP|ARNP|APRN|PA|PA-C|PAC|MBBS|PHD|DPM|DDS|DMD|OD|DC)$/;
+
+function stripTitles(name: string): string {
+  let out = noPunct(name);
+  for (let i = 0; i < 3; i++) out = out.replace(NAME_TITLES, '').trim();
+  return out;
 }
 
 /**
- * Assemble CMS1500Data from client, practice, and notes.
+ * Assemble the form's data from the client, the practice and the signed visits.
  */
-export function assembleCMS1500Data({ client, practice, notes }: AssembleParams): CMS1500Data {
-  // Parse secondary diagnoses
-  let secondaryDx: Array<{ code: string; description: string }> = [];
+export function assembleCMS1500Data({ client, practice, notes, fees = [], signer }: AssembleParams): CMS1500Data {
+  const insuranceType = claimInsuranceType(client);
+  const medicare = insuranceType === 'medicare';
+
+  // Diagnoses: primary first, then the secondary ones
+  let secondaryDx: Array<{ code: string }> = [];
   try {
     secondaryDx = JSON.parse(client.secondary_dx || '[]');
-  } catch {}
+  } catch {
+    secondaryDx = [];
+  }
+  const diagnoses = [client.primary_dx_code, ...secondaryDx.map((d: any) => d?.code)].filter(Boolean).slice(0, 12);
 
-  // All diagnoses: primary + secondary
-  const allDx = [client.primary_dx_code, ...secondaryDx.map((d: any) => d.code)].filter(Boolean);
-
-  // Format date as MM/DD/YYYY
-  const formatDate = (d: string) => {
-    if (!d) return '';
-    const parts = d.split('-');
-    if (parts.length === 3) return `${parts[1]}/${parts[2]}/${parts[0]}`;
-    return d;
-  };
-
-  // Format date as MM/DD/YY (for service lines)
-  const formatDateShort = (d: string) => {
-    if (!d) return '';
-    const parts = d.split('-');
-    if (parts.length === 3) return `${parts[1]}/${parts[2]}/${parts[0].slice(2)}`;
-    return d;
-  };
-
-  // Build service lines from notes — one line per CPT code, skip notes without CPT
+  // Service lines: one per code, in date order. A visit without a code is left off.
   const serviceLines: CMS1500ServiceLine[] = [];
+  const placesUsed = new Set<string>();
   for (const note of notes) {
-    // Parse CPT codes
-    let cptLines: Array<{ code: string; units: number }> = [];
+    const cptLines = noteCptLines(note);
+    if (cptLines.length === 0) continue;
+    const charges = splitVisitCharge(note, cptLines, fees);
+    const modifiers = noteModifiers(note);
+
+    let pointers: number[] = [];
     try {
-      cptLines = JSON.parse(note.cpt_codes || '[]');
-    } catch {}
-    if (cptLines.length === 0 && note.cpt_code) {
-      cptLines = [{ code: note.cpt_code, units: note.units || 1 }];
+      pointers = JSON.parse(note.diagnosis_pointers || '[1]');
+    } catch {
+      pointers = [1];
     }
-    // Skip notes with no CPT codes
-    if (cptLines.length === 0 || !cptLines[0].code) continue;
+    let pointerStr = (Array.isArray(pointers) ? pointers : [1])
+      .filter((p) => Number.isInteger(p) && p >= 1 && p <= diagnoses.length)
+      .map((p) => String.fromCharCode(64 + p))
+      .join('') || 'A';
+    // Medicare: one reference letter per line (item 24E)
+    if (medicare) pointerStr = pointerStr.slice(0, 1);
 
-    // Parse modifiers
-    let modifiers: string[] = [];
-    try {
-      modifiers = JSON.parse(note.cpt_modifiers || '[]');
-    } catch {}
-
-    // Parse diagnosis pointers
-    let diagPointers: number[] = [];
-    try {
-      diagPointers = JSON.parse(note.diagnosis_pointers || '[1]');
-    } catch {}
-    const pointerStr = diagPointers.map((p: number) => String.fromCharCode(64 + p)).join('');
-
-    // Create a service line for each CPT code on this note
-    for (const cpt of cptLines) {
-      if (!cpt.code) continue;
-      const chargeAmount = note.charge_amount || 0;
+    const pos = String(note.place_of_service || '11');
+    placesUsed.add(pos);
+    cptLines.forEach((cpt, i) => {
       serviceLines.push({
-        dateFrom: formatDateShort(note.date_of_service),
-        dateTo: formatDateShort(note.date_of_service),
-        placeOfService: note.place_of_service || '11',
-        emg: '',
+        date: dateParts(note.date_of_service),
+        placeOfService: pos,
         cptCode: cpt.code,
-        modifier1: modifiers[0] || '',
-        modifier2: modifiers[1] || '',
-        modifier3: modifiers[2] || '',
-        modifier4: modifiers[3] || '',
-        diagnosisPointers: pointerStr || 'A',
-        charges: chargeAmount.toFixed(2),
+        modifiers,
+        diagnosisPointers: pointerStr,
+        chargeCents: Math.round((charges[i] || 0) * 100),
         units: String(cpt.units || 1),
         renderingNpi: note.rendering_provider_npi || practice?.npi || '',
       });
-    }
+    });
   }
 
-  // Total charge
-  const totalCharge = serviceLines.reduce((sum, l) => sum + (parseFloat(l.charges) || 0), 0);
-
-  // Subscriber relationship mapping
   const relMap: Record<string, 'self' | 'spouse' | 'child' | 'other'> = {
-    '18': 'self',
-    '01': 'spouse',
-    '19': 'child',
-    '20': 'other',
-    '21': 'other',
-    'G8': 'other',
+    '18': 'self', '01': 'spouse', '19': 'child', '20': 'other', '21': 'other', 'G8': 'other',
   };
-
   const isSelf = client.subscriber_relationship === '18' || !client.subscriber_relationship;
-  const insuredName = isSelf
-    ? `${client.last_name}, ${client.first_name}`
-    : `${client.subscriber_last_name || ''}, ${client.subscriber_first_name || ''}`;
+  const sharesAddress = client.subscriber_relationship === '01' || client.subscriber_relationship === '19';
+  const patientAddress: CMS1500Address = {
+    name: '', address: client.address || '', city: client.city || '', state: client.state || '', zip: client.zip || '',
+  };
+  const blankAddress: CMS1500Address = { name: '', address: '', city: '', state: '', zip: '' };
+  const patientName = `${client.last_name || ''}, ${client.first_name || ''}`;
+
+  // Item 32: where the service was given. A named facility wins; home visits use the
+  // patient's home; otherwise the practice's own address.
+  const practiceAddress: CMS1500Address = {
+    name: practice?.name || '', address: practice?.address || '', city: practice?.city || '', state: practice?.state || '', zip: practice?.zip || '',
+  };
+  const allHome = placesUsed.size === 1 && placesUsed.has('12');
+  // 32a is only for an outside facility's NPI, never the billing provider's own.
+  let serviceFacility = practiceAddress;
+  let serviceFacilityNpi = '';
+  if (client.service_facility_name) {
+    serviceFacility = { ...blankAddress, name: client.service_facility_name };
+    serviceFacilityNpi = client.service_facility_npi || '';
+  } else if (allHome) {
+    serviceFacility = { ...patientAddress, name: 'PATIENT HOME' };
+  }
+
+  const signature = [signer?.name, signer?.credentials].map((s) => String(s || '').trim()).filter(Boolean).join(' ')
+    || practice?.name || '';
+  const taxId = String(practice?.tax_id || '').trim();
 
   return {
-    insuranceType: (client.insurance_type || 'other').toLowerCase() as CMS1500Data['insuranceType'],
-    insuredId: client.insurance_member_id || '',
-    patientName: `${client.last_name}, ${client.first_name}`,
-    patientDob: formatDate(client.dob),
-    patientSex: client.gender || '',
-    insuredName,
-    patientAddress: client.address || '',
-    patientCity: client.city || '',
-    patientState: client.state || '',
-    patientZip: client.zip || '',
+    payerName: client.insurance_payer || '',
+    insuranceType,
+    // Medicare number: no dashes or spaces
+    insuredId: medicare ? alnum(client.insurance_member_id) : client.insurance_member_id || '',
+    patientName,
+    patientDob: dateParts(client.dob),
+    patientSex: client.gender === 'M' || client.gender === 'F' ? client.gender : '',
+    // Medicare primary: items 4, 6, 7 and 11a-11d stay blank and item 11 says NONE
+    insuredName: medicare ? '' : isSelf ? patientName : `${client.subscriber_last_name || ''}, ${client.subscriber_first_name || ''}`,
+    patientAddress,
     patientPhone: client.phone || '',
-    patientRelationship: relMap[client.subscriber_relationship] || 'self',
-    insuredAddress: isSelf ? client.address || '' : '',
-    insuredCity: isSelf ? client.city || '' : '',
-    insuredState: isSelf ? client.state || '' : '',
-    insuredZip: isSelf ? client.zip || '' : '',
-    insuredPhone: isSelf ? client.phone || '' : '',
-    otherInsuredName: '',
-    otherInsuredPolicy: '',
+    patientRelationship: medicare ? '' : relMap[client.subscriber_relationship] || 'self',
+    // There is no separate address for the insured yet. A spouse or parent nearly always
+    // shares the patient's address, so it is used for them; anyone else is left blank.
+    insuredAddress: !medicare && (isSelf || sharesAddress) ? patientAddress : blankAddress,
+    insuredPhone: !medicare && isSelf ? client.phone || '' : '',
     employmentRelated: client.employment_related === 'Y',
     autoAccident: client.auto_accident === 'Y',
-    autoAccidentState: client.auto_accident === 'Y' ? (client.auto_accident_state || '') : '',
+    autoAccidentState: client.auto_accident === 'Y' ? client.auto_accident_state || '' : '',
     otherAccident: client.other_accident === 'Y',
-    insuredGroupNumber: client.insurance_group || '',
-    insuredDob: isSelf ? formatDate(client.dob) : formatDate(client.subscriber_dob),
-    insuredSex: isSelf ? client.gender || '' : '',
-    insurancePlanName: client.insurance_payer || '',
-    otherInsurance: false,
+    insuredGroupNumber: medicare ? 'NONE' : client.insurance_group || '',
+    insuredDob: medicare ? null : dateParts(isSelf ? client.dob : client.subscriber_dob),
+    insuredSex: !medicare && isSelf && (client.gender === 'M' || client.gender === 'F') ? client.gender : '',
+    insurancePlanName: medicare ? '' : client.insurance_payer || '',
+    // No second insurance is recorded yet, so a commercial claim answers NO; Medicare leaves it blank
+    otherHealthPlan: medicare ? null : false,
     patientSignature: client.patient_signature_source === 'SOF' ? 'SIGNATURE ON FILE' : '',
-    patientSignatureDate: new Date().toLocaleDateString('en-US'),
     insuredSignature: client.insured_signature_source === 'SOF' ? 'SIGNATURE ON FILE' : '',
-    dateOfIllness: formatDate(client.onset_date),
-    dateOfIllnessQualifier: client.onset_qualifier || '431',
-    referringProvider: client.referring_physician || '',
+    dateOfIllness: dateParts(client.onset_date),
+    // Medicare does not use the qualifier; other payers want 431 (onset)
+    dateOfIllnessQualifier: medicare ? '' : client.onset_qualifier || '431',
+    referringProvider: medicare ? stripTitles(client.referring_physician || '') : client.referring_physician || '',
     referringProviderQualifier: client.referring_physician_qualifier || 'DN',
-    referringProviderId: '',
     referringProviderNpi: client.referring_npi || '',
     additionalClaimInfo: client.additional_claim_info || '',
-    diagnoses: allDx,
-    resubmissionCode: '',
-    originalRefNumber: '',
+    diagnoses,
     priorAuthNumber: client.prior_auth_number || '',
     serviceLines,
-    federalTaxId: practice?.tax_id || '',
-    federalTaxIdType: 'EIN',
-    patientAccountNumber: String(client.id),
+    federalTaxId: taxId,
+    // 123-45-6789 is a Social Security number; anything else is treated as an EIN
+    federalTaxIdType: /^\d{3}-\d{2}-\d{4}$/.test(taxId) ? 'SSN' : 'EIN',
+    patientAccountNumber: String(client.id ?? ''),
     acceptAssignment: client.claim_accept_assignment !== 'N',
-    totalCharge: totalCharge.toFixed(2),
-    amountPaid: '0.00',
-    physicianSignature: practice?.name || '',
-    physicianSignatureDate: new Date().toLocaleDateString('en-US'),
-    serviceFacilityName: client.service_facility_name || practice?.name || '',
-    serviceFacilityAddress: client.service_facility_name ? '' : practice?.address || '',
-    serviceFacilityCity: client.service_facility_name ? '' : practice?.city || '',
-    serviceFacilityState: client.service_facility_name ? '' : practice?.state || '',
-    serviceFacilityZip: client.service_facility_name ? '' : practice?.zip || '',
-    serviceFacilityNpi: client.service_facility_npi || practice?.npi || '',
-    billingProviderName: practice?.name || '',
-    billingProviderAddress: practice?.address || '',
-    billingProviderCity: practice?.city || '',
-    billingProviderState: practice?.state || '',
-    billingProviderZip: practice?.zip || '',
+    providerSignature: signature,
+    providerSignatureDate: todayParts(),
+    serviceFacility,
+    serviceFacilityNpi,
+    billingProvider: practiceAddress,
     billingProviderPhone: practice?.phone || '',
     billingProviderNpi: practice?.npi || '',
   };
