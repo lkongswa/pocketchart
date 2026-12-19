@@ -29,6 +29,7 @@ import {
   Archive,
   AlertTriangle,
   Download,
+  Eye,
 } from 'lucide-react';
 import type { Client, Note, Goal, GoalStatus, Discipline, SOAPSection, NoteFormat, CptLine, PlaceOfService, ContractedEntity, EntityFeeSchedule, StagedGoal, ProgressReportGoalStatus, ProgressReportData, ComplianceTracking, VisitType, Evaluation, NoteMode, DischargeData, DischargeGoalStatus, DischargeReason, DischargeRecommendation, EpisodeSummary, MeasurementType } from '../../shared/types';
 import { getPatternCategories } from '../../shared/goal-patterns';
@@ -1918,8 +1919,10 @@ export default function NoteFormPage() {
           setSavedNoteId(resultNoteId);
           setJustSigned(true);
           setExistingSignedAt(new Date().toISOString());
-          // Show fax prompt if client has referring physician with fax
-          if (resultNoteId && client?.referring_fax?.trim()) {
+          // A progress report goes to the doctor, so signing one offers to fax it (when the
+          // doctor's fax number is on file). An ordinary visit note is not offered: it can
+          // still be faxed by hand from the chart.
+          if (isProgressReport && resultNoteId && client?.referring_fax?.trim()) {
             setShowFaxPrompt(true);
           }
           // Pro nudge for Basic users (once per month)
@@ -1973,6 +1976,19 @@ export default function NoteFormPage() {
     } catch (err) {
       console.error('Failed to delete note:', err);
       setToast('Failed to delete note.');
+    }
+  };
+
+  /** Opens the note's PDF in the app's own viewer; nothing is saved to disk. */
+  const handleViewPdf = async () => {
+    const targetId = savedNoteId || (noteId ? parseInt(noteId, 10) : null);
+    if (!targetId) return;
+    try {
+      const { base64Pdf, filename } = await window.api.notes.generatePdf(targetId);
+      await openPdf({ base64: base64Pdf, name: filename });
+    } catch (err) {
+      console.error('Failed to open note PDF:', err);
+      setToast('The PDF could not be opened.');
     }
   };
 
@@ -3616,6 +3632,15 @@ export default function NoteFormPage() {
                   </button>
                   <button
                     className="btn-secondary btn-sm flex items-center gap-1.5"
+                    onClick={handleViewPdf}
+                    title="View PDF"
+                    data-view-pdf
+                  >
+                    <Eye className="w-4 h-4" />
+                    View PDF
+                  </button>
+                  <button
+                    className="btn-secondary btn-sm flex items-center gap-1.5"
                     onClick={handleDownloadPdf}
                     title="Download note as PDF"
                   >
@@ -3684,6 +3709,17 @@ export default function NoteFormPage() {
             >
               Cancel
             </button>
+            {isEditing && (
+              <button
+                className="btn-ghost p-2 text-[var(--color-text-secondary)] hover:text-[var(--color-primary)]"
+                onClick={handleViewPdf}
+                title="View PDF"
+                aria-label="View PDF"
+                data-view-pdf
+              >
+                <Eye className="w-4 h-4" />
+              </button>
+            )}
             {isEditing && (
               <button
                 className="btn-ghost flex items-center gap-2 text-[var(--color-text-secondary)] hover:text-[var(--color-primary)]"
