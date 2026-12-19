@@ -811,6 +811,18 @@ const ClientDetailPage: React.FC = () => {
     }
   };
 
+  // Change what kind of document a file is filed as (for example, a letter that was filed as a
+  // signed plan of care by mistake). Only the kind changes; nothing else on the record is touched.
+  const handleChangeDocumentKind = async (documentId: number, category: ClientDocumentCategory) => {
+    try {
+      await window.api.documents.updateMeta({ documentId, category });
+      const docsData = await window.api.documents.list({ clientId });
+      setDocuments(docsData);
+    } catch (err) {
+      console.error('Failed to change document kind:', err);
+    }
+  };
+
   const handleOpenDocument = async (documentId: number) => {
     const doc = documents.find((d) => d.id === documentId);
     if (doc && (isPdfFile(doc.file_type) || isPdfFile(doc.original_name))) {
@@ -2705,22 +2717,19 @@ const ClientDetailPage: React.FC = () => {
         icon={<ClipboardList size={18} />}
         title="Orders & Certifications"
         actions={
-          <label className="btn-primary btn-sm gap-1.5 cursor-pointer">
+          // A plain button: the app opens its own file window. (A hidden file input here used to
+          // open a second file window first, whose choice was thrown away.)
+          <button
+            type="button"
+            className="btn-primary btn-sm gap-1.5"
+            onClick={() => handleUploadDocument({
+              category: 'signed_poc' as ClientDocumentCategory,
+              physician_name: client.referring_physician || undefined,
+              received_date: new Date().toISOString().split('T')[0],
+            })}
+          >
             <Upload size={14} /> Upload POC
-            <input
-              type="file"
-              className="hidden"
-              accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.gif,.bmp,.tiff"
-              onChange={async (e) => {
-                e.target.value = '';
-                await handleUploadDocument({
-                  category: 'signed_poc' as ClientDocumentCategory,
-                  physician_name: client.referring_physician || undefined,
-                  received_date: new Date().toISOString().split('T')[0],
-                });
-              }}
-            />
-          </label>
+          </button>
         }
       >
         <div className="p-5">
@@ -2868,20 +2877,15 @@ const ClientDetailPage: React.FC = () => {
               >
                 <Printer size={14} /> Fax intake
               </button>
-              <label className="btn-primary btn-sm gap-1.5 cursor-pointer">
+              {/* A plain upload is always filed as Other; the kind can be changed on its row
+                  afterwards. It must never pick up signed-plan-of-care details from Upload POC. */}
+              <button
+                type="button"
+                className="btn-primary btn-sm gap-1.5"
+                onClick={() => handleUploadDocument({ category: 'other' as ClientDocumentCategory })}
+              >
                 <Upload size={14} /> Upload
-                <input
-                  type="file"
-                  className="hidden"
-                  accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.gif,.bmp,.tiff"
-                  onChange={async (e) => {
-                    e.target.value = '';
-                    // A plain upload is always filed as Other. It must never pick up the
-                    // signed-plan-of-care details left over from an earlier Upload POC.
-                    await handleUploadDocument({ category: 'other' as ClientDocumentCategory });
-                  }}
-                />
-              </label>
+              </button>
             </div>
           }
         >
@@ -2924,13 +2928,26 @@ const ClientDetailPage: React.FC = () => {
                       </p>
                       <p className="text-xs text-[var(--color-text-secondary)]">
                         {(CLIENT_DOCUMENT_CATEGORY_LABELS as any)[doc.category] || doc.category}
-                        {doc.physician_name ? ` · ${doc.physician_name}` : ''}
-                        {doc.certification_period_start && doc.certification_period_end
+                        {/* The physician and certification dates belong to a signed plan of care only. */}
+                        {(doc.category === 'signed_poc' || doc.category === 'recertification') && doc.physician_name ? ` · ${doc.physician_name}` : ''}
+                        {(doc.category === 'signed_poc' || doc.category === 'recertification') && doc.certification_period_start && doc.certification_period_end
                           ? ` · ${formatDate(doc.certification_period_start)} – ${formatDate(doc.certification_period_end)}`
                           : ''}
                       </p>
                     </div>
                     <div className="flex items-center gap-1">
+                      <select
+                        className="text-xs border border-gray-200 rounded px-1.5 py-1 bg-white text-[var(--color-text-secondary)] max-w-[11rem]"
+                        title="Change what kind of document this is"
+                        aria-label={`Kind of document for ${doc.original_name}`}
+                        value={doc.category}
+                        onChange={(e) => handleChangeDocumentKind(doc.id, e.target.value as ClientDocumentCategory)}
+                      >
+                        {!(doc.category in CLIENT_DOCUMENT_CATEGORY_LABELS) && <option value={doc.category}>{doc.category}</option>}
+                        {Object.entries(CLIENT_DOCUMENT_CATEGORY_LABELS).map(([value, label]) => (
+                          <option key={value} value={value}>{label}</option>
+                        ))}
+                      </select>
                       <button
                         className="btn-ghost p-1.5"
                         title="Open"
