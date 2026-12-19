@@ -118,7 +118,7 @@ export default function OnboardingChecklist() {
       description: 'Secure your clinical records with a 4-digit PIN',
       actionLabel: 'Set PIN',
       icon: <Lock size={16} />,
-      navigate: () => navigate('/settings?section=practice-pin'),
+      navigate: () => navigate('/settings?section=security'),
     },
     {
       key: 'hasClient',
