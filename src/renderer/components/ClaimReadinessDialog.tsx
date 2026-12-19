@@ -66,7 +66,7 @@ export default function ClaimReadinessDialog({
             {readiness.failCount > 0 && (
               <div className="flex items-center gap-1.5">
                 <XCircle className="w-4 h-4 text-red-500" />
-                <span className="text-sm font-medium text-red-700">{readiness.failCount} required</span>
+                <span className="text-sm font-medium text-red-700">{readiness.failCount} to fix</span>
               </div>
             )}
             {readiness.warnCount > 0 && (
@@ -82,7 +82,7 @@ export default function ClaimReadinessDialog({
                 </span>
               ) : (
                 <span className="badge bg-red-100 text-red-700 text-xs font-semibold">
-                  Missing Required Fields
+                  Fix Before Sending
                 </span>
               )}
             </div>

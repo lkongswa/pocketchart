@@ -1258,6 +1258,8 @@ export interface CMS1500UnbilledNote {
   date_of_service: string;
   cpt_code: string;
   cpt_codes: string;
+  cpt_modifiers?: string;
+  units?: number;
   charge_amount: number;
   signed_at: string;
   time_in?: string | null;

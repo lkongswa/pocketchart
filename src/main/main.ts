@@ -5330,6 +5330,18 @@ function registerIpcHandlers() {
     };
   }
 
+  // What the claim form needs besides the client and the visits: the fee schedule (to split a
+  // visit's charge between its codes) and the clinician's name for item 31.
+  function getClaimExtras() {
+    const fees = db.prepare('SELECT cpt_code, amount, effective_date FROM fee_schedule WHERE deleted_at IS NULL').all() as any[];
+    const setting = (key: string) => (db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as any)?.value || '';
+    return {
+      fees,
+      signer: { name: setting('signature_name'), credentials: setting('signature_credentials') },
+      groupNpi: setting('group_npi'),
+    };
+  }
+
   safeHandle('cms1500:generate', (_event, data: { clientId: number; noteIds: number[]; printMode?: 'full' | 'data-only' }) => {
     const client = db.prepare('SELECT * FROM clients WHERE id = ? AND deleted_at IS NULL').get(data.clientId) as any;
     if (!client) throw new Error('Client not found');
@@ -5347,7 +5359,7 @@ function registerIpcHandlers() {
       throw new Error('These visits are marked private pay, so there is nothing to put on an insurance claim form.');
     }
 
-    const cms1500Data = assembleCMS1500Data({ client, practice, notes: notesData });
+    const cms1500Data = assembleCMS1500Data({ client, practice, notes: notesData, ...getClaimExtras() });
     const options = getCMS1500Options();
     if (data.printMode) options.printMode = data.printMode;
     const base64Pdf = generateCMS1500(cms1500Data, options);
@@ -5397,7 +5409,7 @@ function registerIpcHandlers() {
 
     return clients.map((client: any) => {
       const unbilledNotes = db.prepare(`
-        SELECT n.id, n.date_of_service, n.cpt_code, n.cpt_codes, n.charge_amount, n.signed_at, n.time_in
+        SELECT n.id, n.date_of_service, n.cpt_code, n.cpt_codes, n.cpt_modifiers, n.units, n.charge_amount, n.signed_at, n.time_in
         FROM notes n
         WHERE n.client_id = ? AND n.deleted_at IS NULL
           AND n.signed_at IS NOT NULL
@@ -5469,7 +5481,7 @@ function registerIpcHandlers() {
         ).all(...entry.noteIds, entry.clientId) as any[];
         if (!notesData.length) continue;
 
-        const cms1500Data = assembleCMS1500Data({ client, practice, notes: notesData });
+        const cms1500Data = assembleCMS1500Data({ client, practice, notes: notesData, ...getClaimExtras() });
 
         if (!firstClient) doc.addPage();
         firstClient = false;
@@ -5494,7 +5506,7 @@ function registerIpcHandlers() {
         ).all(...entry.noteIds, entry.clientId) as any[];
         if (!notesData.length) continue;
 
-        const cms1500Data = assembleCMS1500Data({ client, practice, notes: notesData });
+        const cms1500Data = assembleCMS1500Data({ client, practice, notes: notesData, ...getClaimExtras() });
         const base64Pdf = generateCMS1500(cms1500Data, options);
 
         results.push({
