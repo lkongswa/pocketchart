@@ -443,16 +443,19 @@ export interface Evaluation {
 }
 
 /** Text added to a SIGNED note afterwards. The signed note itself is never changed. */
+/** One amendment of a signed note: it was opened, changed and signed again. */
 export interface NoteAmendment {
   id: number;
   note_id: number;
-  content: string;
-  reason: string;
   /** When the amendment was signed (ISO timestamp). */
   signed_at: string;
+  /** Who signed the amendment. */
   signature_typed: string;
-  signature_image?: string;
-  content_hash?: string;
+  reason: string;
+  /** Plain-words lines, one per thing that changed. */
+  changes: string[];
+  /** When the version it replaced had been signed; that version is kept and can be opened. */
+  previous_signed_at: string;
 }
 
 export interface Note {
@@ -2235,7 +2238,8 @@ export interface PocketChartAPI {
     /** Amendments added to a signed note, oldest first. */
     listAmendments: (noteId: number) => Promise<NoteAmendment[]>;
     /** Add a signed amendment to a SIGNED note. The note is not changed. Returns the note's amendments. */
-    amend: (noteId: number, data: { text: string; reason: string; signature_typed: string; signature_image?: string }) => Promise<NoteAmendment[]>;
+    amend: (noteId: number, data: Partial<Note>, reason: string) => Promise<{ note: Note; amendments: NoteAmendment[] }>;
+    generateVersionPdf: (noteId: number, amendmentId: number) => Promise<{ base64Pdf: string; filename: string }>;
   };
   evaluations: {
     listByClient: (clientId: number) => Promise<Evaluation[]>;
@@ -2252,6 +2256,7 @@ export interface PocketChartAPI {
     listIncomplete: () => Promise<any[]>;
     listAll: () => Promise<any[]>;
     generatePdf: (evalId: number) => Promise<{ base64Pdf: string; filename: string }>;
+    generateVersionPdf: (evalId: number, versionIndex: number) => Promise<{ base64Pdf: string; filename: string }>;
     signatureLog: (evalId: number) => Promise<SignatureLog>;
     addSignatureFollowup: (data: SignatureFollowupInput) => Promise<CommunicationLogEntry>;
     signatureLogPdf: (evalId: number) => Promise<{ base64Pdf: string; filename: string }>;

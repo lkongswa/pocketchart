@@ -896,7 +896,10 @@ const ClientDetailPage: React.FC = () => {
         { label: 'View Note', icon: <Eye size={14} />, onClick: () => navigate(`/clients/${clientId}/note/${note.id}`) },
         { label: 'Generate Superbill', icon: <Receipt size={14} />, onClick: () => navigate(`/clients/${clientId}/superbill`, { state: { preselectedNoteIds: [note.id] } }) },
         { label: 'Fax to Physician', icon: <Printer size={14} />, onClick: () => { setFaxDocumentId(note.id); setFaxDocType('note'); setShowFaxModal(true); } },
-        { label: 'Amend', icon: <Edit size={14} />, onClick: () => navigate(`/clients/${clientId}/note/${note.id}`, { state: { amend: true } }), dividerBefore: true },
+        // Progress reports and discharge summaries cannot be amended yet (signing them also updates goals and the client's status).
+        ...(note.note_type !== 'progress_report' && note.note_type !== 'discharge'
+          ? [{ label: 'Amend', icon: <Edit size={14} />, onClick: () => navigate(`/clients/${clientId}/note/${note.id}`, { state: { amend: true } }), dividerBefore: true }]
+          : []),
       ];
     }
     return [

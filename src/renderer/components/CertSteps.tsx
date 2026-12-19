@@ -92,7 +92,7 @@ export function evalSteps({ ev, span, doctor, fax, live }: {
   };
   if (Array.isArray(content?.amendments)) {
     for (const a of content.amendments) {
-      sign.details.push(`Amended ${stampLong(a.amended_at)}${a.previous?.signed_at ? ` (first signed ${stampLong(a.previous.signed_at)})` : ''}. Reason: ${a.reason || ''}`);
+      sign.details.push(`Amended ${stampLong(a.amended_at)}${a.signature_typed ? ` by ${a.signature_typed}` : ''}${a.previous?.signed_at ? ` (version before it signed ${stampLong(a.previous.signed_at)})` : ''}. Reason: ${a.reason || ''}`);
     }
   }
 

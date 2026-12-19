@@ -230,7 +230,9 @@ const allSections: HelpSectionData[] = [
           <li>
             <B>Signed Notes & Evaluations</B> — Once signed, clinical documentation is locked.
             Anything changed afterwards goes through <B>Amend</B>, which needs a reason and a
-            signature and is recorded in the audit trail.
+            new signature. The document then says at the bottom that it was amended, when, by
+            whom and what changed, the version signed before is kept, and the amendment is
+            recorded in the audit trail.
           </li>
           <li>
             <B>Local Storage</B> — Your database never leaves your machine unless you choose to
@@ -706,11 +708,13 @@ const allSections: HelpSectionData[] = [
           edited, preserving a complete clinical record.
         </li>
         <li>
-          To add or correct something after signing, open the signed note and click{' '}
-          <B>Amend</B> (or right-click the note on the client's chart and choose <B>Amend</B>).
-          Write what you are adding and why, then click <B>Sign amendment</B>. The signed note is
-          not changed: the amendment is saved under it with its own date, time and signature, and
-          it prints on the note's PDF.
+          To fix something after signing, open the signed note and click <B>Amend</B> (or
+          right-click the note on the client's chart and choose <B>Amend</B>). Give a reason,
+          make your changes in the note itself, then click <B>Sign amendment</B>. A short note
+          at the bottom, on screen and in the PDF, says the note was amended, when, by whom, why
+          and what changed. The version signed before is kept: click <B>View original</B> in
+          that note to open it. An invoice or claim form already made for the visit is not
+          changed. Progress reports and discharge summaries cannot be amended yet.
         </li>
         <li>
           Click <B>Save Draft</B> to keep a note unfinished and return to it later before signing.
@@ -747,8 +751,9 @@ const allSections: HelpSectionData[] = [
         </li>
         <li>
           To change a signed evaluation, open it and click <B>Amend</B>. Give a reason, make the
-          change, and click <B>Sign amendment</B>. The evaluation and its PDF then show that it
-          was amended, when, and why.
+          change, and click <B>Sign amendment</B>. A short note at the bottom of the evaluation
+          and its PDF then says it was amended, when, by whom, why and what changed. The version
+          signed before is kept: click <B>View original</B> in that note to open it.
         </li>
       </ul>
     ),

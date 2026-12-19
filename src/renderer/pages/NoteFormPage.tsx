@@ -40,7 +40,10 @@ import GoalProgressTimeline from '../components/GoalProgressTimeline';
 import { METRIC_OPTIONS, calculateProgress, getMetricDirection } from '../../shared/goal-metrics';
 import type { ValidationIssue, ValidationFixes } from '../../shared/types/validation';
 import SignConfirmDialog from '../components/SignConfirmDialog';
-import NoteAmendments from '../components/NoteAmendments';
+import AmendmentList from '../components/AmendmentList';
+import { EvalAmendStart } from '../components/EvalDateCorrection';
+import { openPdf } from '../components/pdf/openPdf';
+import type { NoteAmendment } from '../../shared/types';
 import { starterDxOptions } from '../../shared/icd10Data';
 import { checkDxCode, dxProblemText } from '../../shared/dxCheck';
 import FaxPrompt from '../components/FaxPrompt';
@@ -162,6 +165,16 @@ export default function NoteFormPage() {
   const [signatureImage, setSignatureImage] = useState('');
   const [signatureTyped, setSignatureTyped] = useState('');
   const [existingSignedAt, setExistingSignedAt] = useState('');
+  // Amending a signed note: the reason comes first, then the note opens for editing and is
+  // signed again. Nothing is saved until then.
+  const [amendReason, setAmendReason] = useState<string | null>(null);
+  const [askAmendReason, setAskAmendReason] = useState(false);
+  const [amendments, setAmendments] = useState<NoteAmendment[]>([]);
+  /** The form as it stood when the amendment was started (to tell what, if anything, changed). */
+  const amendStart = useRef<{ all: string; billing: string; date: string } | null>(null);
+  const amending = Boolean(existingSignedAt) && amendReason !== null;
+  /** Signed and not being amended: read-only. */
+  const locked = Boolean(existingSignedAt) && !amending;
   // V2/V3 Billing fields
   const [placeOfService, setPlaceOfService] = useState<PlaceOfService>('11');
   const [cptModifiers, setCptModifiers] = useState<string[]>([]);
@@ -287,6 +300,29 @@ export default function NoteFormPage() {
   const lookBackRange = { onOrBefore: dateOfService };
   const lastFreq = isProgressReport ? lastFrequency(priorDocs, lookBackRange) : null;
   const isDischarge = noteMode === 'discharge';
+  // Signing a progress report or a discharge summary also updates goals, visit counts and the
+  // client's status, so those two are not opened for amending here.
+  const canAmend = Boolean(existingSignedAt) && savedNoteId != null && !isProgressReport && !isDischarge;
+
+  // The amendments already signed for this note.
+  useEffect(() => {
+    if (!existingSignedAt || savedNoteId == null) { setAmendments([]); return; }
+    let cancelled = false;
+    window.api.notes.listAmendments(savedNoteId)
+      .then((rows) => { if (!cancelled) setAmendments(rows || []); })
+      .catch(() => { /* the list is extra; the note still shows */ });
+    return () => { cancelled = true; };
+  }, [savedNoteId, Boolean(existingSignedAt)]);
+
+  // "Amend" on the chart's menu opens the note with the reason asked straight away.
+  const amendAsked = useRef(false);
+  useEffect(() => {
+    if (loading || amendAsked.current || !canAmend) return;
+    if ((location.state as { amend?: boolean } | null)?.amend) {
+      amendAsked.current = true;
+      setAskAmendReason(true);
+    }
+  }, [loading, canAmend]);
 
   // Addressed goal categories for Quick Chips intelligence
   const addressedCategories = useMemo(() => {
@@ -806,14 +842,36 @@ export default function NoteFormPage() {
   // Keep a ref to the latest performAutoSave so useBlocker can call it
   const performAutoSaveRef = useRef<() => Promise<void>>(async () => {});
 
+  // What an amendment can change, as text, to tell whether anything was changed.
+  const amendBillingSnapshot = () => JSON.stringify({
+    cptLines: cptLines.filter((l) => l.code.trim()), cptModifiers, placeOfService, chargeAmount, entityId, rateOverride,
+  });
+  const amendSnapshot = () => JSON.stringify({
+    subjective, objective, assessment, plan, dateOfService, timeIn, timeOut, goalsAddressed, sessionProgress,
+    rateOverrideReason, patientName, billing: amendBillingSnapshot(),
+  });
+  const amendDirty = amending && amendStart.current !== null && amendSnapshot() !== amendStart.current.all;
+  const startAmending = (reason: string) => {
+    amendStart.current = { all: amendSnapshot(), billing: amendBillingSnapshot(), date: dateOfService };
+    setAskAmendReason(false);
+    setJustSigned(false);
+    setAmendReason(reason);
+  };
+
   // Block React Router navigation and auto-save before leaving
   const noteBlocker = useBlocker(
     ({ currentLocation, nextLocation }) =>
-      hasUnsavedChanges && !existingSignedAt && currentLocation.pathname !== nextLocation.pathname
+      ((hasUnsavedChanges && !existingSignedAt) || amendDirty) && currentLocation.pathname !== nextLocation.pathname
   );
 
   useEffect(() => {
     if (noteBlocker.state === 'blocked') {
+      if (existingSignedAt) {
+        // Amending: nothing is saved until the amendment is signed.
+        if (window.confirm('Leave without signing the amendment? Your changes will not be saved.')) noteBlocker.proceed();
+        else noteBlocker.reset();
+        return;
+      }
       performAutoSaveRef.current().then(() => {
         noteBlocker.proceed();
       }).catch(() => {
@@ -988,7 +1046,7 @@ export default function NoteFormPage() {
    * A line the therapist has edited is never changed or removed.
    */
   const syncGoalToObjective = (goal: Goal, addressed: boolean, performanceValue: string) => {
-    if (existingSignedAt) return;
+    if (locked) return;
     const mt = (goal.measurement_type || 'percentage') as MeasurementType;
     const { stem, withPerformance } = goalObjectiveText(goal, client?.discipline);
     const blankLine = withPerformance(goalPerformanceBlank(mt, goal.instrument));
@@ -1386,6 +1444,27 @@ export default function NoteFormPage() {
 
   /** Opens the sign confirmation dialog with validation results */
   const handleSignClick = async () => {
+    if (amending && amendStart.current) {
+      if (!amendDirty) { setToast('Nothing has been changed yet.'); return; }
+      // Changes that should never happen quietly: asked about before the amendment is signed.
+      if (dateOfService !== amendStart.current.date && !window.confirm(
+        'You changed the date of service on a signed note.\n\n'
+        + 'The amendment note will show the old and the new date. An appointment, invoice or claim form made for the old date is not changed.\n\n'
+        + 'Change the date?'
+      )) return;
+      if (amendBillingSnapshot() !== amendStart.current.billing && (existingInvoice || claimFormMade)) {
+        const where = [
+          existingInvoice ? `invoice ${existingInvoice.invoice_number}` : '',
+          claimFormMade ? 'a claim form' : '',
+        ].filter(Boolean).join(' and ');
+        if (!window.confirm(
+          `This visit is already on ${where}.\n\n`
+          + 'You changed its billing codes, units or charge. The amendment changes the note only: '
+          + `${existingInvoice && claimFormMade ? 'the invoice and the claim form' : existingInvoice ? 'the invoice' : 'the claim form'} will no longer match it until you correct ${existingInvoice && claimFormMade ? 'them' : 'it'} too.\n\n`
+          + 'Sign the amendment anyway?'
+        )) return;
+      }
+    }
     // Fetch authorization data for exceeded warning
     let authExceeded = false;
     let authDetail = { units_used: 0, units_approved: 0 };
@@ -1516,6 +1595,8 @@ export default function NoteFormPage() {
   const handleSaveFixesOnly = async (fixes: ValidationFixes) => {
     applyFixesToState(fixes);
     setSignDialogOpen(false);
+    // Amending: nothing is saved until the amendment is signed; the fixes stay on the form.
+    if (amending) return;
 
     // Explicitly persist the fixes NOW — don't rely on the auto-save timer.
     // We can't use handleSave(false) because that navigates away.
@@ -1675,9 +1756,19 @@ export default function NoteFormPage() {
         noteData.units = 0;
       }
 
+      // Amending a signed note: the old version is kept, the note is updated and signed again,
+      // and what changed is written under it. None of the first-signing steps below run again.
+      const amendingNow = sign && amending && noteIdRef.current != null;
+      let amended: { note: Note; amendments: NoteAmendment[] } | null = null;
       // Updates the draft autosave already created (if any) instead of making a second note;
       // also links the appointment on first create.
-      const resultNoteId: number | null = await persistNote(noteData);
+      let resultNoteId: number | null;
+      if (amendingNow) {
+        amended = await window.api.notes.amend(noteIdRef.current!, noteData, amendReason || '');
+        resultNoteId = noteIdRef.current;
+      } else {
+        resultNoteId = await persistNote(noteData);
+      }
 
       // Save progress report goals and update goal statuses
       if (sign && isProgressReport) {
@@ -1786,7 +1877,13 @@ export default function NoteFormPage() {
       }
 
       setFormSaved(true);
-      if (sign && resultNoteId) {
+      if (amended) {
+        setExistingSignedAt(amended.note.signed_at || new Date().toISOString());
+        setAmendments(amended.amendments);
+        amendStart.current = null;
+        setAmendReason(null);
+        setToast('Amendment signed and saved');
+      } else if (sign && resultNoteId) {
         if (isDischarge) {
           if (isStandaloneDischarge) {
             // Check for unbilled notes
@@ -1841,11 +1938,24 @@ export default function NoteFormPage() {
         setToast('Draft saved');
         setTimeout(() => navigate(`/clients/${clientId}`), 500);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to save note:', err);
-      setToast('Failed to save note. Please try again.');
+      setToast(amending
+        ? String(err?.message || 'The amendment could not be saved.').replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+        : 'Failed to save note. Please try again.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  /** Opens the note as it was signed before an amendment. */
+  const viewVersionBefore = async (amendmentId: number) => {
+    if (savedNoteId == null) return;
+    try {
+      const { base64Pdf, filename } = await window.api.notes.generateVersionPdf(savedNoteId, amendmentId);
+      await openPdf({ base64: base64Pdf, name: filename });
+    } catch (err: any) {
+      setToast(String(err?.message || 'The earlier version could not be opened.').replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
     }
   };
 
@@ -2171,6 +2281,29 @@ export default function NoteFormPage() {
           </div>
         </div>
 
+        {/* Signed: locked until it is amended */}
+        {existingSignedAt && (amending ? (
+          <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 mb-4 text-sm text-amber-800" data-amending>
+            <div className="font-semibold">You are amending this signed note.</div>
+            <div>Nothing is saved until you click “Sign amendment” at the bottom. Reason: {amendReason}</div>
+          </div>
+        ) : (
+          <div className="flex items-center gap-3 flex-wrap rounded-lg border border-[var(--color-border)] bg-gray-50 px-4 py-3 mb-4 text-sm text-[var(--color-text-secondary)]" data-signed-lock>
+            <span>
+              {canAmend
+                ? 'This note is signed, so it is locked. To fix something in it, click Amend.'
+                : isProgressReport || isDischarge
+                  ? `This ${isProgressReport ? 'progress report' : 'discharge summary'} is signed, so it is locked. Progress reports and discharge summaries cannot be amended yet.`
+                  : 'This note is signed, so it is locked.'}
+            </span>
+            {canAmend && (
+              <button type="button" className="btn-primary btn-sm" onClick={() => setAskAmendReason(true)}>
+                Amend
+              </button>
+            )}
+          </div>
+        ))}
+
         {/* Standalone Discharge Header */}
         {isStandaloneDischarge && (
           <div className="card p-4 mb-4 bg-amber-50/50 border-l-4 border-l-amber-400">
@@ -2192,7 +2325,7 @@ export default function NoteFormPage() {
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
                 <label className="label">Discharge Date</label>
-                <input type="date" className="input" value={dateOfService} onChange={(e) => setDateOfService(e.target.value)} />
+                <input type="date" className="input" value={dateOfService} onChange={(e) => setDateOfService(e.target.value)} disabled={locked} />
               </div>
             </div>
           </div>
@@ -2202,6 +2335,7 @@ export default function NoteFormPage() {
             <Clock className="w-5 h-5 text-[var(--color-primary)]" />
             <h2 className="section-title mb-0">Session Info</h2>
           </div>
+          <fieldset disabled={locked} className="min-w-0">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
             <div>
               <label className="label">Date of Service</label>
@@ -2287,6 +2421,7 @@ export default function NoteFormPage() {
               clientDob={client?.dob}
             />
           </div>
+          </fieldset>
 
           {/* 8-Minute Rule Real-Time Indicator */}
           {client?.discipline && eightMinRuleApplies(client.discipline) && (() => {
@@ -2329,6 +2464,7 @@ export default function NoteFormPage() {
           )}
 
           {/* Billing Fields */}
+          <fieldset disabled={locked} className="min-w-0">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4 pt-4 border-t border-[var(--color-border)]">
             <div>
               <label className="label">Place of Service</label>
@@ -2361,13 +2497,15 @@ export default function NoteFormPage() {
               <p className="text-xs text-[var(--color-text-tertiary)] mt-1">For billing purposes</p>
             </div>
           </div>
+          </fieldset>
 
           {/* Contracted Entity */}
           {entities.length > 0 && (
-            <div className="mt-4 pt-4 border-t border-[var(--color-border)]">
+            <fieldset disabled={locked} className="min-w-0 mt-4 pt-4 border-t border-[var(--color-border)]">
               <label className="flex items-center gap-2 cursor-pointer mb-3">
                 <input
                   type="checkbox"
+                  disabled={Boolean(existingSignedAt)}
                   checked={isContractedVisit}
                   onChange={(e) => {
                     setIsContractedVisit(e.target.checked);
@@ -2436,6 +2574,7 @@ export default function NoteFormPage() {
                     <select
                       className="select w-full"
                       value={noteType}
+                      disabled={Boolean(existingSignedAt)}
                       onChange={(e) => {
                         setNoteType(e.target.value);
                         // Auto-populate rate
@@ -2485,7 +2624,7 @@ export default function NoteFormPage() {
                 </div>
                 </div>
               )}
-            </div>
+            </fieldset>
           )}
         </div>
         )}
@@ -2597,7 +2736,7 @@ export default function NoteFormPage() {
           onInsert={getNoteBankInsertHandler('S')}
           anchorRef={getNoteBankButtonRef('S')}
           placeholder={NOTE_FORMAT_SECTIONS[noteFormat][0].placeholder}
-          disabled={!!existingSignedAt}
+          disabled={locked}
           priorityCategories={combinedPriority}
           belowHeader={isProgressReport ? (
             <LookBack
@@ -2606,7 +2745,7 @@ export default function NoteFormPage() {
                 evalSources(priorDocs, 'current_complaints', { ...lookBackRange, section: 'Current Complaints' }),
               )}
               current={subjective}
-              disabled={!!existingSignedAt}
+              disabled={locked}
               onAdd={(text) => setSubjective(addPriorText(subjective, text))}
             />
           ) : undefined}
@@ -2667,7 +2806,7 @@ export default function NoteFormPage() {
                           <select
                             className="select text-xs py-1 w-[5.5rem] flex-shrink-0"
                             value={sp?.value || ''}
-                            disabled={!!existingSignedAt}
+                            disabled={locked}
                             onChange={(e) => {
                               const o = opts.find(x => x.value === e.target.value);
                               setVal(o ? o.value : '', o ? o.numeric : 0);
@@ -2683,7 +2822,7 @@ export default function NoteFormPage() {
                             className="input text-xs w-16 px-2 py-1 flex-shrink-0"
                             placeholder="val"
                             value={sp?.value || ''}
-                            disabled={!!existingSignedAt}
+                            disabled={locked}
                             onChange={(e) => { const v = e.target.value; setVal(v, parseInt(v, 10) || 0); }}
                             title="This session"
                           />
@@ -2748,9 +2887,9 @@ export default function NoteFormPage() {
           onInsert={getNoteBankInsertHandler('O')}
           anchorRef={getNoteBankButtonRef('O')}
           placeholder={NOTE_FORMAT_SECTIONS[noteFormat][1].placeholder}
-          disabled={!!existingSignedAt}
+          disabled={locked}
           priorityCategories={combinedPriority}
-          extraChips={existingSignedAt ? undefined : goalObjectiveChips}
+          extraChips={locked ? undefined : goalObjectiveChips}
           onExtraChipInsert={handleGoalChipInsert}
         />
 
@@ -2802,7 +2941,7 @@ export default function NoteFormPage() {
                         value={prg.current_value || ''}
                         numericValue={prg.current_numeric ?? 0}
                         colorScheme="target"
-                        disabled={!!existingSignedAt}
+                        disabled={locked}
                         onSelect={(val, num) => {
                           const updated = [...progressReportGoals];
                           updated[idx] = { ...updated[idx], current_value: val, current_numeric: num };
@@ -2815,7 +2954,7 @@ export default function NoteFormPage() {
                     <div>
                       <label className="label text-xs">Status</label>
                       <select className="select text-sm w-full" value={prg.status_at_report}
-                        disabled={!!existingSignedAt}
+                        disabled={locked}
                         onChange={(e) => {
                           const updated = [...progressReportGoals];
                           updated[idx] = { ...updated[idx], status_at_report: e.target.value as ProgressReportGoalStatus };
@@ -2829,7 +2968,7 @@ export default function NoteFormPage() {
                     <div className="md:col-span-2">
                       <label className="label text-xs">Performance Summary</label>
                       <input className="input text-sm w-full" placeholder="Brief narrative (metric captured above)"
-                        disabled={!!existingSignedAt}
+                        disabled={locked}
                         value={prg.performance_data}
                         onChange={(e) => {
                           const updated = [...progressReportGoals];
@@ -2841,7 +2980,7 @@ export default function NoteFormPage() {
                   <div className="mt-2">
                     <label className="label text-xs">Clinical Notes</label>
                     <textarea className="textarea text-sm" rows={2}
-                      disabled={!!existingSignedAt}
+                      disabled={locked}
                       placeholder="Goal-specific observations..."
                       value={prg.clinical_notes}
                       onChange={(e) => {
@@ -2993,7 +3132,7 @@ export default function NoteFormPage() {
             onChange={setAssessment}
             discipline={discipline}
             section="A"
-            disabled={!!existingSignedAt}
+            disabled={locked}
           />
         </div>
 
@@ -3007,13 +3146,13 @@ export default function NoteFormPage() {
                 evalSources(priorDocs, 'clinical_impression', { ...lookBackRange, section: 'Clinical Impression' }),
               )}
               current={clinicalSummary}
-              disabled={!!existingSignedAt}
+              disabled={locked}
               onAdd={(text) => setClinicalSummary(addPriorText(clinicalSummary, text))}
             />
             <textarea
               className="textarea"
               rows={4}
-              disabled={!!existingSignedAt}
+              disabled={locked}
               placeholder="Summarize overall progress, changes in functional status, response to treatment, and rationale for continued skilled services..."
               value={clinicalSummary}
               onChange={(e) => setClinicalSummary(e.target.value)}
@@ -3036,7 +3175,7 @@ export default function NoteFormPage() {
             onInsert={getNoteBankInsertHandler('P')}
             anchorRef={getNoteBankButtonRef('P')}
             placeholder={NOTE_FORMAT_SECTIONS[noteFormat][3].placeholder}
-            disabled={!!existingSignedAt}
+            disabled={locked}
             priorityCategories={combinedPriority}
           />
         )}
@@ -3049,14 +3188,14 @@ export default function NoteFormPage() {
               <div>
                 <label className="label text-xs">Frequency (sessions/week)</label>
                 <input type="number" className="input" min={1} max={7}
-                  disabled={!!existingSignedAt}
+                  disabled={locked}
                   value={prFrequencyPerWeek ?? ''}
                   onChange={(e) => setPrFrequencyPerWeek(parseInt(e.target.value) || null)} />
               </div>
               <div>
                 <label className="label text-xs">Duration (weeks)</label>
                 <input type="number" className="input" min={1}
-                  disabled={!!existingSignedAt}
+                  disabled={locked}
                   value={prDurationWeeks ?? ''}
                   onChange={(e) => setPrDurationWeeks(parseInt(e.target.value) || null)} />
               </div>
@@ -3078,11 +3217,11 @@ export default function NoteFormPage() {
               <LookBack
                 sources={reportSources(priorDocs, 'continued_treatment_justification', lookBackRange)}
                 current={continuedTreatmentJustification}
-                disabled={!!existingSignedAt}
+                disabled={locked}
                 onAdd={(text) => setContinuedTreatmentJustification(addPriorText(continuedTreatmentJustification, text))}
               />
               <textarea className="textarea" rows={3}
-                disabled={!!existingSignedAt}
+                disabled={locked}
                 placeholder="Justify continued skilled therapy services: patient demonstrates ongoing potential for functional improvement as evidenced by..."
                 value={continuedTreatmentJustification}
                 onChange={(e) => setContinuedTreatmentJustification(e.target.value)} />
@@ -3095,11 +3234,11 @@ export default function NoteFormPage() {
                   evalSources(priorDocs, 'treatment_plan', { ...lookBackRange, section: 'Treatment Plan' }),
                 )}
                 current={planOfCareUpdate}
-                disabled={!!existingSignedAt}
+                disabled={locked}
                 onAdd={(text) => setPlanOfCareUpdate(addPriorText(planOfCareUpdate, text))}
               />
               <textarea className="textarea" rows={2}
-                disabled={!!existingSignedAt}
+                disabled={locked}
                 placeholder="Updates to treatment approach, goals, or discharge planning..."
                 value={planOfCareUpdate}
                 onChange={(e) => setPlanOfCareUpdate(e.target.value)} />
@@ -3123,7 +3262,7 @@ export default function NoteFormPage() {
                 <select
                   className="select text-sm w-full"
                   value={dischargeData.discharge_reason}
-                  disabled={!!existingSignedAt}
+                  disabled={locked}
                   onChange={(e) => setDischargeData(prev => ({ ...prev, discharge_reason: e.target.value as DischargeReason }))}
                 >
                   {Object.entries(DISCHARGE_REASON_LABELS).map(([val, label]) => (
@@ -3136,7 +3275,7 @@ export default function NoteFormPage() {
                 <input
                   className="input text-sm w-full"
                   placeholder="Additional details..."
-                  disabled={!!existingSignedAt}
+                  disabled={locked}
                   value={dischargeData.discharge_reason_detail}
                   onChange={(e) => setDischargeData(prev => ({ ...prev, discharge_reason_detail: e.target.value }))}
                 />
@@ -3153,44 +3292,44 @@ export default function NoteFormPage() {
             <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
               <div>
                 <label className="label text-xs">Start of Care</label>
-                <input type="date" className="input text-sm" disabled={!!existingSignedAt}
+                <input type="date" className="input text-sm" disabled={locked}
                   value={dischargeData.start_of_care}
                   onChange={(e) => setDischargeData(prev => ({ ...prev, start_of_care: e.target.value }))} />
               </div>
               <div>
                 <label className="label text-xs">Discharge Date</label>
-                <input type="date" className="input text-sm" disabled={!!existingSignedAt}
+                <input type="date" className="input text-sm" disabled={locked}
                   value={dischargeData.discharge_date || dateOfService}
                   onChange={(e) => setDischargeData(prev => ({ ...prev, discharge_date: e.target.value }))} />
               </div>
               <div>
                 <label className="label text-xs">Total Visits</label>
-                <input type="number" className="input text-sm" disabled={!!existingSignedAt}
+                <input type="number" className="input text-sm" disabled={locked}
                   value={dischargeData.total_visits}
                   onChange={(e) => setDischargeData(prev => ({ ...prev, total_visits: parseInt(e.target.value) || 0 }))} />
               </div>
               <div>
                 <label className="label text-xs">Frequency (sessions/week)</label>
-                <input type="number" className="input text-sm" min={1} max={7} disabled={!!existingSignedAt}
+                <input type="number" className="input text-sm" min={1} max={7} disabled={locked}
                   value={dischargeData.frequency_per_week ?? ''}
                   onChange={(e) => setDischargeData(prev => ({ ...prev, frequency_per_week: parseInt(e.target.value) || null }))} />
               </div>
               <div>
                 <label className="label text-xs">Duration (weeks)</label>
-                <input type="number" className="input text-sm" min={1} disabled={!!existingSignedAt}
+                <input type="number" className="input text-sm" min={1} disabled={locked}
                   value={dischargeData.duration_weeks ?? ''}
                   onChange={(e) => setDischargeData(prev => ({ ...prev, duration_weeks: parseInt(e.target.value) || null }))} />
               </div>
               <div>
                 <label className="label text-xs">Discipline</label>
-                <input className="input text-sm" disabled={!!existingSignedAt}
+                <input className="input text-sm" disabled={locked}
                   value={dischargeData.discipline}
                   onChange={(e) => setDischargeData(prev => ({ ...prev, discipline: e.target.value }))} />
               </div>
             </div>
             <div className="mt-3">
               <label className="label text-xs">Primary Diagnosis</label>
-              <input className="input text-sm w-full" disabled={!!existingSignedAt}
+              <input className="input text-sm w-full" disabled={locked}
                 value={dischargeData.primary_dx}
                 onChange={(e) => setDischargeData(prev => ({ ...prev, primary_dx: e.target.value }))} />
             </div>
@@ -3249,7 +3388,7 @@ export default function NoteFormPage() {
                         value={dg.current_value || ''}
                         numericValue={dg.current_numeric ?? 0}
                         colorScheme="target"
-                        disabled={!!existingSignedAt}
+                        disabled={locked}
                         onSelect={(val, num) => {
                           const updated = [...dischargeGoals];
                           updated[idx] = { ...updated[idx], current_value: val, current_numeric: num };
@@ -3262,7 +3401,7 @@ export default function NoteFormPage() {
                     <div>
                       <label className="label text-xs">Final Status <span className="text-red-500">*</span></label>
                       <select className="select text-sm w-full" value={dg.status_at_report}
-                        disabled={!!existingSignedAt}
+                        disabled={locked}
                         onChange={(e) => {
                           const updated = [...dischargeGoals];
                           updated[idx] = { ...updated[idx], status_at_report: e.target.value };
@@ -3277,7 +3416,7 @@ export default function NoteFormPage() {
                     <div className="md:col-span-2">
                       <label className="label text-xs">Final Performance</label>
                       <input className="input text-sm w-full" placeholder="e.g., 90% accuracy, independent"
-                        disabled={!!existingSignedAt}
+                        disabled={locked}
                         value={dg.performance_data}
                         onChange={(e) => {
                           const updated = [...dischargeGoals];
@@ -3289,7 +3428,7 @@ export default function NoteFormPage() {
                   <div className="mt-2">
                     <label className="label text-xs">Summary</label>
                     <textarea className="textarea text-sm" rows={2}
-                      disabled={!!existingSignedAt}
+                      disabled={locked}
                       placeholder="Goal-specific summary..."
                       value={dg.clinical_notes}
                       onChange={(e) => {
@@ -3316,7 +3455,7 @@ export default function NoteFormPage() {
               <div>
                 <label className="label text-xs">Prior Level of Function</label>
                 <textarea className="textarea text-sm" rows={3}
-                  disabled={!!existingSignedAt}
+                  disabled={locked}
                   placeholder="Describe the patient's functional level prior to treatment..."
                   value={dischargeData.prior_level_of_function}
                   onChange={(e) => setDischargeData(prev => ({ ...prev, prior_level_of_function: e.target.value }))} />
@@ -3324,7 +3463,7 @@ export default function NoteFormPage() {
               <div>
                 <label className="label text-xs">Current Level of Function</label>
                 <textarea className="textarea text-sm" rows={3}
-                  disabled={!!existingSignedAt}
+                  disabled={locked}
                   placeholder="Describe the patient's current functional level at discharge..."
                   value={dischargeData.current_level_of_function}
                   onChange={(e) => setDischargeData(prev => ({ ...prev, current_level_of_function: e.target.value }))} />
@@ -3345,7 +3484,7 @@ export default function NoteFormPage() {
                     <input
                       type="checkbox"
                       checked={dischargeData.recommendations.includes(key)}
-                      disabled={!!existingSignedAt}
+                      disabled={locked}
                       onChange={(e) => {
                         setDischargeData(prev => ({
                           ...prev,
@@ -3360,19 +3499,19 @@ export default function NoteFormPage() {
                   </label>
                   {key === 'referral' && dischargeData.recommendations.includes('referral') && (
                     <input className="input text-sm mt-1 ml-6" placeholder="Referred to..."
-                      disabled={!!existingSignedAt}
+                      disabled={locked}
                       value={dischargeData.referral_to}
                       onChange={(e) => setDischargeData(prev => ({ ...prev, referral_to: e.target.value }))} />
                   )}
                   {key === 'return_to_therapy' && dischargeData.recommendations.includes('return_to_therapy') && (
                     <input className="input text-sm mt-1 ml-6" placeholder="Return to therapy if..."
-                      disabled={!!existingSignedAt}
+                      disabled={locked}
                       value={dischargeData.return_to_therapy_if}
                       onChange={(e) => setDischargeData(prev => ({ ...prev, return_to_therapy_if: e.target.value }))} />
                   )}
                   {key === 'equipment' && dischargeData.recommendations.includes('equipment') && (
                     <input className="input text-sm mt-1 ml-6" placeholder="Equipment details..."
-                      disabled={!!existingSignedAt}
+                      disabled={locked}
                       value={dischargeData.equipment_details}
                       onChange={(e) => setDischargeData(prev => ({ ...prev, equipment_details: e.target.value }))} />
                   )}
@@ -3382,7 +3521,7 @@ export default function NoteFormPage() {
             <div className="mt-4">
               <label className="label text-xs">Additional Recommendations</label>
               <textarea className="textarea text-sm" rows={3}
-                disabled={!!existingSignedAt}
+                disabled={locked}
                 placeholder="Any additional recommendations, home program details, or follow-up instructions..."
                 value={dischargeData.additional_recommendations}
                 onChange={(e) => setDischargeData(prev => ({ ...prev, additional_recommendations: e.target.value }))} />
@@ -3407,7 +3546,7 @@ export default function NoteFormPage() {
               placeholder="e.g. Jane Smith, PT, DPT"
               value={signatureTyped}
               onChange={(e) => setSignatureTyped(e.target.value)}
-              disabled={Boolean(existingSignedAt)}
+              disabled={locked}
             />
           </div>
 
@@ -3440,12 +3579,17 @@ export default function NoteFormPage() {
           )}
         </div>
 
-        {/* Amendments: text added to a signed note, each with its own date, time and signature */}
+        {/* The amendment note: each time the signed note was amended, by whom, why and what changed */}
         {existingSignedAt && savedNoteId != null && (
-          <NoteAmendments
-            noteId={savedNoteId}
-            startOpen={Boolean((location.state as { amend?: boolean } | null)?.amend)}
-            onSaved={() => setToast('Amendment signed and saved')}
+          <AmendmentList
+            entries={amendments.map((a) => ({
+              key: a.id,
+              signedAt: a.signed_at,
+              signer: a.signature_typed,
+              reason: a.reason,
+              changes: a.changes,
+              onViewOriginal: a.previous_signed_at ? () => viewVersionBefore(a.id) : undefined,
+            }))}
           />
         )}
 
@@ -3550,6 +3694,7 @@ export default function NoteFormPage() {
                 PDF
               </button>
             )}
+            {!existingSignedAt && (
             <button
               className="btn-primary flex items-center gap-2"
               onClick={() => handleSave(false)}
@@ -3558,14 +3703,28 @@ export default function NoteFormPage() {
               <Save className="w-4 h-4" />
               {saving ? 'Saving...' : 'Save Draft'}
             </button>
+            )}
+            {locked ? (
+              <>
+                {canAmend && (
+                  <button type="button" className="btn-secondary" onClick={() => setAskAmendReason(true)}>
+                    Amend
+                  </button>
+                )}
+                <span className="flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-emerald-700" data-signed-chip>
+                  <CheckCircle className="w-4 h-4" /> Signed {new Date(existingSignedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                </span>
+              </>
+            ) : (
             <button
               className="flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg border-2 border-amber-500 text-amber-700 bg-white hover:bg-amber-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               onClick={handleSignClick}
-              disabled={saving || Boolean(existingSignedAt)}
+              disabled={saving}
             >
               <CheckCircle className="w-4 h-4" />
-              {saving ? 'Saving...' : 'Sign & Finalize'}
+              {saving ? 'Saving...' : amending ? 'Sign amendment' : 'Sign & Finalize'}
             </button>
+            )}
             </div>
           </div>
         )}
@@ -3962,7 +4121,19 @@ export default function NoteFormPage() {
         issues={signDialogIssues}
         onClientUpdate={handleClientUpdate}
         clientName={client ? `${client.first_name} ${client.last_name}`.trim() : undefined}
+        amending={amending}
       />
+
+      {/* Amend a signed note: the reason first, then it opens for editing */}
+      {askAmendReason && locked && canAmend && (
+        <EvalAmendStart
+          isRecert={false}
+          isNote
+          signedAt={existingSignedAt}
+          onStart={startAmending}
+          onClose={() => setAskAmendReason(false)}
+        />
+      )}
 
       <FaxPrompt
         isOpen={showFaxPrompt}
