@@ -130,6 +130,8 @@ export default function BillingPage() {
   // Modals
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
+  // Set when the payment form is opened from a client's chart ("Record Payment").
+  const [paymentClientId, setPaymentClientId] = useState<number | undefined>(undefined);
   const [showCsvImport, setShowCsvImport] = useState(false);
   const [editingInvoice, setEditingInvoice] = useState<(Invoice & { items: InvoiceItem[] }) | null>(null);
   const [pipelinePreSelectedClientId, setPipelinePreSelectedClientId] = useState<number | undefined>();
@@ -174,6 +176,14 @@ export default function BillingPage() {
       setActiveTab('cms1500');
     } else if (tab === 'invoices') {
       setActiveTab('invoices');
+    }
+    // Chart "Record Payment": open the payment form with that client already chosen.
+    const newPayment = params.get('newPayment');
+    if (newPayment) {
+      setActiveTab('payments');
+      setPaymentClientId(Number(newPayment) || undefined);
+      setShowPaymentModal(true);
+      navigate('/billing', { replace: true }); // so coming back to Billing does not reopen the form
     }
   }, [location.search]);
 
@@ -2288,12 +2298,13 @@ export default function BillingPage() {
 
       <PaymentModal
         isOpen={showPaymentModal}
-        onClose={() => setShowPaymentModal(false)}
+        onClose={() => { setShowPaymentModal(false); setPaymentClientId(undefined); }}
         onSave={() => {
           loadData();
         }}
         clients={clients}
         invoices={invoices}
+        preselectedClientId={paymentClientId}
       />
 
       <CSVPaymentImportModal

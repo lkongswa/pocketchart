@@ -150,7 +150,7 @@ export default function OnboardingChecklist() {
       description: 'Protect your data with a backup export',
       actionLabel: 'Export Backup',
       icon: <HardDrive size={16} />,
-      navigate: () => navigate('/settings?section=backup'),
+      navigate: () => navigate('/settings?section=backup-export'),
     },
   ];
 

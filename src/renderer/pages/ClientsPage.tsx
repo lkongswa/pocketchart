@@ -68,6 +68,16 @@ const ClientsPage: React.FC = () => {
     }
   }, [location.search]);
 
+  // Open the Add Client form straight away (dashboard "New client", getting-started "Add Client").
+  useEffect(() => {
+    if ((location.state as { openNewClient?: boolean } | null)?.openNewClient) {
+      window.history.replaceState({}, ''); // so coming back to this page does not reopen the form
+      if (!guardAction()) return; // same trial guard as this page's own Add Client button
+      setViewMode('clients');
+      setModalOpen(true);
+    }
+  }, [location.state]);
+
   const loadClients = useCallback(async () => {
     setLoading(true);
     try {
