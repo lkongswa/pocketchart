@@ -634,11 +634,14 @@ export default function BillingPage() {
   const clientReadiness = React.useMemo(() => {
     const map = new Map<number, CMS1500Readiness>();
     for (const uc of unbilledClients) {
-      const readiness = computeClaimReadiness(uc._fullClient || uc as any, practice);
+      // Check the visits that are ticked; before any is ticked, check them all.
+      const picked = selectedNotes.get(uc.id);
+      const visits = picked && picked.size > 0 ? uc.unbilledNotes.filter(n => picked.has(n.id)) : uc.unbilledNotes;
+      const readiness = computeClaimReadiness(uc._fullClient || uc as any, practice, visits as any, { fees: feeSchedule });
       map.set(uc.id, readiness);
     }
     return map;
-  }, [unbilledClients, practice]);
+  }, [unbilledClients, practice, selectedNotes, feeSchedule]);
 
   const toggleClientSelection = (clientId: number) => {
     setSelectedClients(prev => {
@@ -1345,8 +1348,8 @@ export default function BillingPage() {
               </span>
             </div>
             <div className="flex items-center gap-3">
-              {/* Print mode toggle — data-only back-burnered until form calibration is sorted */}
-              {/* <div className="flex items-center gap-1 bg-gray-100 rounded-lg p-0.5" title="CMS-1500 format">
+              {/* Which paper the claim is printed on */}
+              <div className="flex items-center gap-1 bg-gray-100 rounded-lg p-0.5" title="Which paper you will print on">
                 <button
                   className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
                     cms1500PrintMode === 'full'
@@ -1354,9 +1357,9 @@ export default function BillingPage() {
                       : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text)]'
                   }`}
                   onClick={() => setCms1500PrintMode('full')}
-                  title="Full form with red chrome — prints the complete CMS-1500"
+                  title="Draws the form as well as your data. For your records. Medicare does not accept it."
                 >
-                  Full Form
+                  Plain Paper
                 </button>
                 <button
                   className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
@@ -1365,11 +1368,11 @@ export default function BillingPage() {
                       : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text)]'
                   }`}
                   onClick={() => setCms1500PrintMode('data-only')}
-                  title="Data only — for printing on pre-printed CMS-1500 paper"
+                  title="Prints only your data, to go onto a red CMS-1500 form. Use this for Medicare."
                 >
-                  Data Only
+                  Red Form
                 </button>
-              </div> */}
+              </div>
               {/* Output mode toggle */}
               <div className="flex items-center gap-1 bg-gray-100 rounded-lg p-0.5">
                 <button
@@ -1506,12 +1509,13 @@ export default function BillingPage() {
                       <div className="bg-gray-50/50 border-t px-4 py-2">
                         {/* Readiness warnings */}
                         {readiness && !readiness.ready && (
-                          <div className="mb-2 p-2 rounded bg-red-50 border border-red-200 text-xs text-red-600">
-                            <span className="font-medium">Missing required fields:</span>{' '}
-                            {readiness.checks
-                              .filter(c => c.status === 'fail')
-                              .map(c => c.label)
-                              .join(', ')}
+                          <div className="mb-2 p-2 rounded bg-red-50 border border-red-200 text-xs text-red-600" data-testid="claim-problems">
+                            <span className="font-medium">Fix before sending:</span>
+                            <ul className="mt-1 space-y-0.5">
+                              {readiness.checks.filter(c => c.status === 'fail').map(c => (
+                                <li key={c.field}>{c.label}{c.message ? `: ${c.message}` : ''}</li>
+                              ))}
+                            </ul>
                           </div>
                         )}
                         {/* Note rows */}

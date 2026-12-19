@@ -65,6 +65,7 @@ import type { RehabChip, RehabChipCategory } from '../hooks/useRehabChips';
 import { useEvalSections } from '../hooks/useEvalSections';
 import { getGoalCategoriesFromPlan } from '../../shared/intervention-goal-map';
 import { getPatternsForCategory } from '../../shared/goal-patterns';
+import { visitFeeTotal } from '../../shared/claimChecks';
 
 // ── Types ──
 
@@ -2644,6 +2645,11 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
       if (sign && soapOn && !amendingNow && (sessionNote.subjective?.trim() || sessionNote.objective?.trim() || sessionNote.assessment?.trim() || sessionNote.plan?.trim())) {
         try {
           const filteredCptLines = sessionNote.cpt_codes.filter(l => l.code.trim());
+          // Price the visit from the fee schedule, the way the visit note page does.
+          let evalVisitCharge = 0;
+          try {
+            evalVisitCharge = visitFeeTotal(filteredCptLines, await window.api.feeSchedule.list());
+          } catch { /* the fee schedule is optional */ }
           await window.api.notes.create({
             client_id: cid,
             date_of_service: sessionNote.date_of_service || evalDate,
@@ -2653,6 +2659,7 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
             cpt_code: filteredCptLines[0]?.code || '',
             cpt_codes: JSON.stringify(filteredCptLines),
             cpt_modifiers: JSON.stringify(snModifiers),
+            charge_amount: evalVisitCharge,
             place_of_service: (sessionNote.place_of_service || '11') as PlaceOfService,
             subjective: sessionNote.subjective || '',
             objective: sessionNote.objective || '',

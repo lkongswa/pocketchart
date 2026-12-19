@@ -5195,7 +5195,7 @@ function registerIpcHandlers() {
 
     return clients.map((client: any) => {
       const unbilledNotes = db.prepare(`
-        SELECT n.id, n.date_of_service, n.cpt_code, n.cpt_codes, n.charge_amount, n.signed_at, n.time_in
+        SELECT n.id, n.date_of_service, n.cpt_code, n.cpt_codes, n.cpt_modifiers, n.units, n.charge_amount, n.signed_at, n.time_in
         FROM notes n
         WHERE n.client_id = ? AND n.deleted_at IS NULL
           AND n.signed_at IS NOT NULL

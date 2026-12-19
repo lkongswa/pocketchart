@@ -414,8 +414,13 @@ const ClientDetailPage: React.FC = () => {
   // CMS-1500 readiness
   const signedNotes = notes.filter(n => n.signed_at);
   // Notes for the insurance claim form: a private-pay visit is never put on it.
-  const claimNotes = signedNotes.filter(n => n.payer_type !== 'private');
-  const claimReadiness = useClaimReadiness(client, practice, claimNotes);
+  // A visit already saved on a claim (Billing > Claim Preview) is not put on another one.
+  const claimNotes = useMemo(
+    () => signedNotes.filter(n => n.payer_type !== 'private' && !n.cms1500_generated_at),
+    [notes]
+  );
+  const claimReadinessOptions = useMemo(() => ({ fees: feeSchedule }), [feeSchedule]);
+  const claimReadiness = useClaimReadiness(client, practice, claimNotes, claimReadinessOptions);
 
   const handleCompleteChart = () => {
     const sections = [...new Set(chartCompleteness.missing.map(m => m.section))];

@@ -1,10 +1,13 @@
 import { useMemo } from 'react';
 import type { Client, Practice, Note, CMS1500Readiness, CMS1500ReadinessCheck } from '../../shared/types';
 import { dxProblems, dxProblemText } from '../../shared/dxCheck';
+import { checkVisitsForClaim, claimInsuranceType, looksLikeMbi, type ClaimFee } from '../../shared/claimChecks';
 
 export interface ClaimReadinessOptions {
   mode?: 'cms1500' | '837P';
   clearinghouseConnected?: boolean;
+  /** The fee schedule. With it, a visit that has no charge of its own is priced the way the claim form prices it. */
+  fees?: ClaimFee[];
 }
 
 /**
@@ -22,6 +25,8 @@ export function computeClaimReadiness(
   }
 
   const checks: CMS1500ReadinessCheck[] = [];
+  // Original Medicare has its own rules for several boxes (Medicare Claims Processing Manual ch. 26).
+  const medicare = claimInsuranceType(client) === 'medicare';
 
   // --- Patient Info (Box 1-5) ---
   checks.push({
@@ -31,11 +36,16 @@ export function computeClaimReadiness(
     message: client.insurance_payer ? undefined : 'Insurance payer is required',
   });
 
+  const mbiLooksWrong = medicare && !!client.insurance_member_id && !looksLikeMbi(client.insurance_member_id);
   checks.push({
     field: 'insurance_member_id',
-    label: 'Member ID (Box 1a)',
-    status: client.insurance_member_id ? 'pass' : 'fail',
-    message: client.insurance_member_id ? undefined : 'Insurance member ID is required',
+    label: medicare ? 'Medicare Number (Box 1a)' : 'Member ID (Box 1a)',
+    status: !client.insurance_member_id ? 'fail' : mbiLooksWrong ? 'warn' : 'pass',
+    message: !client.insurance_member_id
+      ? 'Insurance member ID is required'
+      : mbiLooksWrong
+        ? 'A Medicare number has 11 letters and digits. Check it against the red, white and blue card.'
+        : undefined,
   });
 
   const hasFullName = client.first_name && client.last_name;
@@ -76,7 +86,8 @@ export function computeClaimReadiness(
   });
 
   // --- Insurance / Subscriber (Box 4, 6, 7, 9, 11) ---
-  if (client.subscriber_relationship !== '18') {
+  // On a Medicare claim the patient is always the insured, so these two do not apply.
+  if (!medicare && client.subscriber_relationship !== '18') {
     const hasSub = client.subscriber_first_name && client.subscriber_last_name;
     checks.push({
       field: 'subscriber_name',
@@ -86,12 +97,14 @@ export function computeClaimReadiness(
     });
   }
 
-  checks.push({
-    field: 'insurance_group',
-    label: 'Group Number (Box 11)',
-    status: client.insurance_group ? 'pass' : 'warn',
-    message: client.insurance_group ? undefined : 'Group number recommended',
-  });
+  if (!medicare) {
+    checks.push({
+      field: 'insurance_group',
+      label: 'Group Number (Box 11)',
+      status: client.insurance_group ? 'pass' : 'warn',
+      message: client.insurance_group ? undefined : 'Group number recommended',
+    });
+  }
 
   // --- Diagnosis (Box 21) ---
   checks.push({
@@ -133,18 +146,31 @@ export function computeClaimReadiness(
   });
 
   // --- Referring Provider (Box 17) ---
+  // Medicare sends a therapy claim back without the doctor who signed the plan of care.
   checks.push({
     field: 'referring_physician',
     label: 'Referring Provider (Box 17)',
-    status: client.referring_physician ? 'pass' : 'warn',
-    message: client.referring_physician ? undefined : 'Referring provider recommended',
+    status: client.referring_physician ? 'pass' : medicare ? 'fail' : 'warn',
+    message: client.referring_physician
+      ? undefined
+      : medicare
+        ? 'Medicare needs the doctor who signed the plan of care'
+        : 'Referring provider recommended',
   });
 
+  const referringNpiDigits = String(client.referring_npi || '').replace(/\D/g, '');
+  const referringNpiOk = referringNpiDigits.length === 10;
   checks.push({
     field: 'referring_npi',
     label: 'Referring NPI (Box 17b)',
-    status: client.referring_npi ? 'pass' : 'warn',
-    message: client.referring_npi ? undefined : 'Referring provider NPI recommended',
+    status: referringNpiOk ? 'pass' : medicare ? 'fail' : 'warn',
+    message: referringNpiOk
+      ? undefined
+      : client.referring_npi
+        ? 'An NPI has 10 digits'
+        : medicare
+          ? "Medicare needs the referring doctor's NPI"
+          : 'Referring provider NPI recommended',
   });
 
   // --- Practice Info (Box 25, 33) ---
@@ -177,7 +203,17 @@ export function computeClaimReadiness(
       field: 'signed_notes',
       label: 'Signed Notes',
       status: signedNotes.length > 0 ? 'pass' : 'fail',
-      message: signedNotes.length > 0 ? `${signedNotes.length} signed note(s) available` : 'At least one signed note is required',
+      message: signedNotes.length > 0 ? `${signedNotes.length} signed note(s) available` : 'No signed visit is waiting for a claim',
+    });
+
+    // The visits themselves: a line with no charge, or a Medicare visit without its therapy modifier.
+    checkVisitsForClaim(client, signedNotes, options?.fees || []).forEach((issue, i) => {
+      checks.push({
+        field: `visit_${issue.noteId}_${i}`,
+        label: `Visit on ${issue.date}`,
+        status: issue.severity,
+        message: issue.message,
+      });
     });
   }
 
@@ -230,6 +266,6 @@ export function useClaimReadiness(
 ): CMS1500Readiness {
   return useMemo(
     () => computeClaimReadiness(client, practice, notes, options),
-    [client, practice, notes, options?.mode, options?.clearinghouseConnected]
+    [client, practice, notes, options?.mode, options?.clearinghouseConnected, options?.fees]
   );
 }

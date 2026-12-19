@@ -85,6 +85,12 @@ function feeCents(code: string, units: number, fees: ClaimFee[]): number {
   return match && match.amount ? Math.round(match.amount * units * 100) : 0;
 }
 
+/** What the fee schedule says a visit with these codes costs, in dollars (0 when no code has a fee). */
+export function visitFeeTotal(lines: ClaimCptLine[], fees: ClaimFee[] = []): number {
+  const cents = lines.reduce((sum, l) => sum + feeCents(String(l.code || '').trim().toUpperCase(), Number(l.units) || 1, fees), 0);
+  return cents / 100;
+}
+
 /**
  * The charge for each code on a visit, in dollars. A visit stores one total, so a visit with
  * two codes has to be split: by the fee schedule when it adds up to the visit's total,

@@ -1973,12 +1973,12 @@ export default function SettingsPage() {
         )}
       </CollapsibleSection>
 
-      {/* CMS-1500 Paper Claims — back-burnered for next feature push */}
-      {false && (
+      {/* CMS-1500 Paper Claims */}
+      {(
       <CollapsibleSection
         icon={<Printer className="w-5 h-5" />}
         title="CMS-1500 Paper Claims"
-        description={cms1500PrintMode === 'data-only' ? 'Data-only mode' : 'Full form mode'}
+        description={cms1500PrintMode === 'data-only' ? 'Printing on red forms' : 'Printing on plain paper'}
         sectionId="settings-cms1500"
         isOpen={openSectionId === 'cms1500'}
         onToggle={() => toggleSection('cms1500')}
@@ -1986,9 +1986,9 @@ export default function SettingsPage() {
         <div className="space-y-6">
           {/* Default Print Format */}
           <div>
-            <label className="label">Default Print Format</label>
+            <label className="label">Paper You Print On</label>
             <p className="text-xs text-[var(--color-text-secondary)] mb-3">
-              Choose the default format when generating CMS-1500 claim forms. You can override this per-batch on the Claim Preview tab.
+              This is the usual choice for claim forms. You can change it for one batch on the Claim Preview tab in Billing.
             </p>
             <div className="flex items-center gap-4">
               <label className="flex items-center gap-2 cursor-pointer">
@@ -2000,8 +2000,8 @@ export default function SettingsPage() {
                   onChange={() => setCms1500PrintMode('full')}
                   className="accent-[var(--color-primary)]"
                 />
-                <span className="text-sm text-[var(--color-text)]">Full Form</span>
-                <span className="text-xs text-[var(--color-text-secondary)]">— prints the complete red-ink CMS-1500</span>
+                <span className="text-sm text-[var(--color-text)]">Plain Paper</span>
+                <span className="text-xs text-[var(--color-text-secondary)]">— draws the form as well as your data. For your records. Medicare does not accept it.</span>
               </label>
             </div>
             <div className="flex items-center gap-4 mt-2">
@@ -2014,8 +2014,8 @@ export default function SettingsPage() {
                   onChange={() => setCms1500PrintMode('data-only')}
                   className="accent-[var(--color-primary)]"
                 />
-                <span className="text-sm text-[var(--color-text)]">Data Only</span>
-                <span className="text-xs text-[var(--color-text-secondary)]">— just the data, for pre-printed red CMS-1500 paper</span>
+                <span className="text-sm text-[var(--color-text)]">Red Form</span>
+                <span className="text-xs text-[var(--color-text-secondary)]">— prints only your data, onto a red CMS-1500 form. Use this for Medicare.</span>
               </label>
             </div>
           </div>
@@ -2024,7 +2024,7 @@ export default function SettingsPage() {
           <div>
             <label className="label">Printer Alignment Offsets</label>
             <p className="text-xs text-[var(--color-text-secondary)] mb-3">
-              Fine-tune data placement for data-only mode. Positive values shift right/down, negative shift left/up. Units are PDF points (72 = 1 inch).
+              For red forms only. Print the test page on a red form first. If the X marks miss their boxes, move everything here: a positive number moves right or down, a negative number moves left or up. 7 points is one tenth of an inch. Print at 100% size ("Actual size"), never "Fit to page".
             </p>
             <div className="grid grid-cols-2 gap-4 max-w-xs">
               <div>
