@@ -27,6 +27,9 @@ jobs:
           npm audit --audit-level=high
 
       - name: Gitleaks
+        # Run even when the audit above fails, so a vulnerable package never
+        # hides a leaked secret. The job still fails if either step fails.
+        if: ${{ !cancelled() }}
         uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
