@@ -186,7 +186,7 @@ export default function GoodFaithEstimateModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm">
       <div className="bg-[var(--color-bg)] border border-[var(--color-border)] rounded-xl shadow-2xl w-full max-w-3xl max-h-[90vh] overflow-y-auto">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
+        <div className="card-head modal-head flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
           <div>
             <h2 className="text-lg font-semibold text-[var(--color-text)]">Good Faith Estimate</h2>
             <p className="text-xs text-[var(--color-text-secondary)]">

@@ -65,9 +65,11 @@ export default function WeekView({
     <div>
       {/* Day Headers */}
       <div
-        className="grid mb-1"
+        className="cal-days"
         style={{
-          gridTemplateColumns: `60px repeat(7, 1fr)`,
+          // the last 7px sit over the scroll bar, so the days line up with the columns below
+          paddingRight: 7,
+          gridTemplateColumns: `61px repeat(7, 1fr)`,
         }}
       >
         {/* Empty cell for time gutter */}
@@ -78,18 +80,10 @@ export default function WeekView({
           return (
             <div
               key={col.dateStr}
-              className={`text-center py-2 text-sm font-medium ${
-                isToday
-                  ? 'bg-[var(--color-primary)] text-white rounded-lg'
-                  : 'text-[var(--color-text)]'
-              }`}
+              className={isToday ? 'today' : ''}
             >
-              <div className="text-xs uppercase">
-                {format(col.date, 'EEE')}
-              </div>
-              <div className="text-lg font-bold">
-                {format(col.date, 'd')}
-              </div>
+              {format(col.date, 'EEE')}
+              <b>{format(col.date, 'd')}</b>
             </div>
           );
         })}

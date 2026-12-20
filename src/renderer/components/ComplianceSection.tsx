@@ -250,7 +250,7 @@ export default function ComplianceSection({ clientId, card, onStartRecert, onOpe
   if (editing) {
     return (
       <div className="card p-5 space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="card-head flex items-center justify-between">
           <h3 className="section-title flex items-center gap-2">
             <Settings size={16} className="text-[var(--color-primary)]" />
             Compliance Settings

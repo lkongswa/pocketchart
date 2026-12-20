@@ -29,7 +29,7 @@ export default function AmendmentList({ entries, children }: { entries: Amendmen
   if (entries.length === 0 && !children) return null;
   return (
     <div className="card p-6 mb-6" data-amendments>
-      <div className="flex items-center gap-2 mb-3">
+      <div className="card-head flex items-center gap-2 mb-3">
         <FilePenLine className="w-5 h-5 text-[var(--color-primary)]" />
         <h2 className="section-title mb-0">Amendments</h2>
       </div>

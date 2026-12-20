@@ -297,16 +297,8 @@ export default function CalendarPage() {
     }
   };
 
-  // Month/year dropdowns in the toolbar — jump while keeping the day-of-month
-  // (clamped so e.g. Jan 31 → Feb lands on Feb 28, not Mar 3).
-  const jumpToMonthYear = (year: number, month: number) => {
-    setCurrentDate((d) => {
-      const lastDay = new Date(year, month + 1, 0).getDate();
-      return new Date(year, month, Math.min(d.getDate(), lastDay));
-    });
-  };
-  const handleMonthChange = (month: number) => jumpToMonthYear(currentDate.getFullYear(), month);
-  const handleYearChange = (year: number) => jumpToMonthYear(year, currentDate.getMonth());
+  // The "go to a date" box that opens from the title in the toolbar (or with G).
+  const [pickerOpen, setPickerOpen] = useState(false);
 
   // Search filter — covers private clients (first/last name) AND contractor
   // appointments (patient_name / contractor_patient_name + agency name).
@@ -553,7 +545,7 @@ export default function CalendarPage() {
   }, []);
 
   // ── Keyboard shortcuts ──
-  // T = today, D/W/M = view switch, N = new appt, ← → or J/K = prev/next period, ? = help.
+  // T = today, G = go to a date, D/W/M = view switch, N = new appt, ← → or J/K = prev/next period, ? = help.
   // Skipped while typing in an input/textarea or when any modal/menu is open.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -569,6 +561,11 @@ export default function CalendarPage() {
         case 't':
         case 'T':
           handleNavigate('today');
+          e.preventDefault();
+          break;
+        case 'g':
+        case 'G':
+          setPickerOpen(true);
           e.preventDefault();
           break;
         case 'd':
@@ -973,10 +970,9 @@ export default function CalendarPage() {
         onViewChange={setCurrentView}
         currentDate={currentDate}
         onNavigate={handleNavigate}
-        month={currentDate.getMonth()}
-        onMonthChange={handleMonthChange}
-        year={currentDate.getFullYear()}
-        onYearChange={handleYearChange}
+        onGoToDate={setCurrentDate}
+        pickerOpen={pickerOpen}
+        onPickerOpenChange={setPickerOpen}
       />
 
       {/* Clipboard indicator */}
@@ -1147,23 +1143,23 @@ export default function CalendarPage() {
                 {/* Tab bar — collapse control lives on the LEFT edge so it can never
                     scroll out of view when the window is narrow (it used to hide
                     off the right edge under the horizontal-scroll layout). */}
-                <div className="flex items-center gap-0.5 px-2 py-1.5 border-b border-[var(--color-border)] bg-gray-50/80">
+                <div className="flex items-center gap-0.5 px-2 py-1.5 bg-[var(--dh-head)]">
                   <button
                     type="button"
-                    className="p-1.5 rounded-md hover:bg-gray-100 text-[var(--color-text-secondary)] hover:text-teal-600 transition-colors flex-shrink-0"
+                    className="p-1.5 rounded-md text-[#e2e8f0] hover:bg-white/15 hover:text-white transition-colors flex-shrink-0"
                     onClick={() => setTodoSidebarOpen(false)}
                     title="Collapse sidebar"
                   >
                     <PanelRightClose size={15} />
                   </button>
-                  <div className="w-px h-4 bg-[var(--color-border)] mx-0.5 flex-shrink-0" />
+                  <div className="w-px h-4 bg-white/30 mx-0.5 flex-shrink-0" />
                   {sidebarTabs.map((tab) => (
                     <button
                       key={tab.key}
                       className={`relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
                         sidebarTab === tab.key
-                          ? 'bg-teal-500 text-white'
-                          : 'text-[var(--color-text-secondary)] hover:bg-gray-100'
+                          ? 'bg-[var(--color-surface)] text-[var(--color-text)]'
+                          : 'text-[#e2e8f0] hover:bg-white/15 hover:text-white'
                       }`}
                       onClick={() => setSidebarTab(tab.key)}
                       title={tab.label}
@@ -1714,6 +1710,7 @@ export default function CalendarPage() {
             <ul className="space-y-2 text-sm text-[var(--color-text)]">
               {[
                 { keys: ['T'], label: 'Jump to today' },
+                { keys: ['G'], label: 'Go to a date' },
                 { keys: ['D'], label: 'Day view' },
                 { keys: ['W'], label: 'Week view' },
                 { keys: ['M'], label: 'Month view' },

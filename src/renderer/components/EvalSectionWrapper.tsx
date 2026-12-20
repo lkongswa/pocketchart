@@ -52,24 +52,24 @@ const EvalSectionWrapper = React.memo(function EvalSectionWrapper({
     >
       {/* Clickable header */}
       <div
-        className="flex items-center gap-2 px-6 py-3 cursor-pointer select-none"
+        className={`card-head px-6 cursor-pointer select-none ${isExpanded ? '' : 'is-closed'}`}
         onClick={onToggle}
       >
-        {icon && <span className="shrink-0 text-[var(--color-primary)]">{icon}</span>}
-        <h2 className="text-lg font-semibold text-[var(--color-text)] flex-1 mb-0">{title}</h2>
+        {icon && <span className="ic shrink-0">{icon}</span>}
+        <h2 className="flex-1">{title}</h2>
         {badge}
         <span
           className={`w-2.5 h-2.5 shrink-0 rounded-full ${STATUS_DOT[status]}`}
           title={status === 'complete' ? 'Complete' : status === 'required-empty' ? 'Required — empty' : 'Optional — empty'}
         />
         <ChevronDown
-          className={`w-4 h-4 shrink-0 text-[var(--color-text-secondary)] transition-transform duration-200 ${isExpanded ? 'rotate-180' : ''}`}
+          className={`w-4 h-4 shrink-0 transition-transform duration-200 ${isExpanded ? 'rotate-180' : ''}`}
         />
       </div>
 
       {/* Collapsible content */}
       {isExpanded && (
-        <div className="px-6 pb-6 pt-1 border-t border-[var(--color-border)]/30">
+        <div className="px-6 pb-6 pt-4">
           {children}
         </div>
       )}

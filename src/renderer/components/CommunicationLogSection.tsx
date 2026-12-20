@@ -105,7 +105,7 @@ export default function CommunicationLogSection({ clientId }: CommunicationLogSe
       stats={lastDate ? [{ label: `Last: ${fmtShort(lastDate)}` }] : []}
       action={
         <button
-          className="text-xs text-emerald-700 font-semibold hover:underline"
+          className="head-link"
           onClick={() => { setOpen(true); setShowForm(true); }}
         >
           + Add Entry

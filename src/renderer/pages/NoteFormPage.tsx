@@ -2379,7 +2379,7 @@ export default function NoteFormPage() {
         {/* Session Info — hidden for standalone discharge */}
         {isStandaloneDischarge ? (
           <div className="card p-6 mb-6">
-            <div className="flex items-center gap-2 mb-4">
+            <div className="card-head flex items-center gap-2 mb-4">
               <Clock className="w-5 h-5 text-[var(--color-primary)]" />
               <h2 className="section-title mb-0">Discharge Date</h2>
             </div>
@@ -2392,7 +2392,7 @@ export default function NoteFormPage() {
           </div>
         ) : (
         <div className="card p-6 mb-6">
-          <div className="flex items-center gap-2 mb-4">
+          <div className="card-head flex items-center gap-2 mb-4">
             <Clock className="w-5 h-5 text-[var(--color-primary)]" />
             <h2 className="section-title mb-0">Session Info</h2>
           </div>
@@ -2821,7 +2821,7 @@ export default function NoteFormPage() {
             then scrolls down to Objective to add detail */}
         {!isDischarge && activeGoals.length > 0 && (
           <div className="card p-4 mb-4">
-            <h3 className="text-sm font-semibold text-[var(--color-text)] mb-1 flex items-center gap-2">
+            <h3 className="card-head text-sm font-semibold text-[var(--color-text)] mb-1 flex items-center gap-2">
               <Target className="w-4 h-4 text-[var(--color-primary)]" />
               Goals Addressed
             </h3>
@@ -2962,7 +2962,7 @@ export default function NoteFormPage() {
         {/* ── Goal Progress (Progress Report only) ── */}
         {isProgressReport && (
           <div className="card p-5 mb-4 bg-teal-50/30 border-l-4 border-l-teal-400">
-            <h2 className="text-base font-semibold text-[var(--color-text)] mb-4 flex items-center gap-2">
+            <h2 className="card-head text-base font-semibold text-[var(--color-text)] mb-4 flex items-center gap-2">
               <TrendingUp className="w-5 h-5 text-teal-600" />
               Goal Progress
             </h2>
@@ -3152,7 +3152,7 @@ export default function NoteFormPage() {
 
         {/* Section 3 (Assessment / Plan / Response) */}
         <div className="card p-6 mb-6 bg-violet-50/50">
-          <div className="flex items-center justify-between mb-3">
+          <div className="card-head flex items-center justify-between mb-3">
             <h2 className="section-title mb-0">{NOTE_FORMAT_SECTIONS[noteFormat][2].label}</h2>
             <div className="relative">
               <button
@@ -3205,7 +3205,7 @@ export default function NoteFormPage() {
         {/* ── Clinical Summary (Progress Report only) ── */}
         {isProgressReport && (
           <div className="card p-5 mb-4 bg-teal-50/30 border-l-4 border-l-teal-400">
-            <h2 className="text-base font-semibold text-[var(--color-text)] mb-3">Clinical Summary</h2>
+            <h2 className="card-head text-base font-semibold text-[var(--color-text)] mb-3">Clinical Summary</h2>
             <LookBack
               sources={mergeSources(
                 reportSources(priorDocs, 'clinical_summary', lookBackRange),
@@ -3249,7 +3249,7 @@ export default function NoteFormPage() {
         {/* ── Plan of Care Update (Progress Report only) ── */}
         {isProgressReport && (
           <div className="card p-5 mb-4 bg-teal-50/30 border-l-4 border-l-teal-400">
-            <h2 className="text-base font-semibold text-[var(--color-text)] mb-3">Plan of Care Update</h2>
+            <h2 className="card-head text-base font-semibold text-[var(--color-text)] mb-3">Plan of Care Update</h2>
             <div className="grid grid-cols-2 gap-4 mb-4">
               <div>
                 <label className="label text-xs">Frequency (sessions/week)</label>
@@ -3318,7 +3318,7 @@ export default function NoteFormPage() {
           <>
           {/* Section 1: Discharge Reason */}
           <div className="card p-5 mb-4 bg-amber-50/30 border-l-4 border-l-amber-400">
-            <h2 className="text-base font-semibold text-[var(--color-text)] mb-4 flex items-center gap-2">
+            <h2 className="card-head text-base font-semibold text-[var(--color-text)] mb-4 flex items-center gap-2">
               <LogOut className="w-5 h-5 text-amber-600" />
               Discharge Reason
             </h2>
@@ -3351,7 +3351,7 @@ export default function NoteFormPage() {
 
           {/* Section 2: Episode Summary (Auto-Populated) */}
           <div className="card p-5 mb-4 bg-amber-50/30 border-l-4 border-l-amber-400">
-            <h2 className="text-base font-semibold text-[var(--color-text)] mb-4 flex items-center gap-2">
+            <h2 className="card-head text-base font-semibold text-[var(--color-text)] mb-4 flex items-center gap-2">
               <FileText className="w-5 h-5 text-amber-600" />
               Episode Summary
             </h2>
@@ -3403,7 +3403,7 @@ export default function NoteFormPage() {
 
           {/* Section 3: Final Goal Status (REQUIRED) */}
           <div className="card p-5 mb-4 bg-amber-50/30 border-l-4 border-l-amber-400">
-            <h2 className="text-base font-semibold text-[var(--color-text)] mb-4 flex items-center gap-2">
+            <h2 className="card-head text-base font-semibold text-[var(--color-text)] mb-4 flex items-center gap-2">
               <Target className="w-5 h-5 text-amber-600" />
               Final Goal Status
             </h2>
@@ -3513,7 +3513,7 @@ export default function NoteFormPage() {
 
           {/* Section 4: Functional Outcomes */}
           <div className="card p-5 mb-4 bg-amber-50/30 border-l-4 border-l-amber-400">
-            <h2 className="text-base font-semibold text-[var(--color-text)] mb-4 flex items-center gap-2">
+            <h2 className="card-head text-base font-semibold text-[var(--color-text)] mb-4 flex items-center gap-2">
               <TrendingUp className="w-5 h-5 text-amber-600" />
               Functional Outcomes
             </h2>
@@ -3539,7 +3539,7 @@ export default function NoteFormPage() {
 
           {/* Section 5: Discharge Recommendations */}
           <div className="card p-5 mb-4 bg-amber-50/30 border-l-4 border-l-amber-400">
-            <h2 className="text-base font-semibold text-[var(--color-text)] mb-4 flex items-center gap-2">
+            <h2 className="card-head text-base font-semibold text-[var(--color-text)] mb-4 flex items-center gap-2">
               <ClipboardCheck className="w-5 h-5 text-amber-600" />
               Discharge Recommendations
             </h2>
@@ -3598,7 +3598,7 @@ export default function NoteFormPage() {
 
         {/* Signature */}
         <div className="card p-6 mb-6">
-          <div className="flex items-center gap-2 mb-4">
+          <div className="card-head flex items-center gap-2 mb-4">
             <PenLine className="w-5 h-5 text-[var(--color-primary)]" />
             <h2 className="section-title mb-0">Signature</h2>
           </div>
@@ -3836,14 +3836,14 @@ export default function NoteFormPage() {
       {sidebarOpen && (
         <div className="w-80 border-l border-[var(--color-border)] bg-gray-50/50 overflow-y-auto flex-shrink-0">
           <div className="p-4">
-            <h2 className="text-sm font-semibold text-[var(--color-text)] mb-4 flex items-center gap-2">
-              <History className="w-4 h-4 text-[var(--color-primary)]" />
+            <h2 className="card-head rounded-none -mx-4 -mt-4 mb-4">
+              <History className="w-4 h-4" />
               Quick Lookback
             </h2>
 
             {/* Goals */}
             <div className="mb-5">
-              <h3 className="text-xs font-semibold text-[var(--color-text-secondary)] uppercase tracking-wider mb-2 flex items-center gap-1.5">
+              <h3 className="sub-head justify-start! font-bold uppercase tracking-wider mb-2">
                 <Target className="w-3.5 h-3.5" />
                 Goals
               </h3>
@@ -4109,7 +4109,7 @@ export default function NoteFormPage() {
 
             {/* Recent Notes */}
             <div>
-              <h3 className="text-xs font-semibold text-[var(--color-text-secondary)] uppercase tracking-wider mb-2 flex items-center gap-1.5">
+              <h3 className="sub-head justify-start! font-bold uppercase tracking-wider mb-2">
                 <FileText className="w-3.5 h-3.5" />
                 Recent Notes
               </h3>
@@ -4375,7 +4375,7 @@ function SOAPSectionCard({
 }: SOAPSectionCardProps) {
   return (
     <div className={`card p-6 mb-6 ${soapSectionTint[sectionCode]}`}>
-      <div className="flex items-center justify-between mb-3">
+      <div className="card-head flex items-center justify-between mb-3">
         <h2 className="section-title mb-0">{title}</h2>
         <div className="relative">
           <button

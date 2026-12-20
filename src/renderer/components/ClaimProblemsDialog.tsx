@@ -31,7 +31,7 @@ export default function ClaimProblemsDialog({ isOpen, groups, onClose, onProceed
     <div className="fixed inset-0 z-50 flex items-center justify-center" data-testid="claim-problems-dialog">
       <div className="absolute inset-0 bg-black/40" onClick={onClose} />
       <div className="relative bg-white rounded-xl shadow-xl w-full max-w-lg mx-4 max-h-[80vh] overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
+        <div className="card-head modal-head flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
           <h3 className="text-lg font-semibold text-[var(--color-text)] flex items-center gap-2">
             <AlertTriangle size={20} className="text-red-500" />
             Fix Before Sending

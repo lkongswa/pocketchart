@@ -106,7 +106,7 @@ export default function AbnSheetModal({ isOpen, onClose, client, minutes, feePer
         }
       `}</style>
       <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[92vh] flex flex-col">
-        <div className="flex items-center justify-between px-5 py-3 border-b border-[var(--color-border)]">
+        <div className="card-head modal-head flex items-center justify-between px-5 py-3 border-b border-[var(--color-border)]">
           <h2 className="text-base font-semibold text-[var(--color-text)]">ABN fill-in sheet · {client.first_name} {client.last_name}</h2>
           <button type="button" onClick={onClose} aria-label="Close" className="p-1 rounded hover:bg-gray-100"><X size={18} /></button>
         </div>

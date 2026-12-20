@@ -357,7 +357,7 @@ export default function CSVPaymentImportModal({
       <div className="relative bg-white rounded-xl shadow-2xl w-full max-w-3xl max-h-[85vh] overflow-hidden flex flex-col">
 
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
+        <div className="card-head modal-head flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
           <div className="flex items-center gap-3">
             <Upload className="w-5 h-5 text-[var(--color-primary)]" />
             <h2 className="text-lg font-semibold text-[var(--color-text)]">Import CSV Payments</h2>

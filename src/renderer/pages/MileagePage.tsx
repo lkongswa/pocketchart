@@ -198,7 +198,7 @@ export default function MileagePage() {
       {/* Quick Add Form */}
       {showForm && (
         <div className="card p-5 mb-6 space-y-3 border-l-4 border-l-[var(--color-primary)]">
-          <h3 className="section-title flex items-center gap-2">
+          <h3 className="card-head section-title flex items-center gap-2">
             <MapPin size={16} className="text-[var(--color-primary)]" />
             Log Trip — {new Date(formDate + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}
           </h3>
@@ -321,11 +321,9 @@ export default function MileagePage() {
       ) : (
         <div className="card overflow-hidden">
           {/* Day Headers */}
-          <div className="grid grid-cols-7 border-b border-[var(--color-border)]">
+          <div className="cal-days grid-cols-7">
             {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
-              <div key={d} className="py-2 text-center text-xs font-semibold text-[var(--color-text-secondary)] bg-[var(--color-bg)]">
-                {d}
-              </div>
+              <div key={d}>{d}</div>
             ))}
           </div>
           {/* Calendar Cells */}

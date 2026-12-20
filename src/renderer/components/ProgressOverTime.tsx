@@ -414,11 +414,11 @@ export default function ProgressOverTime({ clientId, goals, histories, canEdit =
   };
 
   return (
-    <div className="border-t border-[var(--color-border)] pt-3 order-4" data-progress-section>
-      <div className={`flex items-center justify-between gap-2 ${open ? 'mb-2' : ''}`}>
+    <div className="order-4" data-progress-section>
+      <div className={`sub-head ${open ? 'mb-2' : ''}`}>
         <button
           type="button"
-          className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)] hover:text-[var(--color-text)] transition-colors flex items-center gap-1.5"
+          className="uppercase tracking-wide hover:underline flex items-center gap-1.5"
           onClick={() => setOpen(!open)}
           aria-expanded={open}
         >

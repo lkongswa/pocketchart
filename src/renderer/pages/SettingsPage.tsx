@@ -38,29 +38,39 @@ function CollapsibleSection({ icon, title, description, defaultOpen = false, isO
   const handleToggle = onToggle || (() => setInternalOpen((v) => !v));
 
   return (
-    <div className="card mb-4 overflow-hidden" id={sectionId}>
+    <div className={`card mb-4 overflow-hidden ${open ? 'is-open' : ''}`} id={sectionId}>
       <button
         type="button"
-        className="w-full flex items-center gap-3 px-6 py-4 text-left hover:bg-gray-50/50 transition-colors cursor-pointer"
+        className={`card-head px-6 ${open ? '' : 'is-closed'}`}
         onClick={handleToggle}
       >
-        <div className="text-[var(--color-primary)]">{icon}</div>
+        <span className="ic">{icon}</span>
         <div className="flex-1 min-w-0">
-          <h2 className="text-sm font-semibold text-[var(--color-text)]">{title}</h2>
+          <h2>{title}</h2>
           {description && !open && (
             <p className="text-xs text-[var(--color-text-secondary)] mt-0.5 truncate">{description}</p>
           )}
         </div>
         <ChevronDown
-          className={`w-4 h-4 text-[var(--color-text-secondary)] transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
+          className={`w-4 h-4 transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
         />
       </button>
       {open && (
-        <div className="px-6 pb-6 border-t border-[var(--color-border)]">
+        <div className="px-6 pb-6">
           <div className="pt-4">{children}</div>
         </div>
       )}
     </div>
+  );
+}
+
+/** One shaded block of settings: a dark heading with its white cards inside. */
+function SettingsGroup({ icon, title, children }: { icon: React.ReactNode; title: string; children: React.ReactNode }) {
+  return (
+    <section className="set-group">
+      <h2>{icon}{title}</h2>
+      {children}
+    </section>
   );
 }
 
@@ -1171,11 +1181,7 @@ export default function SettingsPage() {
       </div>
 
       {/* ═══ PRACTICE & PROVIDER ═══ */}
-      <div className="flex items-center gap-2 mt-2 mb-3">
-        <Building2 className="w-4 h-4 text-[var(--color-text-tertiary)]" />
-        <h2 className="text-xs font-semibold text-[var(--color-text-tertiary)] uppercase tracking-wider">Practice & Provider</h2>
-        <div className="flex-1 border-t border-[var(--color-border)]" />
-      </div>
+      <SettingsGroup icon={<Building2 className="w-4 h-4" />} title="Practice & Provider">
 
       {/* Practice Information */}
       <CollapsibleSection
@@ -1481,12 +1487,10 @@ export default function SettingsPage() {
         </div>
       </CollapsibleSection>
 
+      </SettingsGroup>
+
       {/* ═══ CLINICAL ═══ */}
-      <div className="flex items-center gap-2 mt-6 mb-3">
-        <Stethoscope className="w-4 h-4 text-[var(--color-text-tertiary)]" />
-        <h2 className="text-xs font-semibold text-[var(--color-text-tertiary)] uppercase tracking-wider">Clinical</h2>
-        <div className="flex-1 border-t border-[var(--color-border)]" />
-      </div>
+      <SettingsGroup icon={<Stethoscope className="w-4 h-4" />} title="Clinical">
 
       {/* Physician Directory */}
       <CollapsibleSection
@@ -1588,7 +1592,7 @@ export default function SettingsPage() {
         </p>
 
         {/* Tab Buttons */}
-        <div className="flex items-center gap-1 bg-gray-100 rounded-lg p-1 mb-4">
+        <div className="flex items-center gap-1 seg p-1 mb-4">
           <button
             onClick={() => setBankTab('goals')}
             className={`flex-1 px-3 py-2 rounded-md text-sm font-medium transition-colors ${
@@ -1621,12 +1625,10 @@ export default function SettingsPage() {
         </div>
       </CollapsibleSection>
 
+      </SettingsGroup>
+
       {/* ═══ BILLING ═══ */}
-      <div className="flex items-center gap-2 mt-6 mb-3">
-        <DollarSign className="w-4 h-4 text-[var(--color-text-tertiary)]" />
-        <h2 className="text-xs font-semibold text-[var(--color-text-tertiary)] uppercase tracking-wider">Billing</h2>
-        <div className="flex-1 border-t border-[var(--color-border)]" />
-      </div>
+      <SettingsGroup icon={<DollarSign className="w-4 h-4" />} title="Billing">
 
       {/* Billing & Fees */}
       <CollapsibleSection
@@ -1950,12 +1952,10 @@ export default function SettingsPage() {
       </CollapsibleSection>
       )}
 
+      </SettingsGroup>
+
       {/* ═══ SECURITY & DATA ═══ */}
-      <div className="flex items-center gap-2 mt-6 mb-3">
-        <Shield className="w-4 h-4 text-[var(--color-text-tertiary)]" />
-        <h2 className="text-xs font-semibold text-[var(--color-text-tertiary)] uppercase tracking-wider">Security & Data</h2>
-        <div className="flex-1 border-t border-[var(--color-border)]" />
-      </div>
+      <SettingsGroup icon={<Shield className="w-4 h-4" />} title="Security & Data">
 
       {/* Security */}
       <CollapsibleSection
@@ -2390,12 +2390,10 @@ export default function SettingsPage() {
         />
       )}
 
+      </SettingsGroup>
+
       {/* ═══ ACCOUNT ═══ */}
-      <div className="flex items-center gap-2 mt-6 mb-3">
-        <Key className="w-4 h-4 text-[var(--color-text-tertiary)]" />
-        <h2 className="text-xs font-semibold text-[var(--color-text-tertiary)] uppercase tracking-wider">Account</h2>
-        <div className="flex-1 border-t border-[var(--color-border)]" />
-      </div>
+      <SettingsGroup icon={<Key className="w-4 h-4" />} title="Account">
 
       {/* License & Activation */}
       <CollapsibleSection
@@ -3478,12 +3476,10 @@ export default function SettingsPage() {
         <ClearinghouseSettings onStatus={setClearinghouse} onToast={setToast} />
       </CollapsibleSection>
 
+      </SettingsGroup>
+
       {/* ═══ APPEARANCE & ACCESSIBILITY ═══ */}
-      <div className="flex items-center gap-2 mt-6 mb-3">
-        <Palette className="w-4 h-4 text-[var(--color-text-tertiary)]" />
-        <h2 className="text-xs font-semibold text-[var(--color-text-tertiary)] uppercase tracking-wider">Appearance & Accessibility</h2>
-        <div className="flex-1 border-t border-[var(--color-border)]" />
-      </div>
+      <SettingsGroup icon={<Palette className="w-4 h-4" />} title="Appearance & Accessibility">
 
       <CollapsibleSection
         icon={<Palette className="w-5 h-5" />}
@@ -3618,12 +3614,12 @@ export default function SettingsPage() {
       <div className="card mb-4 overflow-hidden" id="settings-audit-trail">
         <button
           type="button"
-          className="w-full flex items-center gap-3 px-6 py-4 text-left hover:bg-gray-50/50 transition-colors cursor-pointer"
+          className="card-head is-closed px-6"
           onClick={() => navigate('/audit-trail')}
         >
-          <div className="text-[var(--color-primary)]"><Shield className="w-5 h-5" /></div>
+          <span className="ic"><Shield className="w-5 h-5" /></span>
           <div className="flex-1 min-w-0">
-            <h2 className="text-sm font-semibold text-[var(--color-text)]">Audit Trail</h2>
+            <h2>Audit Trail</h2>
             <p className="text-xs text-[var(--color-text-secondary)] mt-0.5 truncate">What was done in PocketChart, and when. Opens on its own screen.</p>
           </div>
           <ChevronRight className="w-4 h-4 text-[var(--color-text-secondary)]" />
@@ -3654,6 +3650,8 @@ export default function SettingsPage() {
           </div>
         </div>
       </CollapsibleSection>
+
+      </SettingsGroup>
 
       {/* BAA Compliance Modal */}
       {baaModalProps && (

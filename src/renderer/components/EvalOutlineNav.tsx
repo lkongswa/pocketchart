@@ -11,9 +11,9 @@ interface EvalOutlineNavProps {
 }
 
 const STATUS_TEXT: Record<SectionStatus, string> = {
-  complete: 'text-emerald-600',
-  'optional-empty': 'text-amber-500',
-  'required-empty': 'text-red-500',
+  complete: 'text-emerald-700',
+  'optional-empty': 'text-amber-700',
+  'required-empty': 'text-red-700',
 };
 
 const STATUS_DOT: Record<SectionStatus, string> = {
@@ -38,9 +38,9 @@ function EvalOutlineNav({
     <div className="fixed right-3 top-1/2 -translate-y-1/2 w-44 z-30">
       <div className="card p-3 shadow-md border border-[var(--color-border)]">
         {/* Header */}
-        <div className="flex items-center gap-1.5 mb-2 pb-2 border-b border-[var(--color-border)]/50">
-          <Navigation className="w-3.5 h-3.5 text-[var(--color-text-secondary)]" />
-          <span className="text-[11px] font-semibold text-[var(--color-text-secondary)] uppercase tracking-wide">
+        <div className="card-head">
+          <Navigation className="w-3.5 h-3.5" />
+          <span className="text-xs">
             Navigator
           </span>
         </div>

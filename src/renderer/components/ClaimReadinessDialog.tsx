@@ -49,7 +49,7 @@ export default function ClaimReadinessDialog({
       <div className="absolute inset-0 bg-black/40" onClick={onClose} />
       <div className="relative bg-white rounded-xl shadow-xl w-full max-w-lg mx-4 max-h-[80vh] overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
+        <div className="card-head modal-head flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
           <h3 className="text-lg font-semibold text-[var(--color-text)] flex items-center gap-2">
             <FileText size={20} className="text-indigo-500" />
             Claim Pre-Flight Check

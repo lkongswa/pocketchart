@@ -135,7 +135,7 @@ export default function FaxSendModal({ isOpen, onClose, clientId, documentId, do
       <div className="absolute inset-0 bg-black/40" onClick={onClose} />
       <div className="relative bg-white rounded-xl shadow-xl w-full max-w-md mx-4">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b">
+        <div className="card-head modal-head flex items-center justify-between px-6 py-4 border-b">
           <h2 className="text-lg font-semibold text-[var(--color-text)]">
             Send Fax
           </h2>

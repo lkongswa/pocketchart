@@ -85,7 +85,7 @@ export default function ReceivedFaxPrompt({ suggestion, remaining, onFiled, onNo
       {/* No click-away: coming back from the PDF preview, a stray click would drop the fax unfiled. */}
       <div className="absolute inset-0 bg-black/40" />
       <div className="relative bg-white rounded-xl shadow-xl w-full max-w-lg mx-4">
-        <div className="flex items-start justify-between px-6 py-4 border-b">
+        <div className="card-head modal-head flex items-start justify-between px-6 py-4 border-b">
           <div className="flex items-center gap-3">
             <span className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-teal-100 text-teal-700">
               <Inbox size={18} />

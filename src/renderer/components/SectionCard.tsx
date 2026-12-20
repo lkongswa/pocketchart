@@ -1,11 +1,7 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { sectionColorMap } from '../utils/sectionColors';
-import type { SectionColor } from '../utils/sectionColors';
 
 interface SectionCardProps {
-  /** Section color key for visual differentiation */
-  color: SectionColor;
   /** Lucide icon element (e.g., <FileText size={18} />) */
   icon: React.ReactElement;
   /** Section title */
@@ -29,11 +25,9 @@ interface SectionCardProps {
 }
 
 /**
- * A visually distinct section card with colored left border,
- * tinted header bar, and section-colored icon.
+ * A section card with the app's navy heading bar (gray while it is folded away).
  */
 export default function SectionCard({
-  color,
   icon,
   title,
   count,
@@ -48,8 +42,6 @@ export default function SectionCard({
   const [internalExpanded, setInternalExpanded] = useState(defaultExpanded);
   const isExpanded = controlledExpanded !== undefined ? controlledExpanded : internalExpanded;
 
-  const scheme = sectionColorMap[color];
-
   const handleToggle = () => {
     const next = !isExpanded;
     if (controlledExpanded === undefined) {
@@ -62,16 +54,16 @@ export default function SectionCard({
     <>
       {collapsible && (
         isExpanded
-          ? <ChevronDown size={14} className="shrink-0 text-[var(--color-text-secondary)]" />
-          : <ChevronRight size={14} className="shrink-0 text-[var(--color-text-secondary)]" />
+          ? <ChevronDown size={14} className="shrink-0" />
+          : <ChevronRight size={14} className="shrink-0" />
       )}
-      <span className={`shrink-0 ${scheme.icon}`}>
+      <span className="shrink-0">
         {icon}
       </span>
-      <h3 className="font-semibold text-[var(--color-text)] text-sm">
+      <h3>
         {title}
         {count !== undefined && (
-          <span className="text-xs font-normal text-[var(--color-text-secondary)] ml-1.5">
+          <span className="n ml-1.5">
             ({count})
           </span>
         )}
@@ -82,14 +74,14 @@ export default function SectionCard({
 
   return (
     <div
-      className={`card border-l-4 ${scheme.border} overflow-hidden`}
+      className="card overflow-hidden"
       role="region"
       aria-label={title}
     >
       {/* Header */}
       <div
-        className={`flex items-center justify-between px-4 py-3 ${scheme.bg} border-b ${scheme.headerBorder} ${
-          collapsible ? 'cursor-pointer hover:opacity-80 transition-opacity' : ''
+        className={`card-head justify-between ${!collapsible || isExpanded ? '' : 'is-closed'} ${
+          collapsible ? 'cursor-pointer' : ''
         }`}
         onClick={collapsible ? handleToggle : undefined}
         role={collapsible ? 'button' : undefined}

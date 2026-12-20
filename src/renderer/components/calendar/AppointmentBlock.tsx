@@ -299,7 +299,7 @@ export default function AppointmentBlock({
   }, [previewDuration, computeResizedDuration, appointment.id, appointment.duration_minutes, onResize]);
 
   const dollarBadge = paymentStatus === 'paid'
-    ? <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-500 text-white text-[9px] font-bold flex-shrink-0" title="Paid">$</span>
+    ? <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-600 text-white text-[9px] font-bold flex-shrink-0" title="Paid">$</span>
     : paymentStatus === 'unpaid'
     ? <span className="inline-flex items-center justify-center w-4 h-4 rounded-full border border-gray-400 text-gray-400 bg-white text-[9px] font-bold flex-shrink-0" title="Unpaid">$</span>
     : null;
@@ -475,7 +475,7 @@ export default function AppointmentBlock({
         </div>
       )}
       {/* Note shortcut icon — show for client appts; for contractor appts only when entity requires notes in PocketChart */}
-      {onNoteClick && (appointment.client_id || (appointment.entity_id && appointment.entity_requires_notes)) && appointment.status !== 'cancelled' && heightPx >= 40 && (
+      {onNoteClick && !!(appointment.client_id || (appointment.entity_id && appointment.entity_requires_notes)) && appointment.status !== 'cancelled' && heightPx >= 40 && (
         <button
           className={`absolute bottom-0.5 right-0.5 w-6 h-6 flex items-center justify-center rounded-md transition-all ${
             (appointment as any).note_id || (appointment as any).evaluation_id

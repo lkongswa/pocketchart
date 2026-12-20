@@ -116,7 +116,7 @@ export function PageView(props: PageViewProps) {
   };
 
   return (
-    <div className="relative bg-white shadow-md mx-auto" style={{ width: vp.width, height: vp.height }} data-page-key={item.key}>
+    <div className="paper relative bg-white shadow-md mx-auto" style={{ width: vp.width, height: vp.height }} data-page-key={item.key}>
       <PageCanvas page={page} item={item} scale={scale} forms={editable && item.doc === 0} />
       <div
         ref={layerRef}

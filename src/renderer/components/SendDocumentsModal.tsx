@@ -156,7 +156,7 @@ export default function SendDocumentsModal(props: SendDocumentsModalProps) {
       <div className="absolute inset-0 bg-black/40" onClick={() => !sending && onClose()} />
       <div className="relative bg-white rounded-xl shadow-xl w-full max-w-xl mx-4 max-h-[88vh] flex flex-col">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b">
+        <div className="card-head modal-head flex items-center justify-between px-6 py-4 border-b">
           <div className="flex items-center gap-2">
             <Mail size={18} className="text-teal-600" />
             <h2 className="text-lg font-semibold text-[var(--color-text)]">

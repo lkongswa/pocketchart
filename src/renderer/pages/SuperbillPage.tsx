@@ -273,7 +273,7 @@ const SuperbillPage: React.FC = () => {
 
       {/* Date Range Picker */}
       <div className="card p-5 mb-6">
-        <h3 className="section-title">Date Range</h3>
+        <h3 className="card-head section-title">Date Range</h3>
         <div className="flex items-end gap-4">
           <div className="flex-1 max-w-[200px]">
             <label className="block text-xs font-medium text-[var(--color-text-secondary)] mb-1">
@@ -313,7 +313,7 @@ const SuperbillPage: React.FC = () => {
 
       {/* Notes Selection */}
       <div className="card p-5 mb-6">
-        <div className="flex items-center justify-between mb-4">
+        <div className="card-head flex items-center justify-between mb-4">
           <h3 className="section-title mb-0">Select Notes</h3>
           <div className="flex items-center gap-3">
             <button

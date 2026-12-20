@@ -1799,8 +1799,8 @@ const ClientDetailPage: React.FC = () => {
             key={tab.key}
             className={`flex items-center gap-1.5 px-4 pt-1.5 pb-2.5 rounded-b-xl border border-t-0 text-sm font-semibold cursor-pointer transition-colors ${
               activeTab === tab.key
-                ? 'bg-white text-emerald-700 border-slate-200 shadow-[0_7px_11px_-3px_rgba(15,23,42,0.20)]'
-                : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-slate-50 shadow-[0_6px_9px_-3px_rgba(15,23,42,0.16)]'
+                ? 'bg-[var(--dh-head)] text-white border-transparent shadow-[0_7px_11px_-3px_rgba(15,23,42,0.20)]'
+                : 'bg-[var(--dh-sub)] text-[var(--dh-sub-fg)] border-[var(--color-border)] hover:bg-[var(--color-surface)] shadow-[0_6px_9px_-3px_rgba(15,23,42,0.16)]'
             }`}
             onClick={() => handleTabChange(tab.key)}
           >
@@ -1808,7 +1808,7 @@ const ClientDetailPage: React.FC = () => {
             {tab.label}
             {tab.badge > 0 && (
               <span className={`text-xs px-1.5 py-0.5 rounded-full ${
-                activeTab === tab.key ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-200 text-slate-600'
+                activeTab === tab.key ? 'bg-white/20 text-white' : 'bg-[var(--color-surface)] text-[var(--color-text)]'
               }`}>
                 {tab.badge}
               </span>
@@ -1829,7 +1829,7 @@ const ClientDetailPage: React.FC = () => {
       <div className="grid md:grid-cols-[7fr_3fr] gap-6 items-start">
         {/* LEFT (70%): Plan of Care + Documentation */}
         <div className="space-y-6">
-          <StoryBar title="Plan of Care" stats={treatmentStats} color="violet" icon={<ClipboardList size={16} />} defaultExpanded>
+          <StoryBar title="Plan of Care" stats={treatmentStats} icon={<ClipboardList size={16} />} defaultExpanded>
             {/* Order: before the first signed eval the Evaluation box leads; after that the
                 recert steps lead, then Goals, then Evaluations as a quiet fold line. */}
             <div className="p-3 flex flex-col gap-3">
@@ -2004,11 +2004,11 @@ const ClientDetailPage: React.FC = () => {
               )}
 
               {/* Goals — the substance of the plan; a fold line until opened */}
-              <div className={`border-t border-[var(--color-border)] pt-3 ${hasSignedEval ? 'order-2' : 'order-3'}`}>
-                <div className={`flex items-center justify-between ${goalsOpen ? 'mb-2' : ''}`}>
+              <div className={hasSignedEval ? 'order-2' : 'order-3'}>
+                <div className={`sub-head ${goalsOpen ? 'mb-2' : ''}`}>
                   <button
                     type="button"
-                    className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)] hover:text-[var(--color-text)] transition-colors flex items-center gap-1.5"
+                    className="uppercase tracking-wide hover:underline flex items-center gap-1.5"
                     onClick={() => { if (!goalsOpen) setShowActiveGoals(true); setGoalsOpen(!goalsOpen); }}
                     aria-expanded={goalsOpen}
                   >
@@ -2264,7 +2264,6 @@ const ClientDetailPage: React.FC = () => {
 
           <StoryBar
             title="Documentation"
-            color="emerald"
             icon={<FileText size={16} />}
             defaultExpanded
             stats={owedAll.length === 0 ? [{ label: '✓ All caught up', tone: 'green' as const }] : []}
@@ -2279,17 +2278,13 @@ const ClientDetailPage: React.FC = () => {
                   <button
                     key={key}
                     type="button"
-                    className={`px-2.5 py-0.5 rounded-full border text-[11px] font-semibold transition-colors ${
-                      owedFilter === key
-                        ? 'bg-slate-800 border-slate-800 text-white'
-                        : 'bg-white border-[var(--color-border)] text-[var(--color-text-secondary)] hover:bg-gray-50'
-                    }`}
+                    className={`head-pill ${owedFilter === key ? 'on' : ''}`}
                     onClick={() => { setOwedFilter(key); setOwedShowAll(false); }}
                   >
                     {label}: {count}
                   </button>
                 ))}
-                <button className="text-xs text-emerald-700 font-semibold hover:underline ml-1.5" onClick={() => { if (guardAction()) navigate(`/clients/${clientId}/note/new`); }}>
+                <button className="head-link ml-1.5" onClick={() => { if (guardAction()) navigate(`/clients/${clientId}/note/new`); }}>
                   + Note
                 </button>
               </div>
@@ -2381,10 +2376,10 @@ const ClientDetailPage: React.FC = () => {
 
               {/* What is finished: signed notes, folded away */}
               <div className="px-4 py-2.5">
-                <div className="flex items-center gap-2 min-h-[28px]">
+                <div className="sub-head">
                   <button
                     type="button"
-                    className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)] hover:text-[var(--color-text)] transition-colors"
+                    className="flex items-center gap-1.5 uppercase tracking-wide hover:underline"
                     onClick={() => setSignedOpen(!signedOpen)}
                     aria-expanded={signedOpen}
                   >
@@ -2462,12 +2457,11 @@ const ClientDetailPage: React.FC = () => {
 
       {/* ══════════ DISCOUNTS & PACKAGES ══════════ */}
       <StoryBar
-        color="amber"
         icon={<Receipt size={16} />}
         title="Discounts & Packages"
         stats={activeDiscounts.length > 0 ? [{ label: `${activeDiscounts.length} active`, tone: 'green' as const }] : []}
         action={
-          <button className="text-xs text-emerald-700 font-semibold hover:underline" onClick={() => setShowDiscountModal(true)}>
+          <button className="head-link" onClick={() => setShowDiscountModal(true)}>
             + Add
           </button>
         }
@@ -2556,7 +2550,6 @@ const ClientDetailPage: React.FC = () => {
 
       {/* ══════════ BILLING (money in/out) ══════════ */}
       <StoryBar
-        color="blue"
         icon={<DollarSign size={16} />}
         title="Billing"
         defaultExpanded
@@ -2614,8 +2607,8 @@ const ClientDetailPage: React.FC = () => {
 
             {/* Ready to invoice — every unbilled session: signed notes, drafts, calendar-only */}
             <div className="min-w-[160px] flex-1 bg-gray-50 border border-[var(--color-border)] rounded-lg p-1.5">
-              <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wide text-[var(--color-text-secondary)] mb-1.5 px-0.5">
-                <span className="w-2 h-2 rounded-full bg-blue-400" /> Ready to invoice <span className="ml-auto text-[var(--color-text)]">{readySessions.length}</span>
+              <div className="pipe-head a">
+                Ready to invoice <span className="ml-auto">{readySessions.length}</span>
               </div>
               {readySessions.length > 1 && (
                 <button
@@ -2632,8 +2625,8 @@ const ClientDetailPage: React.FC = () => {
 
             {/* Awaiting payment — unpaid invoices */}
             <div className="min-w-[160px] flex-1 bg-gray-50 border border-[var(--color-border)] rounded-lg p-1.5">
-              <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wide text-[var(--color-text-secondary)] mb-1.5 px-0.5">
-                <span className="w-2 h-2 rounded-full bg-amber-400" /> Awaiting payment <span className="ml-auto text-amber-700">{balanceDue > 0 ? formatCurrency(balanceDue) : unpaidInvoices.length}</span>
+              <div className="pipe-head b">
+                Awaiting payment <span className="ml-auto">{balanceDue > 0 ? formatCurrency(balanceDue) : unpaidInvoices.length}</span>
               </div>
               {unpaidInvoices.length === 0 ? (
                 <div className="text-[11px] text-[var(--color-text-tertiary)] px-1 py-2">Nothing outstanding</div>
@@ -2642,8 +2635,8 @@ const ClientDetailPage: React.FC = () => {
 
             {/* Paid */}
             <div className="min-w-[160px] flex-1 bg-gray-50 border border-[var(--color-border)] rounded-lg p-1.5">
-              <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wide text-[var(--color-text-secondary)] mb-1.5 px-0.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-400" /> Paid <span className="ml-auto text-emerald-600">{paidFiltered.length}</span>
+              <div className="pipe-head c">
+                Paid <span className="ml-auto">{paidFiltered.length}</span>
                 {rangeSelect(billRange, (v) => setBillRange(v as 'all' | '365' | '90' | '30'))}
               </div>
               {paidFiltered.length === 0 ? (
@@ -2657,7 +2650,6 @@ const ClientDetailPage: React.FC = () => {
 
       {/* ══════════ GENERATE & SEND (documents) ══════════ */}
       <StoryBar
-        color="teal"
         icon={<Send size={16} />}
         title="Generate & send"
         stats={[{ label: claimReadiness.ready && signedNotes.length > 0 ? 'Claim ready' : 'Claim: needs info', tone: claimReadiness.ready && signedNotes.length > 0 ? ('green' as const) : ('amber' as const) }]}
@@ -2722,7 +2714,6 @@ const ClientDetailPage: React.FC = () => {
 
       {/* ══════════ ORDERS & CERTIFICATIONS ══════════ */}
       <SectionCard
-        color="slate"
         icon={<ClipboardList size={18} />}
         title="Orders & Certifications"
         actions={
@@ -2863,7 +2854,6 @@ const ClientDetailPage: React.FC = () => {
           )}
 
         <SectionCard
-          color="slate"
           icon={<FolderOpen size={18} />}
           title="Documents"
           count={documents.length}

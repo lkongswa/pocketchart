@@ -110,7 +110,7 @@ function PracticeHeader({
 function OwnPdfPage({ template }: { template: IntakeFormTemplate }) {
   const pages = template.pdf_page_count || 0;
   return (
-    <div className="bg-white shadow-md rounded-lg mx-auto flex flex-col items-center justify-center text-center" style={{ maxWidth: 612, minHeight: 260, padding: 40 }} data-testid="own-pdf-page">
+    <div className="paper bg-white shadow-md rounded-lg mx-auto flex flex-col items-center justify-center text-center" style={{ maxWidth: 612, minHeight: 260, padding: 40 }} data-testid="own-pdf-page">
       <FileText size={36} className="text-violet-500 mb-3" />
       <div className="text-sm font-semibold text-[#0d0d0d]">{template.name}</div>
       <div className="text-xs text-gray-500 mt-1">Your own PDF{pages ? ` · ${pages} page${pages === 1 ? '' : 's'}` : ''}{template.pdf_filename ? ` · ${template.pdf_filename}` : ''}</div>
@@ -150,7 +150,7 @@ function TemplatePage({
 
   return (
     <div
-      className="bg-white shadow-md rounded-lg mx-auto"
+      className="paper bg-white shadow-md rounded-lg mx-auto"
       style={{
         maxWidth: 612,
         minHeight: 400,
@@ -219,7 +219,7 @@ function CoverPage({
 }) {
   return (
     <div
-      className="bg-white shadow-md rounded-lg mx-auto"
+      className="paper bg-white shadow-md rounded-lg mx-auto"
       style={{
         maxWidth: 612,
         minHeight: 400,

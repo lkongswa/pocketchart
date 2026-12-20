@@ -111,8 +111,9 @@ function GettingStarted() {
 
   return (
     <section className="mb-8">
-      <h2 className="help-h2">Getting started</h2>
-      <ol className="card help-steps">
+      <div className="card overflow-hidden">
+      <h2 className="card-head">Getting started</h2>
+      <ol className="help-steps">
         {START_STEPS.map((x, i) => (
           <li key={x.title} className={status[x.done] ? 'done' : undefined}>
             <span className="help-num">{status[x.done] ? <Check size={18} aria-label="Done" /> : i + 1}</span>
@@ -124,12 +125,13 @@ function GettingStarted() {
           </li>
         ))}
       </ol>
+      </div>
       <p className="text-sm text-[var(--color-text-secondary)] mt-3">
         Your records stay on this computer. Nothing leaves it unless you send it or connect a service.
       </p>
 
       <div className="card mt-5 p-5">
-        <h3 className="help-h3">Where things are</h3>
+        <h3 className="card-head">Where things are</h3>
         <div className="grid grid-cols-3 gap-6 mt-3">
           {PLACES.map((group) => (
             <div key={group.title} className="border-t-[3px] pt-2" style={{ borderColor: group.color }}>
@@ -140,7 +142,7 @@ function GettingStarted() {
             </div>
           ))}
         </div>
-        <h3 className="help-h3 mt-6">What the Dashboard shows</h3>
+        <h3 className="sub-head mt-6 text-sm font-bold">What the Dashboard shows</h3>
         <dl className="help-dl mt-2">
           {DASHBOARD_PARTS.map(([name, text]) => <React.Fragment key={name}><dt>{name}</dt><dd>{text}</dd></React.Fragment>)}
         </dl>
@@ -675,6 +677,10 @@ const allSections: HelpSectionData[] = [
           <li>
             Open the <B>Calendar</B> page to see appointments in day, week, or month view. Switch
             views with the <B>Day</B>, <B>Week</B> and <B>Month</B> buttons at the top.
+          </li>
+          <li>
+            To jump to another date, click the date at the top of the calendar (or press <B>G</B>).
+            Type a date like 3/14, or click a day. <B>Today</B> brings you back.
           </li>
           <li>
             Create a new appointment by clicking a time slot on the calendar, or with the{' '}
@@ -1468,9 +1474,9 @@ export default function HelpPage() {
           <GettingStarted />
           <h2 className="help-h2">All help topics</h2>
           {groups.map((group) => (
-            <section key={group.title} className="mb-6">
-              <h3 className="help-h3 mb-2">{group.title}</h3>
-              <div className="card help-list">
+            <section key={group.title} className="card overflow-hidden mb-6">
+              <h3 className="card-head">{group.title}</h3>
+              <div className="help-list">
                 {group.topics.map((x) => <HelpTopic key={x.id} section={x} startOpen={false} />)}
               </div>
             </section>

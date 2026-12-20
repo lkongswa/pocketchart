@@ -239,7 +239,7 @@ const ClientsPage: React.FC = () => {
 
       {/* Tab toggle: My Clients ↔ Contract Patients */}
       <div className="flex items-center gap-2 mb-4">
-        <div className="inline-flex bg-gray-100 rounded-lg p-0.5">
+        <div className="inline-flex seg p-0.5">
           <button
             type="button"
             onClick={() => setViewMode('clients')}
