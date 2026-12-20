@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Mail, Send, FileText, RefreshCw, SkipForward, ChevronLeft, Check } from 'lucide-react';
+import { errorText } from './billing/billingView';
+import { Mail, Send, Link2, FileText, RefreshCw, SkipForward, ChevronLeft, Check } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import type { Invoice, InvoiceStatus } from '@shared/types';
 
@@ -39,6 +40,7 @@ const BulkInvoiceSendModal: React.FC<Props> = ({ invoices, onClose, onSent }) =>
     filename: string;
     alreadyEmailedAt: string | null;
     alreadyEmailedTo: string | null;
+    paymentLink: string | null;
   } | null>(null);
   const [to, setTo] = useState('');
   const [cc, setCc] = useState('');
@@ -67,6 +69,7 @@ const BulkInvoiceSendModal: React.FC<Props> = ({ invoices, onClose, onSent }) =>
         filename: p.filename,
         alreadyEmailedAt: p.alreadyEmailedAt,
         alreadyEmailedTo: p.alreadyEmailedTo,
+        paymentLink: p.paymentLink,
       });
       setTo(p.to || '');
       setCc(p.cc || '');
@@ -134,6 +137,24 @@ const BulkInvoiceSendModal: React.FC<Props> = ({ invoices, onClose, onSent }) =>
     }
   };
 
+  // Copying the pay link to text it counts as sending it.
+  const handleCopyLink = async () => {
+    if (!current || !prep?.paymentLink) return;
+    setSending(true);
+    setError(null);
+    try {
+      await navigator.clipboard.writeText(prep.paymentLink);
+      await window.api.stripe.createPaymentLink(current.id);
+      results.current.push({ id: current.id, status: current.status, emailedAt: null, emailedTo: null });
+      markOutcome('sent');
+      advance();
+    } catch (err: any) {
+      setError(errorText(err, 'The link couldn’t be copied.'));
+    } finally {
+      setSending(false);
+    }
+  };
+
   if (!current) return null;
 
   const formatMoney = (n: number) =>
@@ -186,9 +207,14 @@ const BulkInvoiceSendModal: React.FC<Props> = ({ invoices, onClose, onSent }) =>
             <p className="text-sm text-[var(--color-text)] font-medium mb-1">Email isn't set up yet</p>
             <p className="text-sm text-[var(--color-text-secondary)] mb-5">
               Connect your email account in <strong>Settings → Email</strong> to send invoices from your own address.
+              {prep.paymentLink && ' Or copy the Stripe link and text it.'}
             </p>
+            {error && <p className="text-sm text-red-500 mb-3">{error}</p>}
             <div className="flex justify-center gap-2">
               <button className="btn-secondary" onClick={finish}>Close</button>
+              {prep.paymentLink && (
+                <button className="btn-secondary gap-1.5" onClick={handleCopyLink} disabled={sending}><Link2 size={14} />Copy Stripe Link</button>
+              )}
               <button className="btn-primary" onClick={() => navigate('/settings?section=email')}>Go to Settings</button>
             </div>
           </div>
@@ -216,10 +242,10 @@ const BulkInvoiceSendModal: React.FC<Props> = ({ invoices, onClose, onSent }) =>
                   className="input w-full"
                   value={to}
                   onChange={(e) => setTo(e.target.value)}
-                  placeholder="billing@agency.com"
+                  placeholder={current.entity_id ? 'billing@agency.com' : 'patient@email.com'}
                 />
                 {!to.trim() && (
-                  <p className="text-xs text-amber-600 mt-1">No billing email on file for this agency — enter one above.</p>
+                  <p className="text-xs text-amber-600 mt-1">{current.entity_id ? 'No billing email on file for this agency.' : 'No email on file for this patient.'} Enter one above.</p>
                 )}
                 {prep.fromAddress && (
                   <p className="text-xs text-[var(--color-text-secondary)] mt-1">Sending from {prep.fromAddress}</p>
@@ -257,6 +283,12 @@ const BulkInvoiceSendModal: React.FC<Props> = ({ invoices, onClose, onSent }) =>
                 <span className="text-[var(--color-text)] truncate">{prep.filename}</span>
                 <span className="ml-auto text-xs text-[var(--color-text-secondary)] whitespace-nowrap">PDF attached</span>
               </div>
+              {prep.paymentLink && (
+                <button type="button" className="btn-ghost btn-sm gap-1.5" onClick={handleCopyLink} disabled={sending}>
+                  <Link2 size={14} />
+                  Copy the Stripe link to text it instead
+                </button>
+              )}
             </div>
 
             {/* Footer nav */}

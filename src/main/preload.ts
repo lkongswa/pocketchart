@@ -366,6 +366,9 @@ const api = {
 
   // Revenue Pipeline
   billing: {
+    getOverview: () => ipcRenderer.invoke('billing:getOverview'),
+    setCollectBy: (invoiceId: number, by: 'cash' | null) => ipcRenderer.invoke('billing:setCollectBy', invoiceId, by),
+    invoicePatientShare: (claimId: number) => ipcRenderer.invoke('billing:invoicePatientShare', claimId),
     getPipelineData: (options?: { paidDays?: number }) =>
       ipcRenderer.invoke('billing:getPipelineData', options),
     quickInvoice: (data: { clientId: number; noteIds: number[]; entityId?: number }) =>
@@ -417,7 +420,15 @@ const api = {
     create: (data: any, lines: any[]) => ipcRenderer.invoke('claims:create', data, lines),
     update: (id: number, data: any) => ipcRenderer.invoke('claims:update', id, data),
     delete: (id: number) => ipcRenderer.invoke('claims:delete', id),
-    createFromNotes: (clientId: number, noteIds: number[]) => ipcRenderer.invoke('claims:createFromNotes', clientId, noteIds),
+    createFromNotes: (clientId: number, noteIds: number[], method?: string) => ipcRenderer.invoke('claims:createFromNotes', clientId, noteIds, method),
+    trackForm: (noteIds: number[]) => ipcRenderer.invoke('claims:trackForm', noteIds),
+    printForms: (claimIds: number[]) => ipcRenderer.invoke('claims:printForms', claimIds),
+    saveFiles: (claimIds: number[]) => ipcRenderer.invoke('claims:saveFiles', claimIds),
+    markSent: (claimIds: number[], method: string) => ipcRenderer.invoke('claims:markSent', claimIds, method),
+    submitElectronic: (claimId: number) => ipcRenderer.invoke('claims:submitElectronic', claimId),
+    answer: (claimId: number, answer: any) => ipcRenderer.invoke('claims:answer', claimId, answer),
+    fixDenied: (claimId: number, fix: any) => ipcRenderer.invoke('claims:fixDenied', claimId, fix),
+    undo: (claimId: number) => ipcRenderer.invoke('claims:undo', claimId),
     generate837P: (claimId: number) => ipcRenderer.invoke('claims:generate837P', claimId),
   },
 
@@ -538,8 +549,8 @@ const api = {
     getOrCreateCustomer: (clientId: number) =>
       ipcRenderer.invoke('stripe:getOrCreateCustomer', clientId),
     /** Create a payment link for an invoice (opens in browser for client to pay) */
-    createPaymentLink: (invoiceId: number) =>
-      ipcRenderer.invoke('stripe:createPaymentLink', invoiceId),
+    createPaymentLink: (invoiceId: number, options?: { markSent?: boolean }) =>
+      ipcRenderer.invoke('stripe:createPaymentLink', invoiceId, options),
     /** Check if an invoice's payment link has been paid (polling-based) */
     checkPaymentStatus: (invoiceId: number) =>
       ipcRenderer.invoke('stripe:checkPaymentStatus', invoiceId),
@@ -560,8 +571,8 @@ const api = {
     updateFeeScheduleEntry: (id: number, data: any) => ipcRenderer.invoke('contractedEntities:updateFeeScheduleEntry', id, data),
     deleteFeeScheduleEntry: (id: number) => ipcRenderer.invoke('contractedEntities:deleteFeeScheduleEntry', id),
     listAppointments: (entityId: number, filters?: any) => ipcRenderer.invoke('contractedEntities:listAppointments', entityId, filters),
-    createInvoiceFromAppointments: (entityId: number, appointmentIds: number[], invoiceDate: string, dueDate?: string) =>
-      ipcRenderer.invoke('contractedEntities:createInvoiceFromAppointments', entityId, appointmentIds, invoiceDate, dueDate),
+    createInvoiceFromAppointments: (entityId: number, appointmentIds: number[], invoiceDate: string, dueDate?: string, noteIds?: number[]) =>
+      ipcRenderer.invoke('contractedEntities:createInvoiceFromAppointments', entityId, appointmentIds, invoiceDate, dueDate, noteIds),
   },
 
   // ── Contractor Patients (Pro) ──

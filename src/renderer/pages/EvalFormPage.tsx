@@ -52,6 +52,7 @@ import { NO_PRIOR_DOCS, addText as addPriorText, evalSources, loadPriorDocs, typ
 import EvalOutlineNav from '../components/EvalOutlineNav';
 import CptCombobox from '../components/CptCombobox';
 import ModifierChips from '../components/ModifierChips';
+import { billingReturn, useScrollToSign, type Landed } from '../components/billing/backToBilling';
 import { parseModifiers } from '../../shared/billingOptions';
 import { validateEightMinuteRule, appliesTo as eightMinRuleApplies, formatIndicatorSummary, calculateTreatmentMinutes, checkSlp2027Units } from '../../shared/eightMinuteRule';
 import { retiredSlpCodeNoticeForLines } from '../../shared/slpCodes2027';
@@ -68,7 +69,7 @@ import type { RehabChip, RehabChipCategory } from '../hooks/useRehabChips';
 import { useEvalSections } from '../hooks/useEvalSections';
 import { getGoalCategoriesFromPlan } from '../../shared/intervention-goal-map';
 import { getPatternsForCategory } from '../../shared/goal-patterns';
-import { visitFeeTotal } from '../../shared/claimChecks';
+import { visitFeeTotal, withTherapyModifier } from '../../shared/claimChecks';
 
 // ── Types ──
 
@@ -854,11 +855,19 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
   const navigate = useNavigate();
   /** Leave the form: close the popup when embedded, otherwise go back to the chart. */
   const amendGuard = useRef<() => boolean>(() => true);
-  const leave = () => {
-    if (!amendGuard.current()) return;
-    if (embed) embed.onClose(); else navigate(`/clients/${clientId}`);
-  };
   const location = useLocation();
+  // Opened from Billing: go back there, and say what happened.
+  const returnTo = embed ? null : billingReturn(location.state);
+  const leave = (landed?: Landed) => {
+    if (!amendGuard.current()) return;
+    if (embed) embed.onClose();
+    else if (returnTo) navigate(returnTo, landed ? { state: { landed } } : undefined);
+    else navigate(`/clients/${clientId}`);
+  };
+  const signedLanding = (): Landed => ({
+    evalId: savedEvalId || (evalId ? parseInt(evalId, 10) : null),
+    done: `${client ? `${client.first_name} ${client.last_name}` : 'Evaluation'}: evaluation signed today, ${new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}. It’s done, so it’s off this list.`,
+  });
   const sectionColor = useSectionColor();
   const isEditing = Boolean(evalId);
 
@@ -896,6 +905,7 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
   if (client) disciplineRef.current = client.discipline as Discipline;
   const [practiceInfo, setPracticeInfo] = useState<{ license_number?: string; npi?: string } | null>(null);
   const [loading, setLoading] = useState(true);
+  useScrollToSign(embed ? null : location.state, !loading);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [signDialogOpen, setSignDialogOpen] = useState(false);
@@ -1010,8 +1020,8 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
       if (clientData.default_place_of_service) {
         setSessionNote(prev => ({ ...prev, place_of_service: clientData.default_place_of_service }));
       }
-      const defaultMods = parseModifiers(clientData.default_modifiers);
-      if (defaultMods.length) setSnModifiers(defaultMods);
+      // GN, GO or GP goes on by itself, from the client's discipline.
+      setSnModifiers(withTherapyModifier(parseModifiers(clientData.default_modifiers), clientData.discipline));
 
       // Load pattern overrides
       try {
@@ -1159,6 +1169,7 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
           }
 
           // Load session note data if present
+          if (evaluation.signed_at) setSnModifiers([]); // a signed evaluation shows only what it was signed with
           if (parsed.session_note) {
             setSessionNote({
               ...EMPTY_SESSION_NOTE,
@@ -1167,7 +1178,7 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
                 ? parsed.session_note.cpt_codes
                 : [{ code: '', units: 1 }],
             });
-            if (parsed.session_note.cpt_modifiers && Array.isArray(parsed.session_note.cpt_modifiers)) {
+            if (Array.isArray(parsed.session_note.cpt_modifiers) && (evaluation.signed_at || parsed.session_note.cpt_modifiers.length > 0)) {
               setSnModifiers(parsed.session_note.cpt_modifiers);
             }
           }
@@ -2709,7 +2720,7 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
         setShowFaxPrompt(true);
       } else {
         setToast(amendingNow ? 'Amendment signed and saved' : sign ? 'Evaluation signed and saved' : 'Draft saved');
-        setTimeout(leave, 500);
+        setTimeout(() => leave(sign ? signedLanding() : undefined), 500);
       }
     } catch (err: any) {
       console.error('Failed to save evaluation:', err);
@@ -2735,7 +2746,7 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
     try {
       await window.api.evaluations.delete(idToDelete);
       setToast('Evaluation deleted');
-      setTimeout(leave, 500);
+      setTimeout(() => leave(), 500);
     } catch (err) {
       console.error('Failed to delete evaluation:', err);
       setToast('Failed to delete evaluation.');
@@ -2794,7 +2805,7 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
                 }
                 leave();
               }}
-              title={embed ? 'Close' : 'Back to client'}
+              title={embed ? 'Close' : returnTo ? 'Back to Billing' : 'Back to client'}
             >
               {embed ? <X className="w-5 h-5" /> : <ArrowLeft className="w-5 h-5" />}
             </button>
@@ -3641,7 +3652,7 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
                   if (hasSoapContent && !window.confirm('Remove the SOAP note from this recert? What you entered in it will be cleared.')) return;
                   isDirty.current = true;
                   setSessionNote(prev => ({ ...EMPTY_SESSION_NOTE, place_of_service: prev.place_of_service }));
-                  setSnModifiers([]);
+                  setSnModifiers(withTherapyModifier(parseModifiers(client?.default_modifiers), client?.discipline));
                   setSoapChoice(false);
                 }}
               >
@@ -3938,7 +3949,7 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
           <div className="flex items-center gap-3">
           <button
             className="btn-ghost"
-            onClick={leave}
+            onClick={() => leave()}
             disabled={saving}
           >
             Cancel
@@ -4008,7 +4019,7 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
               disabled={saving}
             >
               <CheckCircle className="w-4 h-4" />
-              {saving ? 'Saving...' : amending ? 'Sign amendment' : 'Sign & Finalize'}
+              <span data-sign-here>{saving ? 'Saving...' : amending ? 'Sign amendment' : 'Sign & Finalize'}</span>
             </button>
           )}
           </div>
@@ -4072,7 +4083,7 @@ export default function EvalFormPage({ embed }: { embed?: EvalFormEmbed } = {}) 
         isOpen={showFaxPrompt}
         onClose={() => {
           setShowFaxPrompt(false);
-          leave();
+          leave(signedLanding());
         }}
         clientId={parseInt(clientId!, 10)}
         clientName={client ? `${client.first_name} ${client.last_name}`.trim() : ''}

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { billingReturn } from '../components/billing/backToBilling';
 import { ArrowLeft, Save, PenLine, CheckCircle, Clock, User, Building2, ClipboardList, Stethoscope, Download, Target, Unlock, Plus, X, Mail, ShieldAlert, FileCheck, Paperclip, LogOut, FileText, BookOpen } from 'lucide-react';
 import type { SOAPSection } from '@shared/types';
 import type { ContractedEntity, EntityDocument, ContractDischargeData, ContractDischargeGoalStatus, DischargeReason, DischargeGoalStatus, DischargeRecommendation } from '@shared/types';
@@ -105,6 +106,8 @@ const ContractorNotePage: React.FC = () => {
   const { noteId } = useParams<{ noteId: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  // Opened from Billing: go back there when done.
+  const returnTo = billingReturn(useLocation().state);
   const appointmentId = searchParams.get('appointmentId');
   const isNew = !noteId || noteId === 'new';
 
@@ -530,7 +533,11 @@ const ContractorNotePage: React.FC = () => {
     if (!signatureName.trim()) return;
     const sig = { signed_at: new Date().toISOString(), signature_typed: signatureName.trim() };
     const result = await doSave(note, sig);
-    if (result) { setSigned(true); setShowSignForm(false); }
+    if (result) {
+      setSigned(true);
+      setShowSignForm(false);
+      if (returnTo) navigate(returnTo, { state: { landed: { noteId: result.id } } });
+    }
   };
 
   const handleUnsign = async () => {
@@ -758,8 +765,8 @@ const ContractorNotePage: React.FC = () => {
 
   return (
     <div className="p-6 max-w-3xl mx-auto">
-      <button className="btn-ghost btn-sm gap-1.5 mb-4" onClick={() => navigate('/calendar')}>
-        <ArrowLeft size={16} /> Back to Calendar
+      <button className="btn-ghost btn-sm gap-1.5 mb-4" onClick={() => navigate(returnTo || '/calendar')}>
+        <ArrowLeft size={16} /> Back to {returnTo ? 'Billing' : 'Calendar'}
       </button>
 
       {/* Header */}

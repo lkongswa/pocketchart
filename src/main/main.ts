@@ -30,6 +30,13 @@ import { abnProblems, fillAbn, readAbnTemplate } from './abnForm';
 import { buildNotePdf, buildEvalPdf, buildBulkNotesPdf, buildSignatureLogPdf } from './notePdfGenerator';
 import { allTimeSegments, totalSegmentMinutes } from '../shared/timeSegments';
 import { listUnbilledSessions } from './unbilledSessions';
+import { buildBillingOverview } from './billingOverview';
+import { loadPricingContext, priceVisits, restoreDiscountUse } from './invoicePricing';
+import {
+  SQL_NOTE_CLAIM_COLUMNS, SQL_NOTE_ON_CLAIM_FORM, SQL_NOTE_ON_LIVE_CLAIM, SQL_NOTE_SIGNED, answerClaim, claimNoteIds, createClaim, fixDeniedClaim, invoicePatientShare, markClaimSent, refreshClaim, trackClaimForm, undoClaim,
+} from './billingClaims';
+import type { ClaimAnswer, ClaimMethod } from '../shared/billingOverview';
+import type { DenialFixField } from '../shared/denialCodes';
 import { recalcInvoiceStatus, suggestMatches as suggestPaymentMatches, applyMatches as applyPaymentMatches, planOldestFirst, applyOldestFirst } from './paymentMatching';
 import type { NoteRow, EvalRow, PatientInfo, EntityInfo, GoalInfo } from './notePdfGenerator';
 import { DEFAULT_INTAKE_TEMPLATES } from '../shared/intakeTemplates';
@@ -1860,7 +1867,7 @@ function registerIpcHandlers() {
 
   safeHandle('notes:listByClient', (_event, clientId: number) => {
     return db.prepare(
-      'SELECT * FROM notes WHERE client_id = ? AND deleted_at IS NULL ORDER BY date_of_service DESC'
+      `SELECT n.*, ${SQL_NOTE_CLAIM_COLUMNS} FROM notes n WHERE n.client_id = ? AND n.deleted_at IS NULL ORDER BY n.date_of_service DESC`
     ).all(clientId);
   });
 
@@ -1887,7 +1894,7 @@ function registerIpcHandlers() {
   });
 
   safeHandle('notes:get', (_event, id: number) => {
-    return db.prepare('SELECT * FROM notes WHERE id = ? AND deleted_at IS NULL').get(id);
+    return db.prepare(`SELECT n.*, ${SQL_NOTE_CLAIM_COLUMNS} FROM notes n WHERE n.id = ? AND n.deleted_at IS NULL`).get(id);
   });
 
   // ── Note PDF generation ─────────────────────────────────────────────
@@ -2035,8 +2042,8 @@ function registerIpcHandlers() {
   const saveNotePayer = (noteId: number, data: any): void => {
     if (!data || data.payer_type === undefined) return;
     const pf = payerFields(data);
-    const row = db.prepare('SELECT cms1500_generated_at FROM notes WHERE id = ?').get(noteId) as any;
-    if (pf.payer === 'private' && row?.cms1500_generated_at) return; // already on a claim form: keep it as it is
+    const row = db.prepare(`SELECT ${SQL_NOTE_CLAIM_COLUMNS} FROM notes n WHERE n.id = ?`).get(noteId) as any;
+    if (pf.payer === 'private' && row?.on_claim_form) return; // already on a claim: keep it as it is
     db.prepare('UPDATE notes SET payer_type = ?, abn_on_file = ?, abn_date = ? WHERE id = ?')
       .run(pf.payer, pf.abn, pf.abnDate, noteId);
   };
@@ -2044,10 +2051,10 @@ function registerIpcHandlers() {
   // Change who pays on a note that is already saved (signed or not). It is billing information,
   // not clinical content, so a signed note can still be corrected; every change is audited.
   safeHandle('notes:setPayer', (_event, noteId: number, data: { payer_type: string | null; abn_on_file?: boolean | number; abn_date?: string | null }) => {
-    const note = db.prepare('SELECT id, client_id, payer_type, cms1500_generated_at FROM notes WHERE id = ? AND deleted_at IS NULL').get(noteId) as any;
+    const note = db.prepare(`SELECT n.id, n.client_id, n.payer_type, ${SQL_NOTE_CLAIM_COLUMNS} FROM notes n WHERE n.id = ? AND n.deleted_at IS NULL`).get(noteId) as any;
     if (!note) throw new Error('Note not found');
     const pf = payerFields(data);
-    if (pf.payer === 'private' && note.cms1500_generated_at) throw new Error(ALREADY_ON_CLAIM_FORM);
+    if (pf.payer === 'private' && note.on_claim_form) throw new Error(ALREADY_ON_CLAIM_FORM);
     db.prepare('UPDATE notes SET payer_type = ?, abn_on_file = ?, abn_date = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
       .run(pf.payer, pf.abn, pf.abnDate, noteId);
     auditLog({ actionType: 'note_payer_changed', entityType: 'note', entityId: noteId, clientId: note.client_id,
@@ -2556,7 +2563,7 @@ function registerIpcHandlers() {
     return db.prepare(`
       SELECT n.id, n.date_of_service, n.cpt_code, n.charge_amount, n.entity_id
       FROM notes n
-      WHERE n.client_id = ? AND n.signed_at IS NOT NULL AND n.deleted_at IS NULL
+      WHERE n.client_id = ? AND ${SQL_NOTE_SIGNED} AND n.deleted_at IS NULL
         AND n.charge_amount > 0
         AND n.id NOT IN (SELECT DISTINCT note_id FROM invoice_items WHERE note_id IS NOT NULL)
       ORDER BY n.date_of_service DESC
@@ -3821,24 +3828,36 @@ function registerIpcHandlers() {
   });
 
   // Create a Payment Link for an invoice
-  safeHandle('stripe:createPaymentLink', async (_event, invoiceId: number) => {
-    const stripe = getStripeClient();
-    if (!stripe) throw new Error('Stripe API key not configured');
-
+  // markSent: the link is about to be copied or opened for the patient. Billing passes false while
+  // it is only being put in an email, so "Stripe link sent" is never shown for one that wasn't.
+  safeHandle('stripe:createPaymentLink', async (_event, invoiceId: number, options?: { markSent?: boolean }) => {
     const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId) as any;
     if (!invoice) throw new Error('Invoice not found');
 
     const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(invoice.client_id) as any;
     if (!client) throw new Error('Client not found');
 
-    // If payment link already exists and invoice not yet paid, return existing
-    if (invoice.stripe_payment_link_url && invoice.status !== 'paid') {
+    const markSent = () => {
+      if (options?.markSent !== false) db.prepare('UPDATE invoices SET payment_link_sent_at = ?, collect_by = NULL WHERE id = ?').run(new Date().toISOString(), invoiceId);
+    };
+    const alreadyPaid = (db.prepare('SELECT COALESCE(SUM(amount), 0) AS t FROM payments WHERE invoice_id = ? AND deleted_at IS NULL').get(invoiceId) as any).t as number;
+    const amountInCents = Math.round((invoice.total_amount - Math.max(0, alreadyPaid)) * 100);
+    if (amountInCents <= 0) throw new Error('There is nothing left to pay on this invoice.');
+
+    // If payment link already exists and invoice not yet paid, return existing. Once part of the
+    // invoice is paid, the old link would charge too much, so it is turned off and replaced.
+    const replaceLink = invoice.stripe_payment_link_id && alreadyPaid > 0 && invoice.status !== 'paid';
+    if (invoice.stripe_payment_link_url && invoice.status !== 'paid' && !replaceLink) {
+      markSent();
       return {
         url: invoice.stripe_payment_link_url,
         id: invoice.stripe_payment_link_id,
         existing: true
       };
     }
+    const stripe = getStripeClient();
+    if (!stripe) throw new Error('Connect Stripe first, under Stripe Payments.');
+    if (replaceLink) await stripe.paymentLinks.update(invoice.stripe_payment_link_id, { active: false });
 
     // Ensure customer exists in Stripe
     let customerId = client.stripe_customer_id;
@@ -3853,9 +3872,7 @@ function registerIpcHandlers() {
         .run(customerId, client.id);
     }
 
-    // Create a one-time price for this invoice amount
-    const amountInCents = Math.round(invoice.total_amount * 100);
-
+    // Create a one-time price for what is left on this invoice
     const price = await stripe.prices.create({
       currency: 'usd',
       unit_amount: amountInCents,
@@ -3889,6 +3906,7 @@ function registerIpcHandlers() {
         stripe_payment_link_url = ?
       WHERE id = ?
     `).run(paymentLink.id, paymentLink.url, invoiceId);
+    markSent();
 
     return { url: paymentLink.url, id: paymentLink.id, existing: false };
   });
@@ -3935,14 +3953,13 @@ function registerIpcHandlers() {
             invoice.client_id,
             invoiceId,
             new Date().toISOString().slice(0, 10),
-            invoice.total_amount,
+            session.amount_total ? session.amount_total / 100 : invoice.total_amount,
             session.payment_intent,
             'Paid via Stripe Payment Link'
           );
 
           // Update invoice status to paid
-          db.prepare('UPDATE invoices SET status = ? WHERE id = ?')
-            .run('paid', invoiceId);
+          recalcInvoiceStatus(db, invoiceId);
 
           // Log the payment
           db.prepare(`
@@ -4004,13 +4021,12 @@ function registerIpcHandlers() {
                 invoice.client_id,
                 invoice.id,
                 new Date().toISOString().slice(0, 10),
-                invoice.total_amount,
+                session.amount_total ? session.amount_total / 100 : invoice.total_amount,
                 session.payment_intent,
                 'Paid via Stripe Payment Link'
               );
 
-              db.prepare('UPDATE invoices SET status = ? WHERE id = ?')
-                .run('paid', invoice.id);
+              recalcInvoiceStatus(db, invoice.id);
 
               db.prepare(`
                 INSERT INTO audit_log (entity_type, entity_id, action, client_id, amount, description)
@@ -5401,9 +5417,11 @@ function registerIpcHandlers() {
       INNER JOIN notes n ON n.client_id = c.id
       WHERE c.deleted_at IS NULL
         AND n.deleted_at IS NULL
-        AND n.signed_at IS NOT NULL
-        AND n.cms1500_generated_at IS NULL
+        AND ${SQL_NOTE_SIGNED}
+        AND NOT ${SQL_NOTE_ON_CLAIM_FORM}
         AND ${SQL_NOTE_IS_CLAIMABLE}
+        AND (n.payer_type = 'insurance' OR TRIM(COALESCE(c.insurance_payer, '')) != '')
+        AND NOT ${SQL_NOTE_ON_LIVE_CLAIM}
       ORDER BY c.last_name, c.first_name
     `).all() as any[];
 
@@ -5412,9 +5430,10 @@ function registerIpcHandlers() {
         SELECT n.id, n.date_of_service, n.cpt_code, n.cpt_codes, n.cpt_modifiers, n.units, n.charge_amount, n.signed_at, n.time_in
         FROM notes n
         WHERE n.client_id = ? AND n.deleted_at IS NULL
-          AND n.signed_at IS NOT NULL
-          AND n.cms1500_generated_at IS NULL
+          AND ${SQL_NOTE_SIGNED}
+          AND NOT ${SQL_NOTE_ON_CLAIM_FORM}
           AND ${SQL_NOTE_IS_CLAIMABLE}
+          AND NOT ${SQL_NOTE_ON_LIVE_CLAIM}
         ORDER BY n.date_of_service, n.time_in
       `).all(client.id) as any[];
 
@@ -5425,11 +5444,11 @@ function registerIpcHandlers() {
                n.abn_on_file, n.abn_date
         FROM notes n
         WHERE n.client_id = ? AND n.deleted_at IS NULL
-          AND n.signed_at IS NOT NULL
+          AND ${SQL_NOTE_SIGNED}
           AND n.payer_type = 'private'
           AND n.date_of_service IN (
             SELECT n2.date_of_service FROM notes n2
-            WHERE n2.client_id = n.client_id AND n2.deleted_at IS NULL AND n2.signed_at IS NOT NULL
+            WHERE n2.client_id = n.client_id AND n2.deleted_at IS NULL AND COALESCE(n2.signed_at, '') != ''
               AND n2.cms1500_generated_at IS NULL
               AND COALESCE(n2.payer_type, 'insurance') != 'private'
               AND COALESCE(n2.note_type, 'soap') != 'non_billing'
@@ -5477,7 +5496,7 @@ function registerIpcHandlers() {
 
         const placeholders = entry.noteIds.map(() => '?').join(',');
         const notesData = db.prepare(
-          `SELECT * FROM notes WHERE id IN (${placeholders}) AND client_id = ? AND deleted_at IS NULL AND ${NOT_PRIVATE_PAY} ORDER BY date_of_service`
+          `SELECT * FROM notes n WHERE id IN (${placeholders}) AND client_id = ? AND deleted_at IS NULL AND ${SQL_NOTE_SIGNED} AND ${NOT_PRIVATE_PAY} ORDER BY date_of_service`
         ).all(...entry.noteIds, entry.clientId) as any[];
         if (!notesData.length) continue;
 
@@ -5502,7 +5521,7 @@ function registerIpcHandlers() {
 
         const placeholders = entry.noteIds.map(() => '?').join(',');
         const notesData = db.prepare(
-          `SELECT * FROM notes WHERE id IN (${placeholders}) AND client_id = ? AND deleted_at IS NULL AND ${NOT_PRIVATE_PAY} ORDER BY date_of_service`
+          `SELECT * FROM notes n WHERE id IN (${placeholders}) AND client_id = ? AND deleted_at IS NULL AND ${SQL_NOTE_SIGNED} AND ${NOT_PRIVATE_PAY} ORDER BY date_of_service`
         ).all(...entry.noteIds, entry.clientId) as any[];
         if (!notesData.length) continue;
 
@@ -6292,6 +6311,7 @@ function registerIpcHandlers() {
   });
 
   safeHandle('invoices:update', (_event, id: number, data: any) => {
+    const was = db.prepare('SELECT status, client_id FROM invoices WHERE id = ?').get(id) as any;
     db.prepare(`
       UPDATE invoices SET
         invoice_date = COALESCE(?, invoice_date),
@@ -6306,6 +6326,8 @@ function registerIpcHandlers() {
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ? AND deleted_at IS NULL
     `).run(data.invoice_date, data.due_date, data.subtotal, data.discount_amount, data.total_amount, data.status, data.notes, data.service_period_start ?? null, data.service_period_end ?? null, id);
+    // Billing shows when this happened.
+    if (data.status === 'sent' && was && was.status !== 'sent') auditLog({ actionType: 'invoice_marked_sent', entityType: 'invoice', entityId: id, clientId: was.client_id });
     return db.prepare('SELECT * FROM invoices WHERE id = ?').get(id);
   });
 
@@ -6396,7 +6418,8 @@ function registerIpcHandlers() {
   });
 
   safeHandle('invoices:delete', (_event, id: number) => {
-    const invoice = db.prepare('SELECT client_id, invoice_number FROM invoices WHERE id = ?').get(id) as any;
+    const invoice = db.prepare('SELECT client_id, invoice_number, discount_usage, deleted_at FROM invoices WHERE id = ?').get(id) as any;
+    if (invoice && !invoice.deleted_at) restoreDiscountUse(db, invoice.discount_usage);
     // Clear contract_invoice_id on appointments directly linked by the FK
     db.prepare('UPDATE appointments SET contract_invoice_id = NULL WHERE contract_invoice_id = ?').run(id);
     // Also clear via invoice_items.appointment_id for any remaining links
@@ -6505,6 +6528,9 @@ function registerIpcHandlers() {
       practice: practiceName,
     };
 
+    const merged = mergeInvoiceTemplate(tplBody, fields, false);
+    const payLink: string = !entity && invoice.status !== 'paid' ? invoice.stripe_payment_link_url || '' : '';
+
     return {
       emailConfigured: messagingRouter.isEmailConfigured(),
       fromAddress: messagingRouter.getEmailFromAddress(),
@@ -6512,7 +6538,8 @@ function registerIpcHandlers() {
       cc: ccReceipts,
       billToName,
       subject: mergeInvoiceTemplate(tplSubject, fields, true),
-      bodyText: mergeInvoiceTemplate(tplBody, fields, false),
+      bodyText: payLink && !merged.includes(payLink) ? `${merged.trimEnd()}\n\nPay online: ${payLink}` : merged,
+      paymentLink: payLink || null,
       filename,
       invoiceNumber: invoice.invoice_number || '',
       total,
@@ -6566,6 +6593,9 @@ function registerIpcHandlers() {
       } else {
         db.prepare('UPDATE invoices SET emailed_at = ?, emailed_to = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
           .run(emailedAt, to, args.invoiceId);
+      }
+      if (invoice.stripe_payment_link_url && (args.bodyText || '').includes(invoice.stripe_payment_link_url)) {
+        db.prepare('UPDATE invoices SET payment_link_sent_at = ?, collect_by = NULL WHERE id = ?').run(emailedAt, args.invoiceId);
       }
     }
 
@@ -6634,7 +6664,7 @@ function registerIpcHandlers() {
       JOIN appointments a ON a.client_id = n.client_id AND a.scheduled_date = n.date_of_service AND a.deleted_at IS NULL
       JOIN invoice_items ii ON ii.appointment_id = a.id
       JOIN invoices i ON i.id = ii.invoice_id AND i.deleted_at IS NULL AND i.status != 'void'
-      WHERE n.deleted_at IS NULL AND n.signed_at IS NOT NULL
+      WHERE n.deleted_at IS NULL AND ${SQL_NOTE_SIGNED}
     `).all() as Array<{ note_id: number; invoice_id: number; invoice_number: string; status: string }>;
     for (const row of apptRows) {
       if (!map[row.note_id]) {
@@ -6860,6 +6890,31 @@ function registerIpcHandlers() {
     return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
   });
 
+  // ── Billing dashboard and tabs ──
+
+  // Today on this computer. (toISOString is already tomorrow in the evening in the US.)
+  const localToday = (): string => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+  // Claim.MD is the only clearinghouse that can really send today; the others are placeholders.
+  const canSendElectronically = (): boolean => clearinghouseRouter.isConfigured() && clearinghouseRouter.getProviderType() === 'claimmd';
+
+  safeHandle('billing:getOverview', () => buildBillingOverview(db, localToday(), canSendElectronically()));
+
+  // 'cash': the patient will pay by cash or check. null: not decided.
+  safeHandle('billing:setCollectBy', (_event, invoiceId: number, by: 'cash' | null) => {
+    db.prepare('UPDATE invoices SET collect_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL').run(by === 'cash' ? 'cash' : null, invoiceId);
+    return true;
+  });
+
+  // The patient's own share of a claim the insurance has paid.
+  safeHandle('billing:invoicePatientShare', (_event, claimId: number) => {
+    const invoice = invoicePatientShare(db, claimId, generateInvoiceNumber(), localToday());
+    auditLog({ actionType: 'patient_share_invoiced', entityType: 'invoice', entityId: invoice.id, clientId: invoice.client_id, detail: { claimId, amount: invoice.total_amount } });
+    return invoice;
+  });
+
   // ── Revenue Pipeline ──
 
   safeHandle('billing:getPipelineData', async (_event, options?: { paidDays?: number }) => {
@@ -7058,105 +7113,26 @@ function registerIpcHandlers() {
   }) => {
     const { clientId, noteIds, entityId } = data;
 
-    // Reuse the existing generateFromNotes logic
-    const feeSchedule = db.prepare('SELECT * FROM fee_schedule WHERE deleted_at IS NULL').all() as any[];
-    const feeMap = new Map(feeSchedule.map((f: any) => [f.cpt_code, f]));
-
-    let entityFeeMap = new Map<string, any>();
-    if (entityId) {
-      const entityFees = db.prepare('SELECT * FROM entity_fee_schedules WHERE entity_id = ? AND deleted_at IS NULL').all(entityId) as any[];
-      entityFeeMap = new Map(entityFees.filter((f: any) => f.cpt_code).map((f: any) => [f.cpt_code, f]));
-    }
-
-    // Load active client discounts (for non-entity invoices)
-    let activeDiscounts: any[] = [];
     if (clientId && !entityId) {
       db.prepare(`
         UPDATE client_discounts SET status = 'expired', updated_at = CURRENT_TIMESTAMP
-        WHERE client_id = ? AND status = 'active' AND end_date IS NOT NULL AND end_date < date('now') AND deleted_at IS NULL
+        WHERE client_id = ? AND status = 'active' AND end_date IS NOT NULL AND end_date < date('now', 'localtime') AND deleted_at IS NULL
       `).run(clientId);
-      activeDiscounts = db.prepare(
-        "SELECT * FROM client_discounts WHERE client_id = ? AND status = 'active' AND deleted_at IS NULL ORDER BY created_at DESC"
-      ).all(clientId) as any[];
     }
 
     const placeholders = noteIds.map(() => '?').join(',');
+    const already = db.prepare(`
+      SELECT i.invoice_number, ii.service_date FROM invoice_items ii
+      JOIN invoices i ON i.id = ii.invoice_id AND i.deleted_at IS NULL AND i.status != 'void'
+      WHERE ii.note_id IN (${placeholders}) LIMIT 1
+    `).get(...noteIds) as any;
+    if (already) throw new Error(`The visit on ${already.service_date} is already on invoice ${already.invoice_number}.`);
     const notes = db.prepare(
-      `SELECT * FROM notes WHERE id IN (${placeholders}) AND deleted_at IS NULL`
+      `SELECT * FROM notes WHERE id IN (${placeholders}) AND deleted_at IS NULL ORDER BY date_of_service, id`
     ).all(...noteIds) as any[];
 
-    let subtotal = 0;
-    let discountAmount = 0;
-    const items: any[] = [];
-    const discountUsage = new Map<number, number>();
-
-    for (const note of notes) {
-      let cptLines: { code: string; units: number }[] = [];
-      try {
-        const parsed = JSON.parse(note.cpt_codes || '[]');
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          cptLines = parsed.filter((l: any) => l.code && l.code.trim());
-        }
-      } catch { /* ignore */ }
-
-      if (cptLines.length === 0) {
-        cptLines = [{ code: note.cpt_code || '', units: note.units || 1 }];
-      }
-
-      for (const cptLine of cptLines) {
-        const lineCode = cptLine.code;
-        const lineUnits = cptLine.units || 1;
-
-        const entityFee = entityFeeMap.get(lineCode);
-        const fee = feeMap.get(lineCode);
-        let unitPrice = entityFee?.default_rate || note.rate_override || fee?.amount || note.charge_amount || 0;
-        const basePrice = unitPrice;
-
-        if (activeDiscounts.length > 0) {
-          let applied = false;
-          for (const disc of activeDiscounts) {
-            if (applied) break;
-            const usedSoFar = discountUsage.get(disc.id) || 0;
-            if (disc.discount_type === 'package') {
-              const remaining = disc.total_sessions - (disc.sessions_used + usedSoFar);
-              if (remaining > 0) {
-                unitPrice = (disc.paid_sessions * disc.session_rate) / disc.total_sessions;
-                discountUsage.set(disc.id, usedSoFar + 1);
-                applied = true;
-              }
-            } else if (disc.discount_type === 'flat_rate') {
-              const remaining = disc.flat_rate_sessions ? disc.flat_rate_sessions - (disc.flat_rate_sessions_used + usedSoFar) : Infinity;
-              if (remaining > 0) {
-                unitPrice = disc.flat_rate;
-                discountUsage.set(disc.id, usedSoFar + 1);
-                applied = true;
-              }
-            }
-          }
-          if (!applied) {
-            for (const disc of activeDiscounts) {
-              if (disc.discount_type === 'persistent') {
-                if (disc.discount_percent) unitPrice = unitPrice * (1 - disc.discount_percent / 100);
-                else if (disc.discount_fixed) unitPrice = Math.max(0, unitPrice - disc.discount_fixed);
-              }
-            }
-          }
-          discountAmount += (basePrice - unitPrice) * lineUnits;
-        }
-
-        const amount = unitPrice * lineUnits;
-        subtotal += amount;
-        items.push({
-          note_id: note.id,
-          description: entityFee?.description || fee?.description || `Service on ${note.date_of_service}`,
-          cpt_code: lineCode,
-          service_date: note.date_of_service,
-          units: lineUnits,
-          unit_price: Math.round(unitPrice * 100) / 100,
-          amount: Math.round(amount * 100) / 100,
-        });
-      }
-    }
+    const priced = priceVisits(notes, loadPricingContext(db, clientId, entityId, localToday()));
+    const { items, discountUsage, activeDiscounts, discountAmount } = priced;
 
     // Increment discount usage
     for (const disc of activeDiscounts) {
@@ -7174,24 +7150,19 @@ function registerIpcHandlers() {
       }
     }
 
-    let invoiceNotes = '';
-    const appliedLabels = activeDiscounts.filter(d => {
-      if (d.discount_type === 'persistent') return true;
-      return (discountUsage.get(d.id) || 0) > 0;
-    }).map(d => d.label || d.discount_type);
-    if (appliedLabels.length > 0) {
-      invoiceNotes = `Discounts applied: ${appliedLabels.join(', ')}`;
-    }
-
+    const invoiceNotes = priced.discountNote;
     const invoiceNumber = generateInvoiceNumber();
-    const totalAmount = Math.round(subtotal * 100) / 100;
+    const totalAmount = priced.total;
     // Quick invoice starts as 'sent' — the act of clicking "Bill Now" implies intent to collect
     const result = db.prepare(`
       INSERT INTO invoices (client_id, entity_id, invoice_number, invoice_date, subtotal, discount_amount, total_amount, status, notes)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'sent', ?)
-    `).run(clientId || null, entityId || null, invoiceNumber, new Date().toISOString().slice(0, 10),
+    `).run(clientId || null, entityId || null, invoiceNumber, localToday(),
       totalAmount + Math.round(discountAmount * 100) / 100, Math.round(discountAmount * 100) / 100, totalAmount, invoiceNotes);
     const invoiceId = result.lastInsertRowid;
+    if (discountUsage.size > 0) {
+      db.prepare('UPDATE invoices SET discount_usage = ? WHERE id = ?').run(JSON.stringify(Array.from(discountUsage)), invoiceId);
+    }
 
     const insertItem = db.prepare(`
       INSERT INTO invoice_items (invoice_id, note_id, description, cpt_code, service_date, units, unit_price, amount)
@@ -7706,89 +7677,16 @@ function registerIpcHandlers() {
   });
 
   // ── Claims: Create from Notes (V3 Insurance) ──
-  safeHandle('claims:createFromNotes', (_event, clientId: number, noteIds: number[]) => {
+  safeHandle('claims:createFromNotes', (_event, clientId: number, noteIds: number[], method?: ClaimMethod) => {
     requireTier('pro');
     if (!noteIds || noteIds.length === 0) throw new Error('No notes selected');
 
     const client = db.prepare('SELECT * FROM clients WHERE id = ? AND deleted_at IS NULL').get(clientId) as any;
     if (!client) throw new Error('Client not found');
 
-    // Fetch signed notes
-    const placeholders = noteIds.map(() => '?').join(',');
-    const notes = db.prepare(`SELECT * FROM notes WHERE id IN (${placeholders}) AND signed_at IS NOT NULL AND deleted_at IS NULL AND ${NOT_PRIVATE_PAY} ORDER BY date_of_service`).all(...noteIds) as any[];
-    if (notes.length === 0) throw new Error('No signed notes found that can go on an insurance claim (private-pay visits are left off).');
-
-    // Sequential claim number: PC-YYYY-NNNN
-    const year = new Date().getFullYear();
-    const lastClaim = db.prepare("SELECT claim_number FROM claims WHERE claim_number LIKE ? ORDER BY id DESC LIMIT 1")
-      .get(`PC-${year}-%`) as any;
-    let seq = 1;
-    if (lastClaim?.claim_number) {
-      const parts = lastClaim.claim_number.split('-');
-      seq = (parseInt(parts[2], 10) || 0) + 1;
-    }
-    const claimNumber = `PC-${year}-${String(seq).padStart(4, '0')}`;
-
-    // Aggregate dates and charges
-    const serviceDates = notes.map((n: any) => n.date_of_service).filter(Boolean).sort();
-    let totalCharge = 0;
-
-    // Build claim lines
-    const lineData: any[] = [];
-    for (const note of notes) {
-      let cptLines: Array<{ code: string; units: number }> = [];
-      try { cptLines = JSON.parse(note.cpt_codes || '[]'); } catch {}
-      if (cptLines.length === 0 && note.cpt_code) {
-        cptLines = [{ code: note.cpt_code, units: note.units || 1 }];
-      }
-
-      let modifiers: string[] = [];
-      try { modifiers = JSON.parse(note.cpt_modifiers || '[]'); } catch {}
-
-      let diagPointers: number[] = [];
-      try { diagPointers = JSON.parse(note.diagnosis_pointers || '[1]'); } catch {}
-
-      const mainCpt = cptLines[0] || { code: '', units: 1 };
-      const chargeAmount = note.charge_amount || 0;
-      totalCharge += chargeAmount;
-
-      lineData.push({
-        note_id: note.id,
-        service_date: note.date_of_service || '',
-        cpt_code: mainCpt.code,
-        modifiers,
-        units: mainCpt.units || 1,
-        charge_amount: chargeAmount,
-        diagnosis_pointers: diagPointers,
-        place_of_service: note.place_of_service || '11',
-      });
-    }
-
-    // Create claim
-    const result = db.prepare(`
-      INSERT INTO claims (client_id, claim_number, payer_name, payer_id, service_date_start, service_date_end, total_charge, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'draft')
-    `).run(
-      clientId,
-      claimNumber,
-      client.insurance_payer || '',
-      client.insurance_payer_id || '',
-      serviceDates[0] || '',
-      serviceDates[serviceDates.length - 1] || '',
-      totalCharge
-    );
-    const claimId = result.lastInsertRowid;
-
-    // Insert claim lines
-    const insertLine = db.prepare(`
-      INSERT INTO claim_lines (claim_id, note_id, line_number, service_date, cpt_code, modifiers, units, charge_amount, diagnosis_pointers, place_of_service)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    lineData.forEach((line, idx) => {
-      insertLine.run(claimId, line.note_id, idx + 1, line.service_date, line.cpt_code, JSON.stringify(line.modifiers), line.units, line.charge_amount, JSON.stringify(line.diagnosis_pointers), line.place_of_service);
-    });
-
-    auditLog({ actionType: 'claim_created_from_notes', entityType: 'claim', entityId: Number(claimId), clientId, detail: { claimNumber, noteCount: notes.length, totalCharge } });
+    const made = createClaim(db, clientId, noteIds, method === 'edi' || method === 'paper' ? method : null);
+    const claimId = made.id;
+    auditLog({ actionType: 'claim_created_from_notes', entityType: 'claim', entityId: claimId, clientId, detail: { claimNumber: made.claim_number, noteCount: noteIds.length, totalCharge: made.total_charge } });
 
     const claim = db.prepare(`
       SELECT c.*, (cl.first_name || ' ' || cl.last_name) AS client_name
@@ -7798,8 +7696,7 @@ function registerIpcHandlers() {
   });
 
   // ── Claims: Generate 837P EDI ──
-  safeHandle('claims:generate837P', (_event, claimId: number) => {
-    requireTier('pro');
+  const build837 = (claimId: number): { ediContent: string; claimNumber: string } => {
     const claim = db.prepare('SELECT * FROM claims WHERE id = ? AND deleted_at IS NULL').get(claimId) as any;
     if (!claim) throw new Error('Claim not found');
 
@@ -7850,6 +7747,105 @@ function registerIpcHandlers() {
     auditLog({ actionType: 'claim_837p_generated', entityType: 'claim', entityId: Number(claimId), clientId: claim.client_id, detail: { claimNumber: claim.claim_number, controlNumber } });
 
     return { ediContent, claimNumber: claim.claim_number };
+  };
+  safeHandle('claims:generate837P', (_event, claimId: number) => {
+    requireTier('pro');
+    return build837(claimId);
+  });
+
+  // ── Claims: the steps in Billing > Insurance ──
+  const claimLog = (actionType: string, claim: any, detail: Record<string, unknown> = {}) =>
+    auditLog({ actionType, entityType: 'claim', entityId: claim.id, clientId: claim.client_id, detail: { claimNumber: claim.claim_number, ...detail } });
+
+  // Visits put on a claim form before claims were tracked get a claim the first time they are updated.
+  safeHandle('claims:trackForm', (_event, noteIds: number[]) => {
+    requireTier('pro');
+    const claim = trackClaimForm(db, noteIds);
+    claimLog('claim_tracked', claim);
+    return claim;
+  });
+
+  // One PDF with a CMS-1500 for each claim. Nothing is marked as sent here.
+  safeHandle('claims:printForms', (_event, claimIds: number[]) => {
+    requireTier('pro');
+    const practice = db.prepare('SELECT * FROM practice WHERE id = 1').get() || {};
+    const options = getCMS1500Options();
+    const { jsPDF } = require('jspdf');
+    const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'letter' });
+    let pages = 0;
+    let filename = '';
+    for (const claimId of claimIds) {
+      refreshClaim(db, claimId);
+      const claim = db.prepare('SELECT * FROM claims WHERE id = ? AND deleted_at IS NULL').get(claimId) as any;
+      const client = claim && db.prepare('SELECT * FROM clients WHERE id = ?').get(claim.client_id) as any;
+      const ids = claimNoteIds(db, claimId);
+      const notes = ids.length ? db.prepare(`SELECT * FROM notes WHERE id IN (${ids.map(() => '?').join(',')}) AND deleted_at IS NULL AND ${NOT_PRIVATE_PAY} ORDER BY date_of_service`).all(...ids) as any[] : [];
+      if (!client || notes.length === 0) throw new Error(`Claim ${claim?.claim_number || claimId} has no visits to print.`);
+      if (pages++ > 0) doc.addPage();
+      renderCMS1500Pages(doc, assembleCMS1500Data({ client, practice, notes, ...getClaimExtras() }), options);
+      filename = `CMS1500_${client.last_name}_${client.first_name}_${localToday()}.pdf`;
+    }
+    if (pages === 0) throw new Error('No claims were chosen.');
+    return { base64Pdf: doc.output('datauristring').split(',')[1], filename: pages === 1 ? filename : `CMS1500_Batch_${localToday()}.pdf` };
+  });
+
+  // With no clearinghouse connected, "electronic" means saving the claim file to upload by hand.
+  // Returns the claims whose file was saved ([] when the save window was cancelled).
+  safeHandle('claims:saveFiles', async (_event, claimIds: number[]) => {
+    requireTier('pro');
+    const files = claimIds.map((id) => {
+      refreshClaim(db, id);
+      const { ediContent, claimNumber } = build837(id);
+      return { id, name: `Claim_${claimNumber}.837`, ediContent };
+    });
+    if (files.length === 1) {
+      const { canceled, filePath } = await dialog.showSaveDialog({ title: 'Save the Claim File', defaultPath: files[0].name, filters: [{ name: 'Electronic claim (837)', extensions: ['837', 'txt'] }] });
+      if (canceled || !filePath) return [];
+      fs.writeFileSync(filePath, files[0].ediContent, 'utf8');
+    } else {
+      const { canceled, filePaths } = await dialog.showOpenDialog({ title: 'Choose a Folder for the Claim Files', properties: ['openDirectory', 'createDirectory'] });
+      if (canceled || !filePaths[0]) return [];
+      for (const f of files) fs.writeFileSync(path.join(filePaths[0], f.name), f.ediContent, 'utf8');
+    }
+    return files.map((f) => f.id);
+  });
+
+  safeHandle('claims:markSent', (_event, claimIds: number[], method: ClaimMethod) => {
+    requireTier('pro');
+    for (const id of claimIds) claimLog('claim_marked_sent', markClaimSent(db, id, method === 'edi' ? 'edi' : 'paper'), { method });
+    return true;
+  });
+
+  // Sends through the clearinghouse. The claim only moves to Sent when the clearinghouse takes it.
+  safeHandle('claims:submitElectronic', async (_event, claimId: number) => {
+    requireTier('pro');
+    if (!canSendElectronically()) throw new Error('PocketChart isn’t connected to a clearinghouse yet.');
+    refreshClaim(db, claimId);
+    const { ediContent } = build837(claimId);
+    const result = await clearinghouseRouter.getProvider().submitClaim(ediContent);
+    if (result.success) claimLog('claim_submitted', markClaimSent(db, claimId, 'edi', result.clearinghouseClaimId), { clearinghouseClaimId: result.clearinghouseClaimId });
+    return { success: result.success, message: result.message };
+  });
+
+  safeHandle('claims:answer', (_event, claimId: number, answer: ClaimAnswer) => {
+    requireTier('pro');
+    const claim = answerClaim(db, claimId, answer);
+    claimLog('claim_status_set', claim, { status: claim.status, paid: claim.paid_amount, patient: claim.patient_responsibility, codes: claim.rejection_codes });
+    return claim;
+  });
+
+  safeHandle('claims:fixDenied', (_event, claimId: number, fix: { field?: DenialFixField; value?: string }) => {
+    requireTier('pro');
+    const claim = fixDeniedClaim(db, claimId, fix || {});
+    claimLog('claim_fixed', claim, { field: fix?.field });
+    return claim;
+  });
+
+  safeHandle('claims:undo', (_event, claimId: number) => {
+    const claim = db.prepare('SELECT * FROM claims WHERE id = ?').get(claimId) as any;
+    undoClaim(db, claimId);
+    if (claim) claimLog('claim_undone', claim);
+    return true;
   });
 
   // ── Clearinghouse (Provider-Agnostic) ──
@@ -8546,13 +8542,37 @@ function registerIpcHandlers() {
   });
 
   // Generate an invoice from a set of contractor appointments
-  safeHandle('contractedEntities:createInvoiceFromAppointments', (_event, entityId: number, appointmentIds: number[], invoiceDate: string, dueDate?: string) => {
+  safeHandle('contractedEntities:createInvoiceFromAppointments', (_event, entityId: number, appointmentIds: number[], invoiceDate: string, dueDate?: string, noteIds: number[] = []) => {
     requireTier('pro');
-    if (!appointmentIds.length) throw new Error('No appointments selected');
+    if (!appointmentIds.length && !noteIds.length) throw new Error('No appointments selected');
+    const onLiveInvoice = db.prepare(`
+      SELECT i.invoice_number FROM invoices i LEFT JOIN invoice_items ii ON ii.invoice_id = i.id
+      WHERE i.deleted_at IS NULL AND i.status != 'void' AND (ii.appointment_id = ? OR ii.note_id = ? OR i.id = ?) LIMIT 1
+    `);
 
     const appts = appointmentIds.map((id) =>
       db.prepare('SELECT * FROM appointments WHERE id = ? AND entity_id = ? AND deleted_at IS NULL').get(id, entityId) as any
     ).filter(Boolean);
+
+    const entityFee = db.prepare('SELECT default_rate FROM entity_fee_schedules WHERE entity_id = ? AND cpt_code = ? AND deleted_at IS NULL');
+    const noteRate = (n: any): number => n ? n.rate_override || (entityFee.get(entityId, n.cpt_code || '') as any)?.default_rate || n.charge_amount || 0 : 0;
+    for (const a of appts) {
+      const taken = onLiveInvoice.get(a.id, a.note_id ?? null, a.contract_invoice_id ?? null) as any;
+      if (taken) throw new Error(`The visit on ${a.scheduled_date} is already on invoice ${taken.invoice_number}.`);
+      // No rate saved on the appointment: use the note's, the same amount Billing shows.
+      if (!a.entity_rate && a.note_id) a.entity_rate = noteRate(db.prepare('SELECT * FROM notes WHERE id = ? AND deleted_at IS NULL').get(a.note_id));
+    }
+    // A signed note for this agency that was written without an appointment is a visit too.
+    const looseNotes = noteIds.map((id) => db.prepare('SELECT * FROM notes WHERE id = ? AND entity_id = ? AND deleted_at IS NULL').get(id, entityId) as any)
+      .filter((n) => n && !onLiveInvoice.get(null, n.id, null));
+    for (const n of looseNotes) {
+      const c = n.client_id ? db.prepare('SELECT first_name, last_name FROM clients WHERE id = ?').get(n.client_id) as any : null;
+      appts.push({
+        id: null, loose_note_id: n.id, note_id: n.id, status: 'completed', scheduled_date: n.date_of_service,
+        patient_name: n.patient_name || (c ? `${c.first_name} ${c.last_name}`.trim() : ''),
+        entity_rate: noteRate(n),
+      });
+    }
 
     if (!appts.length) throw new Error('No valid appointments found');
 
@@ -8612,8 +8632,8 @@ function registerIpcHandlers() {
     const invoiceId = result.lastInsertRowid;
 
     const insertItem = db.prepare(`
-      INSERT INTO invoice_items (invoice_id, appointment_id, description, cpt_code, service_date, units, unit_price, amount)
-      VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+      INSERT INTO invoice_items (invoice_id, appointment_id, note_id, description, cpt_code, service_date, units, unit_price, amount)
+      VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
     `);
     // The visit's note CPT wins (it may have been changed per visit); else the patient's
     // own code; else the contract's code.
@@ -8627,12 +8647,12 @@ function registerIpcHandlers() {
       const cpt = isFeeOnly ? '' : ((appt.note_id ? (noteCpt.get(appt.note_id) as any)?.cpt_code : '')
         || (appt.contractor_patient_id ? (patientCpt.get(appt.contractor_patient_id) as any)?.default_cpt_code : '')
         || entityRow?.default_cpt_code || '');
-      insertItem.run(invoiceId, appt.id, patientLabel, cpt, appt.scheduled_date, rate, rate);
+      insertItem.run(invoiceId, appt.id, appt.loose_note_id ?? null, patientLabel, cpt, appt.scheduled_date, rate, rate);
     }
 
     // Mark appointments as invoiced
     const updateAppt = db.prepare('UPDATE appointments SET contract_invoice_id = ? WHERE id = ?');
-    for (const appt of appts) { updateAppt.run(invoiceId, appt.id); }
+    for (const appt of appts) { if (appt.id) updateAppt.run(invoiceId, appt.id); }
 
     return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId);
   });

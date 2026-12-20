@@ -62,16 +62,33 @@ import type {
 } from '../../shared/types';
 import { computeClaimReadiness, useClaimSigner } from '../hooks/useClaimReadiness';
 import ClaimProblemsDialog, { type ClaimProblemGroup } from '../components/ClaimProblemsDialog';
-import InsuranceTab from '../components/InsuranceTab';
 import InvoiceModal from '../components/InvoiceModal';
 import { PrivatePayTag } from '../components/WhoPaysField';
 import PaymentModal from '../components/PaymentModal';
 import CSVPaymentImportModal from '../components/CSVPaymentImportModal';
-import RevenuePipeline from '../components/RevenuePipeline';
+import BillingHome, { type HomeTab } from '../components/billing/BillingHome';
 import ContractInvoicingTab from '../components/ContractInvoicingTab';
 import { openPdf } from '../components/pdf/openPdf';
 
-type BillingTab = 'pipeline' | 'invoices' | 'payments' | 'cms1500' | 'insurance' | 'analytics' | 'stripe' | 'contracting';
+/** The older full lists, opened from a link and closed with the back link at the top. */
+type ListTab = 'invoices' | 'payments' | 'cms1500' | 'analytics' | 'stripe' | 'contracting';
+type BillingTab = HomeTab | ListTab;
+
+const HOME_TABS: Array<[HomeTab, string]> = [
+  ['dashboard', 'Billing Dashboard'],
+  ['insurance', 'Insurance'],
+  ['private', 'Private Pay'],
+  ['contracts', 'Contracts'],
+];
+/** Each list's name, and the tab its back link goes to. */
+const LIST_TABS: Record<ListTab, { title: string; back: HomeTab }> = {
+  invoices: { title: 'All Invoices', back: 'dashboard' },
+  payments: { title: 'All Payments', back: 'dashboard' },
+  analytics: { title: 'Analytics', back: 'dashboard' },
+  cms1500: { title: 'Claim Preview', back: 'insurance' },
+  stripe: { title: 'Stripe Payments', back: 'private' },
+  contracting: { title: 'Contract Invoicing', back: 'contracts' },
+};
 
 const STATUS_COLORS: Record<InvoiceStatus, { bg: string; text: string }> = {
   draft: { bg: 'bg-gray-100', text: 'text-gray-700' },
@@ -97,8 +114,21 @@ export default function BillingPage() {
   const navigate = useNavigate();
   const { isPro } = useTier();
   const { guardAction, showExpiredModal, dismissExpiredModal } = useTrialGuard();
-  const [activeTab, setActiveTab] = useState<BillingTab>('pipeline');
-  const [toast, setToast] = useState<string | null>(null);
+  // The tab and what it is filtered to live in the address, so Back returns to the same place.
+  const params = React.useMemo(() => new URLSearchParams(location.search), [location.search]);
+  const asked = params.get('filter') === 'unpaid' ? 'invoices' : params.get('tab') || 'dashboard';
+  const activeTab: BillingTab = asked in LIST_TABS || HOME_TABS.some(([id]) => id === asked) ? (asked as BillingTab) : 'dashboard';
+  const listTab = activeTab in LIST_TABS ? LIST_TABS[activeTab as ListTab] : null;
+  const setActiveTab = (tab: BillingTab) => navigate(tab === 'dashboard' ? '/billing' : `/billing?tab=${tab}`);
+  const go = useCallback((changes: Record<string, string | null>, replace = false) => {
+    const next = new URLSearchParams(Object.keys(changes).join() === 'tab' ? '' : location.search);
+    for (const [k, v] of Object.entries(changes)) { if (v === null) next.delete(k); else next.set(k, v); }
+    const query = next.toString();
+    navigate(query ? `/billing?${query}` : '/billing', { replace });
+  }, [location.search, navigate]);
+  const [toast, setToastState] = useState<{ text: string; bad?: boolean } | null>(null);
+  const setToast = useCallback((text: string | null, bad?: boolean) => setToastState(text ? { text, bad } : null), []);
+  const [reloadKey, setReloadKey] = useState(0);
 
   // Data
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -135,7 +165,6 @@ export default function BillingPage() {
   const [paymentClientId, setPaymentClientId] = useState<number | undefined>(undefined);
   const [showCsvImport, setShowCsvImport] = useState(false);
   const [editingInvoice, setEditingInvoice] = useState<(Invoice & { items: InvoiceItem[] }) | null>(null);
-  const [pipelinePreSelectedClientId, setPipelinePreSelectedClientId] = useState<number | undefined>();
 
   // Stripe payment link states
   const [generatingPaymentLink, setGeneratingPaymentLink] = useState<number | null>(null);
@@ -170,38 +199,25 @@ export default function BillingPage() {
 
   // Read URL params to pre-set filters (e.g. from dashboard stat card)
   useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const filter = params.get('filter');
-    const tab = params.get('tab');
-    if (filter === 'unpaid') {
-      setActiveTab('invoices');
-      setInvoiceFilter('unpaid');
-    }
-    if (tab === 'cms1500') {
-      setActiveTab('cms1500');
-    } else if (tab === 'invoices') {
-      setActiveTab('invoices');
-    }
+    if (params.get('filter') === 'unpaid') setInvoiceFilter('unpaid');
     // Chart "Record Payment": open the payment form with that client already chosen.
     const newPayment = params.get('newPayment');
     if (newPayment) {
-      setActiveTab('payments');
       setPaymentClientId(Number(newPayment) || undefined);
       setShowPaymentModal(true);
-      navigate('/billing', { replace: true }); // so coming back to Billing does not reopen the form
+      navigate('/billing?tab=payments', { replace: true }); // so coming back to Billing does not reopen the form
     }
   }, [location.search]);
 
   useEffect(() => {
     if (toast) {
-      const timer = setTimeout(() => setToast(null), 3000);
+      const timer = setTimeout(() => setToast(null), toast.bad ? 9000 : 4000);
       return () => clearTimeout(timer);
     }
   }, [toast]);
 
   const loadData = useCallback(async () => {
     try {
-      setLoading(true);
       const [
         invoicesData,
         paymentsData,
@@ -235,7 +251,15 @@ export default function BillingPage() {
       setToast('Failed to load billing data');
     } finally {
       setLoading(false);
+      setReloadKey((k) => k + 1);
     }
+  }, []);
+
+  /** A change was made on the dashboard or a payer tab: bring the older lists up to date. */
+  const refreshLists = useCallback(() => {
+    Promise.all([window.api.invoices.list(), window.api.payments.list()])
+      .then(([i, p]) => { setInvoices(i); setPayments(p); })
+      .catch((err) => console.error('Failed to refresh invoices:', err));
   }, []);
 
   const getTimeframeFilters = useCallback(() => {
@@ -353,7 +377,7 @@ export default function BillingPage() {
   const handleGeneratePaymentLink = async (invoiceId: number) => {
     setGeneratingPaymentLink(invoiceId);
     try {
-      const result = await window.api.stripe.createPaymentLink(invoiceId);
+      const result = await window.api.stripe.createPaymentLink(invoiceId, { markSent: false });
       if (result.url) {
         await window.api.shell.openExternal(result.url);
         setToast(result.existing
@@ -816,18 +840,6 @@ export default function BillingPage() {
     }
   };
 
-  const tabs: Array<{ id: BillingTab; label: string; icon: React.ReactNode; pro?: boolean }> = [
-    { id: 'pipeline', label: 'Pipeline', icon: <Activity className="w-4 h-4" /> },
-    { id: 'invoices', label: 'Invoices', icon: <FileText className="w-4 h-4" /> },
-    { id: 'payments', label: 'Payments', icon: <DollarSign className="w-4 h-4" /> },
-    { id: 'contracting', label: 'Contract Invoicing', icon: <Building2 className="w-4 h-4" />, pro: true },
-    { id: 'cms1500', label: 'Claim Preview', icon: <ClipboardList className="w-4 h-4" /> },
-    // ── Back-burnered for next feature push ──
-    // { id: 'insurance', label: 'Insurance', icon: <Shield className="w-4 h-4" />, pro: true },
-    { id: 'analytics', label: 'Analytics', icon: <BarChart3 className="w-4 h-4" />, pro: true },
-    { id: 'stripe', label: 'Stripe Payments', icon: <Zap className="w-4 h-4" />, pro: true },
-  ];
-
   if (loading) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -840,81 +852,86 @@ export default function BillingPage() {
     <div className="p-6">
       {/* Toast */}
       {toast && (
-        <div className="fixed top-4 right-4 z-50 flex items-center gap-2 bg-emerald-600 text-white px-4 py-3 rounded-lg shadow-lg animate-fade-in">
-          <CheckCircle className="w-4 h-4" />
-          <span className="text-sm font-medium">{toast}</span>
+        <div
+          role={toast.bad ? 'alert' : 'status'}
+          className={`fixed top-4 right-4 z-50 flex items-start gap-2 text-white px-4 py-3 rounded-lg shadow-lg max-w-md animate-fade-in ${toast.bad ? 'bg-red-700' : 'bg-emerald-700'}`}
+        >
+          {toast.bad ? <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" /> : <CheckCircle className="w-4 h-4 mt-0.5 shrink-0" />}
+          <span className="text-sm font-medium">{toast.text}</span>
+          {toast.bad && <button type="button" className="text-sm underline shrink-0" onClick={() => setToast(null)}>Close</button>}
         </div>
       )}
 
-      {/* Page Header */}
-      <div className="page-header mb-6">
-        <div className="flex items-center gap-3">
-          <DollarSign className="w-7 h-7" style={{ color: sectionColor.color }} />
-          <div>
-            <h1 className="page-title">Billing</h1>
-            <p className="text-sm text-[var(--color-text-secondary)]">
-              Manage invoices, payments, and billing analytics
-            </p>
+      <div className="bv">
+        {listTab ? (
+          <div className="bv-listhead">
+            <button type="button" className="bv-lnk" onClick={() => setActiveTab(listTab.back)}>
+              &larr; Back to {HOME_TABS.find(([id]) => id === listTab.back)![1]}
+            </button>
+            <h1 className="page-title">{listTab.title}</h1>
           </div>
-        </div>
+        ) : (
+          <>
+            <h1 className="page-title" style={{ marginBottom: 12 }}>Billing</h1>
+            <nav className="bv-tabs" aria-label="Billing">
+              {HOME_TABS.map(([id, label]) => (
+                <button key={id} type="button" className={activeTab === id ? 'on' : ''} aria-current={activeTab === id ? 'page' : undefined} onClick={() => setActiveTab(id)}>{label}</button>
+              ))}
+            </nav>
+            <BillingHome
+              tab={activeTab as HomeTab}
+              params={params}
+              go={go}
+              practice={practice}
+              fees={feeSchedule}
+              stripeConnected={!!stripeKeyMasked}
+              reloadKey={reloadKey}
+              guard={guardAction}
+              onToast={setToast}
+              onChanged={refreshLists}
+              onOpenInvoice={handleViewInvoice}
+            />
+          </>
+        )}
       </div>
 
-      {/* Client Filter & Search */}
-      <div className="flex items-center gap-3 mb-4">
-        <div className="relative flex-1 max-w-md">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-secondary)]" />
-          <input
-            type="text"
-            placeholder="Search by client or invoice number..."
-            className="input pl-10 w-full"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-          />
-        </div>
-        <div className="relative">
-          <Filter className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-secondary)]" />
-          <select
-            className="select pl-9"
-            value={clientFilter}
-            onChange={(e) => setClientFilter(e.target.value === 'all' ? 'all' : parseInt(e.target.value, 10))}
-          >
-            <option value="all">All Clients & Agencies</option>
-            <optgroup label="Clients">
-              {clients.map((c) => (
-                <option key={`c-${c.id}`} value={c.id}>{c.first_name} {c.last_name}</option>
-              ))}
-            </optgroup>
-            {entities.length > 0 && (
-              <optgroup label="Agencies">
-                {entities.map((e) => (
-                  <option key={`e-${e.id}`} value={-e.id}>{e.name}</option>
+      {/* Search, for the two long lists */}
+      {(activeTab === 'invoices' || activeTab === 'payments') && (
+        <div className="flex items-center gap-3 mb-4">
+          <div className="relative flex-1 max-w-md">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-secondary)]" />
+            <input
+              type="text"
+              placeholder="Search by client or invoice number..."
+              className="input pl-10 w-full"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+            />
+          </div>
+          <div className="relative">
+            <Filter className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-secondary)]" />
+            <select
+              className="select pl-9"
+              value={clientFilter}
+              onChange={(e) => setClientFilter(e.target.value === 'all' ? 'all' : parseInt(e.target.value, 10))}
+            >
+              <option value="all">All Clients & Agencies</option>
+              <optgroup label="Clients">
+                {clients.map((c) => (
+                  <option key={`c-${c.id}`} value={c.id}>{c.first_name} {c.last_name}</option>
                 ))}
               </optgroup>
-            )}
-          </select>
+              {entities.length > 0 && (
+                <optgroup label="Agencies">
+                  {entities.map((e) => (
+                    <option key={`e-${e.id}`} value={-e.id}>{e.name}</option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </div>
         </div>
-      </div>
-
-      {/* Tab Navigation */}
-      <div className="flex items-center gap-1 bg-gray-100 rounded-lg p-1 mb-6">
-        {tabs.map((tab) => (
-          <button
-            key={tab.id}
-            onClick={() => setActiveTab(tab.id)}
-            className={`flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium transition-colors cursor-pointer ${
-              activeTab === tab.id
-                ? 'bg-white text-[var(--color-primary)] shadow-sm'
-                : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text)]'
-            }`}
-          >
-            {tab.icon}
-            {tab.label}
-            {tab.pro && !isPro && (
-              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-violet-100 text-violet-600 font-semibold">Locked</span>
-            )}
-          </button>
-        ))}
-      </div>
+      )}
 
       {/* Contract Invoicing Tab */}
       {activeTab === 'contracting' && (
@@ -923,20 +940,6 @@ export default function BillingPage() {
             <ContractInvoicingTab />
           </ProFeatureGate>
         )
-      )}
-
-      {/* Pipeline Tab */}
-      {activeTab === 'pipeline' && (
-        <RevenuePipeline
-          onOpenInvoiceModal={(opts) => {
-            setEditingInvoice(null);
-            setPipelinePreSelectedClientId(opts.clientId);
-            setShowInvoiceModal(true);
-          }}
-          onToast={setToast}
-          searchTerm={searchTerm}
-          clientFilter={clientFilter}
-        />
       )}
 
       {/* Invoices Tab */}
@@ -1640,13 +1643,6 @@ export default function BillingPage() {
         </div>
       )}
 
-      {/* Insurance Tab (Pro) */}
-      {activeTab === 'insurance' && (
-        <ProFeatureGate feature="insurance_billing" lockedMessage="Activate PocketChart to unlock electronic insurance claim submission, 837P generation, and clearinghouse integration.">
-          <InsuranceTab onToast={(msg) => setToast(msg)} />
-        </ProFeatureGate>
-      )}
-
       {/* Analytics Tab (Pro) */}
       {activeTab === 'analytics' && (
         <ProFeatureGate feature="caseload_dashboard" lockedMessage="Activate PocketChart to unlock revenue analytics, client growth tracking, and practice insights.">
@@ -2304,7 +2300,6 @@ export default function BillingPage() {
         onClose={() => {
           setShowInvoiceModal(false);
           setEditingInvoice(null);
-          setPipelinePreSelectedClientId(undefined);
         }}
         onSave={(invoice) => {
           loadData();
@@ -2317,7 +2312,6 @@ export default function BillingPage() {
         entities={entities}
         feeSchedule={feeSchedule}
         invoice={editingInvoice || undefined}
-        preSelectedClientId={pipelinePreSelectedClientId}
       />
 
       <PaymentModal

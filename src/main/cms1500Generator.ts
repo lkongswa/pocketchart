@@ -21,7 +21,7 @@ import { jsPDF } from 'jspdf';
 import {
   claimInsuranceType,
   noteCptLines,
-  noteModifiers,
+  claimModifiers,
   splitVisitCharge,
 } from '../shared/claimChecks';
 import type { ClaimFee, ClaimInsuranceType } from '../shared/claimChecks';
@@ -742,7 +742,7 @@ export function assembleCMS1500Data({ client, practice, notes, fees = [], signer
     const cptLines = noteCptLines(note);
     if (cptLines.length === 0) continue;
     const charges = splitVisitCharge(note, cptLines, fees);
-    const modifiers = noteModifiers(note);
+    const modifiers = claimModifiers(note, client);
 
     let pointers: number[] = [];
     try {

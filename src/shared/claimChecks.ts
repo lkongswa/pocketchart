@@ -78,6 +78,23 @@ export function noteModifiers(note: any): string[] {
   }
 }
 
+const THERAPY_MODIFIERS = ['GN', 'GO', 'GP'];
+
+/** Adds the discipline's own modifier (GN for speech) unless one of the three is already there. */
+export function withTherapyModifier(mods: string[], discipline: string | undefined | null): string[] {
+  const own = therapyModifierFor(discipline);
+  return own && !mods.some((m) => THERAPY_MODIFIERS.includes(m.trim().toUpperCase())) ? [own, ...mods] : mods;
+}
+
+/**
+ * The modifiers a visit goes out with on a claim. Medicare wants the therapy one on every line, so
+ * a visit signed without it gets it here and the signed note does not have to be amended.
+ */
+export function claimModifiers(note: any, client: any): string[] {
+  const mods = noteModifiers(note);
+  return claimInsuranceType(client) === 'medicare' ? withTherapyModifier(mods, client?.discipline) : mods;
+}
+
 function feeCents(code: string, units: number, fees: ClaimFee[]): number {
   const match = fees
     .filter((f) => String(f.cpt_code || '').trim().toUpperCase() === code)
@@ -146,12 +163,12 @@ export function checkVisitsForClaim(client: any, notes: any[], fees: ClaimFee[] 
         message: `No charge for ${unpriced.join(', ')}. Open the visit and enter the charge, or add the code to your fee schedule.`,
       });
     }
-    const mods = noteModifiers(note);
+    const mods = claimModifiers(note, client);
     if (medicare && therapyMod && !mods.includes(therapyMod)) {
       issues.push({
         ...base,
         severity: 'fail',
-        message: `Modifier ${therapyMod} is missing. Medicare sends back therapy claims without it. Open the visit and add ${therapyMod}.`,
+        message: `This visit has ${mods.filter((m) => THERAPY_MODIFIERS.includes(m)).join(' and ')} instead of ${therapyMod}. Open the visit and change it to ${therapyMod}.`,
       });
     }
     if (mods.length > 4) {

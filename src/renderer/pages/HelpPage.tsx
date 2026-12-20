@@ -945,7 +945,7 @@ const allSections: HelpSectionData[] = [
     id: 'billing-invoices',
     icon: <DollarSign className="w-5 h-5 text-[var(--color-primary)]" />,
     title: 'Billing & Invoices',
-    keywords: ['billing', 'invoice', 'payment', 'stripe', 'fee schedule', 'charge', 'receipt', 'outstanding'],
+    keywords: ['billing', 'invoice', 'payment', 'stripe', 'fee schedule', 'charge', 'receipt', 'outstanding', 'claim', 'denied', 'denial code', 'insurance'],
     content: (
       <div className="space-y-3">
         <p>
@@ -954,9 +954,23 @@ const allSections: HelpSectionData[] = [
         </p>
         <ul className="list-disc pl-5 space-y-1">
           <li>
-            <B>Tabs</B> — The Billing page has <B>Pipeline</B> (what is ready to invoice, awaiting
-            payment, and paid), <B>Invoices</B>, <B>Payments</B>, <B>Contract Invoicing</B>,{' '}
-            <B>Claim Preview</B>, <B>Analytics</B>, and <B>Stripe Payments</B>.
+            <B>Billing Dashboard</B> — A graph of each month's visits, colored by what still has to
+            happen: a note or signature, a bill, or a payment. Click a color to list that work on the right.
+          </li>
+          <li>
+            <B>Insurance, Private Pay, and Contracts</B> — Each tab lists its visits by step, from
+            needing a note to paid, with a button for what to do next. Notes you open from Billing
+            bring you back to it. Click the date under a row to see its history.
+          </li>
+          <li>
+            <B>Claims</B> — On the <B>Insurance</B> tab, click <B>Create Claim</B>, then choose paper
+            (CMS-1500) or electronic. When the insurance answers, click <B>Update Status</B>. A denied
+            claim shows what its code means and how to fix it.
+          </li>
+          <li>
+            <B>Full lists</B> — <B>All Invoices</B>, <B>All Payments</B>, and <B>Analytics</B> are at the
+            bottom of the Billing Dashboard. <B>Claim Preview</B> is on the Insurance tab, and{' '}
+            <B>Stripe Payments</B> is on the Private Pay tab.
           </li>
           <li>
             <B>Fee schedule</B> — Define your standard rates per CPT code in <B>Settings &gt; Billing
@@ -964,20 +978,25 @@ const allSections: HelpSectionData[] = [
           </li>
           <li>
             <B>Create invoices from notes</B> — Generate an invoice directly from a signed note.
-            CPT codes, units, and rates are pulled in automatically.
+            CPT codes, units, and rates are pulled in automatically. When insurance pays for the
+            visit, the note offers <B>Create Claim</B> instead.
+          </li>
+          <li>
+            <B>Modifiers</B> — New notes start with GN for speech, GO for OT, or GP for PT. Click a
+            modifier on the note to take it off. Medicare claims always carry it, even when a signed
+            note does not.
           </li>
           <li>
             <B>Invoice statuses</B> — Track each invoice as <B>Draft</B>, <B>Sent</B>,{' '}
             <B>Partial</B>, <B>Paid</B>, <B>Overdue</B>, or <B>Void</B>.
           </li>
           <li>
-            <B>Stripe integration</B> — Connect your Stripe account on the <B>Stripe Payments</B> tab
-            to accept online payments.
+            <B>Stripe integration</B> — Connect your Stripe account under <B>Stripe Payments</B> to accept online payments.
             Invoices are updated automatically when a payment is received.
           </li>
           <li>
-            <B>Record payments</B> — Click <B>Record Payment</B> (on the Payments tab, or on the
-            Billing tab of a client's chart) to record cash, check, or other payment types against
+            <B>Record payments</B> — Click <B>Record Payment</B> (under All Payments, or on
+            the Billing tab of a client's chart) to record cash, check, or other payment types against
             an invoice.
           </li>
           <li>

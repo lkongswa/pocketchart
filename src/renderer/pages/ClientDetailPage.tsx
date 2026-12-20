@@ -410,7 +410,7 @@ const ClientDetailPage: React.FC = () => {
   // Notes for the insurance claim form: a private-pay visit is never put on it.
   // A visit already saved on a claim (Billing > Claim Preview) is not put on another one.
   const claimNotes = useMemo(
-    () => signedNotes.filter(n => n.payer_type !== 'private' && !n.cms1500_generated_at),
+    () => signedNotes.filter(n => n.payer_type !== 'private' && !n.on_claim_form),
     [notes]
   );
   const claimSigner = useClaimSigner();

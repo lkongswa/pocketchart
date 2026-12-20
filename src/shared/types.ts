@@ -505,6 +505,10 @@ export interface Note {
   updated_at: string;
   deleted_at: string | null;
   cms1500_generated_at: string | null;
+  /** 1 when the visit is on a claim, or on a claim form made after the note was signed. Read with the note. */
+  on_claim_form?: number;
+  /** When a claim form was made from this note before it was signed. That form does not count. */
+  early_claim_form?: string | null;
   // Who pays for this visit (v86). Private-pay notes are never offered for the insurance claim.
   payer_type?: PayerType | null;
   abn_on_file?: number | boolean;            // Signed ABN (CMS-R-131) on file for this private-pay visit
@@ -1896,6 +1900,8 @@ export interface Claim {
   paid_amount: number;
   adjustment_amount: number;
   patient_responsibility: number;
+  submission_method?: 'edi' | 'paper' | null;
+  patient_invoice_id?: number | null;
   era_id: number | null;
   edi_837_content: string;
   edi_835_content: string;
@@ -2444,6 +2450,7 @@ export interface PocketChartAPI {
       billToName: string;
       subject: string;
       bodyText: string;
+      paymentLink: string | null;
       filename: string;
       invoiceNumber: string;
       total: string;
@@ -2464,6 +2471,9 @@ export interface PocketChartAPI {
     saveConfig: (cfg: { subject?: string; body?: string }) => Promise<{ success: boolean }>;
   };
   billing: {
+    getOverview: () => Promise<import('./billingOverview').BillingOverview>;
+    setCollectBy: (invoiceId: number, by: 'cash' | null) => Promise<boolean>;
+    invoicePatientShare: (claimId: number) => Promise<Invoice>;
     getPipelineData: (options?: { paidDays?: number }) => Promise<PipelineData>;
     quickInvoice: (data: { clientId: number; noteIds: number[]; entityId?: number }) => Promise<Invoice>;
     quickInvoiceFromAppointment: (data: { appointmentId: number; clientId: number; entityId?: number; cptCode?: string }) => Promise<Invoice>;
@@ -2557,7 +2567,15 @@ export interface PocketChartAPI {
     create: (data: Partial<Claim>, lines: Partial<ClaimLine>[]) => Promise<Claim>;
     update: (id: number, data: Partial<Claim>) => Promise<Claim>;
     delete: (id: number) => Promise<boolean>;
-    createFromNotes: (clientId: number, noteIds: number[]) => Promise<Claim>;
+    createFromNotes: (clientId: number, noteIds: number[], method?: import('./billingOverview').ClaimMethod) => Promise<Claim>;
+    trackForm: (noteIds: number[]) => Promise<Claim>;
+    printForms: (claimIds: number[]) => Promise<{ base64Pdf: string; filename: string }>;
+    saveFiles: (claimIds: number[]) => Promise<number[]>;
+    markSent: (claimIds: number[], method: import('./billingOverview').ClaimMethod) => Promise<boolean>;
+    submitElectronic: (claimId: number) => Promise<{ success: boolean; message: string }>;
+    answer: (claimId: number, answer: import('./billingOverview').ClaimAnswer) => Promise<Claim>;
+    fixDenied: (claimId: number, fix: { field?: import('./denialCodes').DenialFixField; value?: string }) => Promise<Claim>;
+    undo: (claimId: number) => Promise<boolean>;
     generate837P: (claimId: number) => Promise<{ ediContent: string; claimNumber: string }>;
   };
   payers: {
@@ -2640,7 +2658,7 @@ export interface PocketChartAPI {
     /** Get or create a Stripe customer for a client */
     getOrCreateCustomer: (clientId: number) => Promise<{ customerId: string; created: boolean }>;
     /** Create a payment link for an invoice (client pays via browser) */
-    createPaymentLink: (invoiceId: number) => Promise<{ url: string; id: string; existing: boolean }>;
+    createPaymentLink: (invoiceId: number, options?: { markSent?: boolean }) => Promise<{ url: string; id: string; existing: boolean }>;
     /** Check if an invoice's payment link has been paid (polling-based) */
     checkPaymentStatus: (invoiceId: number) => Promise<{
       status: 'paid' | 'pending' | 'no_payment_link';
@@ -2666,7 +2684,7 @@ export interface PocketChartAPI {
     updateFeeScheduleEntry: (id: number, data: Partial<EntityFeeSchedule>) => Promise<EntityFeeSchedule>;
     deleteFeeScheduleEntry: (id: number) => Promise<boolean>;
     listAppointments: (entityId: number, filters?: { startDate?: string; endDate?: string; invoiced?: boolean }) => Promise<Appointment[]>;
-    createInvoiceFromAppointments: (entityId: number, appointmentIds: number[], invoiceDate: string, dueDate?: string) => Promise<Invoice>;
+    createInvoiceFromAppointments: (entityId: number, appointmentIds: number[], invoiceDate: string, dueDate?: string, noteIds?: number[]) => Promise<Invoice>;
   };
   // ── Contractor Patients (Pro) ──
   contractorPatients: {

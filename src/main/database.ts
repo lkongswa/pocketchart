@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { DEFAULT_INTAKE_TEMPLATES } from '../shared/intakeTemplates';
 import { computeRecertDue } from '../shared/recert';
+import { DENIAL_CODES } from '../shared/denialCodes';
 // V2: Using better-sqlite3 for plaintext mode. @journeyapps/sqlcipher is kept as a dependency
 // for future encryption re-enablement but is not used in V2.
 // Alias for compatibility with existing code that references SqlcipherDatabase
@@ -2933,6 +2934,39 @@ function runMigrations(): void {
         if (!columnExists('vault_documents', 'edited_from_id')) db.exec('ALTER TABLE vault_documents ADD COLUMN edited_from_id INTEGER DEFAULT NULL');
       },
     },
+    {
+      version: 91,
+      description: 'Billing steps: how a claim was sent, how an invoice will be paid, and corrected denial code meanings',
+      up: () => {
+        // submission_method: 'edi' | 'paper'. patient_invoice_id: the invoice for the patient's share after the insurance paid.
+        if (!columnExists('claims', 'submission_method')) db.exec('ALTER TABLE claims ADD COLUMN submission_method TEXT DEFAULT NULL');
+        if (!columnExists('claims', 'patient_invoice_id')) db.exec('ALTER TABLE claims ADD COLUMN patient_invoice_id INTEGER DEFAULT NULL');
+        // collect_by: 'cash' when the patient will pay by cash or check.
+        // discount_usage: JSON [discount id, sessions used], so deleting the invoice gives package sessions back.
+        // payment_link_sent_at: when the Stripe link went to the patient (having one is not the same as sending it).
+        if (!columnExists('invoices', 'collect_by')) db.exec('ALTER TABLE invoices ADD COLUMN collect_by TEXT DEFAULT NULL');
+        if (!columnExists('invoices', 'discount_usage')) db.exec('ALTER TABLE invoices ADD COLUMN discount_usage TEXT DEFAULT NULL');
+        if (!columnExists('invoices', 'payment_link_sent_at')) {
+          db.exec('ALTER TABLE invoices ADD COLUMN payment_link_sent_at TEXT DEFAULT NULL');
+          // Until now a link was always copied or opened the moment it was made.
+          db.exec("UPDATE invoices SET payment_link_sent_at = COALESCE(emailed_at, invoice_date) WHERE COALESCE(stripe_payment_link_url, '') != ''");
+        }
+        // CO-97 was described as a used-up benefit and OA-23 as an authorization problem. Neither is
+        // right, and both sent people after the wrong fix. Add the codes that were missing too.
+        const upsert = db.prepare(`
+          INSERT INTO denial_codes (code, group_code, description, plain_english, what_to_do, common_in_therapy) VALUES (?, ?, ?, ?, ?, 1)
+          ON CONFLICT(code) DO UPDATE SET description = excluded.description, plain_english = excluded.plain_english, what_to_do = excluded.what_to_do
+        `);
+        const put = (code: string, group: string, key: string) => {
+          const c = DENIAL_CODES[key];
+          upsert.run(code, group, c.meaning, c.meaning, c.fix);
+        };
+        put('CO-97', 'CO', '97');
+        put('OA-23', 'OA', '23');
+        for (const n of ['22', '27', '45', '119', '151', '167', '204']) put(`CO-${n}`, 'CO', n);
+        for (const r of ['N286', 'N264', 'N265', 'M76', 'MA130', 'N362', 'N382']) put(r, '', r);
+      },
+    },
   ];
 
   const pendingMigrations = migrations.filter((m) => m.version > currentVersion);
@@ -3193,7 +3227,7 @@ function createTables(): void {
 // Must equal the highest migration version above: bump it with every new migration. If it lags,
 // the restore check refuses backups made by this same version of the app.
 // test/schema-version.check.js fails when the two disagree.
-const LATEST_SCHEMA_VERSION = 90;
+const LATEST_SCHEMA_VERSION = 91;
 
 /**
  * Run PRAGMA quick_check — a fast consistency check on every launch.

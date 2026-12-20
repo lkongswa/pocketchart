@@ -10,6 +10,8 @@
  * - CMS-1500 (02/12) field mapping
  */
 
+import { claimModifiers } from '../shared/claimChecks';
+
 // ── Types ──
 
 export interface EDI837PInput {
@@ -340,8 +342,7 @@ export function assemble837PInput(params: {
       cptLines = [{ code: note.cpt_code, units: note.units || 1 }];
     }
 
-    let modifiers: string[] = [];
-    try { modifiers = JSON.parse(note.cpt_modifiers || '[]'); } catch {}
+    const modifiers = claimModifiers(note, client).slice(0, 4);
 
     let diagPointers: number[] = [];
     try { diagPointers = JSON.parse(note.diagnosis_pointers || '[1]'); } catch {}

@@ -25,6 +25,7 @@ import PhysicianCombobox from './PhysicianCombobox';
 import PhysicianDirectoryModal from './PhysicianDirectoryModal';
 import type { Physician } from '../../shared/types';
 import { PLACE_OF_SERVICE_OPTIONS, parseModifiers } from '../../shared/billingOptions';
+import { therapyModifierFor } from '../../shared/claimChecks';
 import ModifierChips from './ModifierChips';
 
 // Auto-capitalize names: "john doe" → "John Doe", handles hyphens/apostrophes
@@ -799,6 +800,9 @@ const ClientFormModal: React.FC<ClientFormModalProps> = ({
                   onChange={(next) => setForm(prev => ({ ...prev, default_modifiers: next.length ? JSON.stringify(next) : '' }))}
                   hint={false}
                 />
+                {therapyModifierFor(form.discipline) && (
+                  <p className="text-xs text-[var(--color-text-tertiary)] mt-1">{therapyModifierFor(form.discipline)} is added to new notes for you.</p>
+                )}
               </div>
               <div className="relative">
                 <label className="label" htmlFor="primary_dx_code">Primary Dx Code</label>

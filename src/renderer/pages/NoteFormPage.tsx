@@ -55,8 +55,11 @@ import SlpCodeHelper from '../components/SlpCodeHelper';
 import { checkDisciplineCptMismatch, formatMismatchWarning } from '../../shared/cptDisciplineMap';
 import { getContextCategories } from '../../shared/clinicalContext';
 
+import { billingReturn, placeOfNote, useScrollToSign, type Landed } from '../components/billing/backToBilling';
+import { errorText } from '../components/billing/billingView';
 import { PLACE_OF_SERVICE_OPTIONS, parseModifiers, effectivePayer, hasInsuranceOnFile, type PayerChoice } from '../../shared/billingOptions';
 import ModifierChips from '../components/ModifierChips';
+import { withTherapyModifier } from '../../shared/claimChecks';
 import WhoPaysField from '../components/WhoPaysField';
 import AbnSheetModal from '../components/AbnSheetModal';
 import PriceInput from '../components/PriceInput';
@@ -112,6 +115,12 @@ export default function NoteFormPage() {
   const sectionColor = useSectionColor();
   const { isPro } = useTier();
   const isEditing = Boolean(noteId);
+  // Opened from Billing: every way out of the note goes back there, pointing at this visit.
+  const returnTo = billingReturn(location.state);
+  const toBilling = (landed: Landed, to = returnTo || '/billing?tab=insurance') => navigate(to, { state: { landed } });
+  const goHome = (savedId?: number | null) => {
+    if (returnTo) { if (savedId) toBilling({ noteId: savedId }); else navigate(returnTo); } else navigate(`/clients/${clientId}`);
+  };
 
   // Appointment context passed from calendar or discharge navigation
   const apptState = (location.state as {
@@ -137,6 +146,7 @@ export default function NoteFormPage() {
   const [goals, setGoals] = useState<Goal[]>([]);
   const [recentNotes, setRecentNotes] = useState<Note[]>([]);
   const [loading, setLoading] = useState(true);
+  useScrollToSign(location.state, !loading);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [signDialogOpen, setSignDialogOpen] = useState(false);
@@ -187,6 +197,8 @@ export default function NoteFormPage() {
   const [abnDate, setAbnDate] = useState('');
   const [abnCarriedOver, setAbnCarriedOver] = useState(false);
   const [claimFormMade, setClaimFormMade] = useState(false);
+  /** When a claim form was made from this note before it was signed. It doesn't count. */
+  const [earlyClaimForm, setEarlyClaimForm] = useState('');
   const [showAbnSheet, setShowAbnSheet] = useState(false);
   const [payerError, setPayerError] = useState('');
 
@@ -266,6 +278,8 @@ export default function NoteFormPage() {
   const [lastAutoSaved, setLastAutoSaved] = useState<string | null>(null);
   const [creatingInvoice, setCreatingInvoice] = useState(false);
   const [generatingSuperbill, setGeneratingSuperbill] = useState(false);
+  /** Where this visit is in Billing once it is signed: "Insurance, under Needs claim". */
+  const [billingPlace, setBillingPlace] = useState('');
   const [existingInvoice, setExistingInvoice] = useState<{ invoice_id: number; invoice_number: string; status: string } | null>(null);
 
   // Refs for textareas (for cursor insertion)
@@ -456,7 +470,7 @@ export default function NoteFormPage() {
           if (appt?.note_id) {
             const existing = await window.api.notes.get(appt.note_id).catch(() => null);
             if (existing && !existing.deleted_at) {
-              navigate(`/clients/${clientId}/note/${appt.note_id}`, { replace: true });
+              navigate(`/clients/${clientId}/note/${appt.note_id}`, { replace: true, state: location.state });
               return;
             }
           }
@@ -465,6 +479,14 @@ export default function NoteFormPage() {
             setPayerChoice(appt.payer_type === 'insurance' || appt.payer_type === 'private' ? appt.payer_type : null);
             setAbnOnFile(!!appt.abn_on_file);
             setAbnDate(appt.abn_date || '');
+            // Opened from a list that only knows which visit it is: the note takes the visit's day and time.
+            if (!apptState.appointmentDate) {
+              setDateOfService(appt.scheduled_date);
+              if (appt.scheduled_time) {
+                setTimeIn(appt.scheduled_time);
+                if (appt.duration_minutes) setTimeOut(addMinutesToTime(appt.scheduled_time, appt.duration_minutes));
+              }
+            }
           }
         } catch { /* fall through to a new note */ }
       }
@@ -540,7 +562,8 @@ export default function NoteFormPage() {
         const pos = clientData.default_place_of_service || lastNote?.place_of_service || '11';
         setPlaceOfService(pos as PlaceOfService);
         const clientMods = parseModifiers(clientData.default_modifiers);
-        setCptModifiers(clientMods.length ? clientMods : parseModifiers(lastNote?.cpt_modifiers));
+        // GN, GO or GP goes on by itself, from the client's discipline.
+        setCptModifiers(withTherapyModifier(clientMods.length ? clientMods : parseModifiers(lastNote?.cpt_modifiers), clientData.discipline));
         // Pre-fill signature from settings
         const [sigName, sigCreds, sigImage] = await Promise.all([
           window.api.settings.get('signature_name'),
@@ -598,7 +621,8 @@ export default function NoteFormPage() {
         setPayerChoice(note.payer_type === 'insurance' || note.payer_type === 'private' ? note.payer_type : null);
         setAbnOnFile(!!note.abn_on_file);
         setAbnDate(note.abn_date || '');
-        setClaimFormMade(!!note.cms1500_generated_at);
+        setClaimFormMade(!!note.on_claim_form);
+        setEarlyClaimForm(note.early_claim_form || '');
         // For unsigned drafts with no saved signature, pre-fill from settings
         if (note.signature_image) {
           setSignatureImage(note.signature_image);
@@ -619,7 +643,11 @@ export default function NoteFormPage() {
         setPlaceOfService((note.place_of_service as PlaceOfService) || '11');
         setChargeAmount(note.charge_amount || 0);
         try {
-          setCptModifiers(parseModifiers(note.cpt_modifiers));
+          const saved = parseModifiers(note.cpt_modifiers);
+          // An insurance draft with none gets GN, GO or GP, like a new note. A signed note is shown as signed.
+          const fill = !note.signed_at && saved.length === 0 && note.note_type !== 'non_billing'
+            && effectivePayer(note.payer_type, hasInsuranceOnFile(clientData)) === 'insurance';
+          setCptModifiers(fill ? withTherapyModifier(saved, clientData.discipline) : saved);
         } catch {
           setCptModifiers([]);
         }
@@ -1884,6 +1912,7 @@ export default function NoteFormPage() {
         amendStart.current = null;
         setAmendReason(null);
         setToast('Amendment signed and saved');
+        if (returnTo) setTimeout(() => toBilling({ noteId: resultNoteId }), 500);
       } else if (sign && resultNoteId) {
         if (isDischarge) {
           if (isStandaloneDischarge) {
@@ -1906,7 +1935,7 @@ export default function NoteFormPage() {
               }
             } catch { /* unbilled check not critical */ }
             setToast('Discharge summary signed — client discharged');
-            setTimeout(() => navigate(`/clients/${clientId}`), 800);
+            setTimeout(() => goHome(), 800);
           } else {
             // Billed discharge — normal invoice flow
             setToast('Discharge summary signed — client discharged');
@@ -1935,11 +1964,15 @@ export default function NoteFormPage() {
               }
             } catch { /* ignore */ }
           }
-          // Don't navigate away — show invoice prompt
+          // Opened from Billing: back to it, unless the doctor's fax is being asked about first.
+          if (returnTo && !(isProgressReport && client?.referring_fax?.trim())) {
+            setTimeout(() => toBilling({ noteId: resultNoteId }), 500);
+          } else findBillingPlace(resultNoteId);
+          // Otherwise stay here and show what comes next
         }
       } else {
         setToast('Draft saved');
-        setTimeout(() => navigate(`/clients/${clientId}`), 500);
+        setTimeout(() => goHome(resultNoteId), 500);
       }
     } catch (err: any) {
       console.error('Failed to save note:', err);
@@ -1972,7 +2005,7 @@ export default function NoteFormPage() {
     try {
       await window.api.notes.delete(parseInt(noteId, 10));
       setToast('Note deleted');
-      setTimeout(() => navigate(`/clients/${clientId}`), 500);
+      setTimeout(() => goHome(), 500);
     } catch (err) {
       console.error('Failed to delete note:', err);
       setToast('Failed to delete note.');
@@ -2004,8 +2037,19 @@ export default function NoteFormPage() {
     }
   };
 
+  const findBillingPlace = async (id: number) => {
+    try { setBillingPlace(placeOfNote(await window.api.billing.getOverview(), id) || ''); } catch { setBillingPlace(''); }
+  };
+
+  // A visit the insurance pays for needs a claim, not an invoice. (Claims are a Pro feature.)
+  const needsClaim = isPro && !isContractedVisit && payerShown === 'insurance' && !nonBilling && !existingInvoice;
+  const handleCreateClaim = () => { if (savedNoteId) toBilling({ noteId: savedNoteId, claim: true }, '/billing?tab=insurance'); };
+
   const handleCreateInvoice = async () => {
     if (!clientId || !savedNoteId) return;
+    if (needsClaim && !window.confirm(
+      `This visit is set to go to ${(client?.insurance_payer || '').trim() || 'insurance'}.\n\nInvoice ${client?.first_name || 'the patient'} for it instead? It will move to Private Pay in Billing.`
+    )) return;
     try {
       setCreatingInvoice(true);
       const invoice = await window.api.invoices.generateFromNotes(
@@ -2013,12 +2057,13 @@ export default function NoteFormPage() {
         [savedNoteId]
       );
       setExistingInvoice({ invoice_id: invoice.id, invoice_number: invoice.invoice_number, status: invoice.status });
-      setToast('Invoice created');
-      // Navigate to billing tab on the client page
-      setTimeout(() => navigate(`/clients/${clientId}`, { state: { tab: 'billing', invoiceId: invoice.id } }), 500);
+      setToast(`Invoice ${invoice.invoice_number} created`);
+      // Back to Billing if that is where this started; otherwise stay and say where the invoice went.
+      if (returnTo) setTimeout(() => toBilling({ noteId: savedNoteId }), 500);
+      else { setJustSigned(true); await findBillingPlace(savedNoteId); }
     } catch (err) {
       console.error('Failed to create invoice:', err);
-      setToast('Failed to create invoice');
+      setToast(errorText(err, 'The invoice could not be created.'));
     } finally {
       setCreatingInvoice(false);
     }
@@ -2234,9 +2279,9 @@ export default function NoteFormPage() {
                   // Auto-save draft before navigating away
                   await performAutoSave();
                 }
-                navigate(`/clients/${clientId}`);
+                goHome();
               }}
-              title="Back to client"
+              title={returnTo ? 'Back to Billing' : 'Back to client'}
             >
               <ArrowLeft className="w-5 h-5" />
             </button>
@@ -2472,10 +2517,15 @@ export default function NoteFormPage() {
                 onAbnChange={handleAbnChange}
                 abnCarriedOver={abnCarriedOver}
                 context="note"
-                lockedReason={claimFormMade ? 'A claim form has already been made for this visit, so this can no longer be changed here.' : undefined}
+                lockedReason={claimFormMade ? 'This visit is already on a claim, so this can’t be changed here.' : undefined}
                 onPrintAbnSheet={() => setShowAbnSheet(true)}
               />
               {payerError && <p className="text-xs text-red-600 mt-1">{payerError}</p>}
+              {earlyClaimForm && !existingSignedAt && payerShown === 'insurance' && (
+                <p className="text-xs text-amber-700 mt-2" data-early-form>
+                  A claim form was made on {new Date(earlyClaimForm).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}, before this note was signed. Sign the note, then create the claim from Billing.
+                </p>
+              )}
             </div>
           )}
 
@@ -3613,22 +3663,23 @@ export default function NoteFormPage() {
         {justSigned ? (
           <>
             <div className="card p-5 mb-4 border-l-4 border-l-emerald-400 bg-emerald-50/50">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between flex-wrap gap-3">
                 <div>
                   <p className="text-sm font-semibold text-emerald-800 flex items-center gap-2">
                     <CheckCircle className="w-4 h-4" />
-                    Note signed and saved
+                    Note signed {new Date(existingSignedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
                   </p>
-                  <p className="text-xs text-emerald-700 mt-1">
-                    What would you like to do next?
+                  <p className="text-xs text-emerald-700 mt-1" data-billing-place>
+                    {existingInvoice && `Invoice ${existingInvoice.invoice_number} created. `}
+                    {billingPlace ? `Now in Billing: ${billingPlace}.` : 'What would you like to do next?'}
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center flex-wrap gap-2 [&>button]:whitespace-nowrap">
                   <button
                     className="btn-ghost btn-sm"
-                    onClick={() => navigate(`/clients/${clientId}`)}
+                    onClick={() => goHome()}
                   >
-                    Back to Chart
+                    {returnTo ? 'Back to Billing' : 'Back to Chart'}
                   </button>
                   <button
                     className="btn-secondary btn-sm flex items-center gap-1.5"
@@ -3655,14 +3706,29 @@ export default function NoteFormPage() {
                     <FileText className="w-4 h-4" />
                     {generatingSuperbill ? 'Generating...' : 'Superbill'}
                   </button>
-                  <button
-                    className="btn-primary btn-sm flex items-center gap-1.5"
-                    onClick={handleCreateInvoice}
-                    disabled={creatingInvoice}
-                  >
-                    <Receipt className="w-4 h-4" />
-                    {creatingInvoice ? 'Creating...' : 'Create Invoice'}
-                  </button>
+                  {existingInvoice || claimFormMade ? (
+                    <button className="btn-primary btn-sm flex items-center gap-1.5" onClick={() => toBilling({ noteId: savedNoteId }, returnTo || '/billing')}>
+                      <Receipt className="w-4 h-4" />
+                      Show in Billing
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        className={`${needsClaim ? 'btn-secondary' : 'btn-primary'} btn-sm flex items-center gap-1.5`}
+                        onClick={handleCreateInvoice}
+                        disabled={creatingInvoice}
+                      >
+                        <Receipt className="w-4 h-4" />
+                        {creatingInvoice ? 'Creating...' : needsClaim ? 'Invoice Patient' : 'Create Invoice'}
+                      </button>
+                      {needsClaim && (
+                        <button className="btn-primary btn-sm flex items-center gap-1.5" onClick={handleCreateClaim}>
+                          <FileText className="w-4 h-4" />
+                          Create Claim
+                        </button>
+                      )}
+                    </>
+                  )}
                 </div>
               </div>
             </div>
@@ -3704,7 +3770,7 @@ export default function NoteFormPage() {
             <div className="flex items-center gap-3">
             <button
               className="btn-ghost"
-              onClick={() => navigate(`/clients/${clientId}`)}
+              onClick={() => goHome()}
               disabled={saving}
             >
               Cancel
@@ -3758,7 +3824,7 @@ export default function NoteFormPage() {
               disabled={saving}
             >
               <CheckCircle className="w-4 h-4" />
-              {saving ? 'Saving...' : amending ? 'Sign amendment' : 'Sign & Finalize'}
+              <span data-sign-here>{saving ? 'Saving...' : amending ? 'Sign amendment' : 'Sign & Finalize'}</span>
             </button>
             )}
             </div>
@@ -4126,6 +4192,15 @@ export default function NoteFormPage() {
                     <Receipt className="w-3.5 h-3.5" />
                     Show Invoice ({existingInvoice.invoice_number})
                   </button>
+                ) : claimFormMade || needsClaim ? (
+                  <button
+                    className="w-full btn-primary btn-sm flex items-center justify-center gap-1.5"
+                    onClick={() => (claimFormMade ? toBilling({ noteId: savedNoteId }, '/billing?tab=insurance') : handleCreateClaim())}
+                    disabled={!savedNoteId}
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    {claimFormMade ? 'Show Claim in Billing' : 'Create Claim'}
+                  </button>
                 ) : (
                   <button
                     className="w-full btn-primary btn-sm flex items-center justify-center gap-1.5"
@@ -4173,7 +4248,7 @@ export default function NoteFormPage() {
 
       <FaxPrompt
         isOpen={showFaxPrompt}
-        onClose={() => setShowFaxPrompt(false)}
+        onClose={() => { setShowFaxPrompt(false); if (returnTo && justSigned) toBilling({ noteId: savedNoteId }); }}
         clientId={parseInt(clientId!, 10)}
         clientName={client ? `${client.first_name} ${client.last_name}`.trim() : ''}
         physicianName={client?.referring_physician || ''}
