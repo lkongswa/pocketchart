@@ -83,15 +83,15 @@
   "dependencies": {
     "@journeyapps/sqlcipher": "5.3.1",
     "@types/papaparse": "^5.5.2",
-    "adm-zip": "0.5.17",
+    "adm-zip": "0.6.1",
     "archiver": "7.0.1",
     "better-sqlite3": "12.10.0",
     "date-fns": "^4.4.0",
     "electron-store": "^11.0.2",
-    "electron-updater": "6.8.3",
+    "electron-updater": "6.8.11",
     "jspdf": "4.2.1",
     "lucide-react": "^0.563.0",
-    "nodemailer": "^8.0.10",
+    "nodemailer": "^10.6.8",
     "papaparse": "5.5.3",
     "pdf-lib": "1.17.1",
     "react": "^19.2.7",
@@ -106,7 +106,7 @@
     "@types/adm-zip": "^0.5.8",
     "@types/archiver": "^7.0.0",
     "@types/better-sqlite3": "^7.6.13",
-    "@types/nodemailer": "^8.0.0",
+    "@types/nodemailer": "^8.0.2",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@types/uuid": "^10.0.0",
@@ -128,13 +128,17 @@
     "wait-on": "^9.0.10",
     "webpack": "^5.107.2",
     "webpack-cli": "^6.0.1",
-    "webpack-dev-server": "^5.2.3"
+    "webpack-dev-server": "^6.4.1"
   },
   "overrides": {
-    "tar": "7.5.13",
+    "tar": "^8.1.10",
     "uuid": "^13.0.0",
     "shell-quote": "^1.8.4",
     "dompurify": "^3.4.8",
-    "form-data": "^4.0.6"
+    "form-data": "^4.0.6",
+    "node-gyp": "^13.2.0",
+    "@mapbox/node-pre-gyp": {
+      "tar": "7.5.24"
+    }
   }
 }
