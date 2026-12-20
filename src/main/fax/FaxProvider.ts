@@ -123,7 +123,7 @@ export const PROVIDER_CREDENTIAL_SCHEMAS: Record<FaxProviderType, {
     name: 'Phaxio (Sinch)',
     description: 'Developer-friendly fax API with modern REST/JSON interface. HIPAA compliant.',
     website: 'https://www.phaxio.com',
-    baaInfo: 'Sign BAA in the Phaxio/Sinch dashboard under Build > HIPAA settings.',
+    baaInfo: 'For accounts you already have with Phaxio. New sign-ups go to a newer Sinch service that does not work here. For a BAA, email compliance@phaxio.com with your Phaxio user ID.',
     fields: [
       { key: 'apiKey', label: 'API Key', type: 'text', placeholder: 'Your Phaxio API key' },
       { key: 'apiSecret', label: 'API Secret', type: 'password', placeholder: 'Your Phaxio API secret' },

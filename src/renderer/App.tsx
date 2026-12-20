@@ -37,6 +37,7 @@ import NoteFormPage from './pages/NoteFormPage';
 import EvalFormPage from './pages/EvalFormPage';
 import CalendarPage from './pages/CalendarPage';
 import SettingsPage from './pages/SettingsPage';
+import AuditTrailPage from './pages/AuditTrailPage';
 import SuperbillPage from './pages/SuperbillPage';
 import HelpPage from './pages/HelpPage';
 import BillingPage from './pages/BillingPage';
@@ -208,7 +209,7 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed, onToggle }) => {
     setGearOpen(false);
   }, [location.pathname]);
 
-  const isOnSettingsRoute = location.pathname === '/help' || location.pathname === '/settings';
+  const isOnSettingsRoute = ['/help', '/settings', '/audit-trail'].includes(location.pathname);
 
   // ── Collapsed (icon-rail) layout ──
   if (collapsed) {
@@ -634,6 +635,7 @@ const router = createHashRouter([
       { path: '/reports', element: <YearEndSummaryPage /> },
       { path: '/help', element: <HelpPage /> },
       { path: '/settings', element: <SettingsPage /> },
+      { path: '/audit-trail', element: <AuditTrailPage /> },
     ],
   },
 ]);

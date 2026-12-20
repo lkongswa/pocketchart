@@ -33,6 +33,7 @@ const PAGES: { label: string; path: string; icon: React.ReactNode }[] = [
   { label: 'Mileage',             path: '/mileage',      icon: <Car size={15} /> },
   { label: 'Reports',             path: '/reports',      icon: <BarChart3 size={15} /> },
   { label: 'Settings',            path: '/settings',     icon: <Settings size={15} /> },
+  { label: 'Audit Trail',         path: '/audit-trail',  icon: <Settings size={15} /> },
   { label: 'Help',                path: '/help',         icon: <HelpCircle size={15} /> },
 ];
 

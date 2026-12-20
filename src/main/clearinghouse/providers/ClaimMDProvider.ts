@@ -1,204 +1,119 @@
 /**
- * Claim.MD Clearinghouse Provider
- *
- * PocketChart generates EDI data locally and sends it directly from the user's
- * machine to Claim.MD's API. No PHI passes through our servers.
- *
- * API Docs: https://www.claim.md/developer
- * Sandbox: https://sandbox.claim.md
+ * Claim.MD. Claims go straight from this computer to Claim.MD; nothing passes through a
+ * PocketChart server. Written against https://api.claim.md (version 1.19) and docs.claim.md:
+ * - every call is a POST to https://svc.claim.md/services/<name>/ with the AccountKey in the form
+ * - a test account uses the same addresses and differs only in its key
+ * - answers are read as XML, the only shape their reference shows in full
+ * Never log what is sent or received: it holds patient details and the key.
  */
+import type { Claim837Envelope } from '../../edi837Generator';
+import type { ClaimAnswerNews, ClaimSubmissionResult, ClearinghouseProvider, ConnectionTestResult, PayerInfo } from '../ClearinghouseProvider';
+import { parseXml, XmlNode } from '../xml';
 
-import type {
-  ClearinghouseProvider,
-  ConnectionTestResult,
-  PayerInfo,
-  EnrollmentStatusResult,
-  ClaimSubmissionResult,
-  ClaimStatusResult,
-  EligibilityResult,
-  RemittanceResult,
-} from '../ClearinghouseProvider';
+const HOST = 'https://svc.claim.md/services';
+const TIMEOUT_MS = 60_000;
+const NEVER_LEFT = ['ENOTFOUND', 'ECONNREFUSED', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT'];
 
-const CLAIMMD_SANDBOX_URL = 'https://svc.claim.md/services/claimmdapi/api';
-const CLAIMMD_PRODUCTION_URL = 'https://svc.claim.md/services/claimmdapi/api';
+type Answer = { ok: true; root: XmlNode } | { ok: false; message: string; /** It may have arrived anyway. */ unsure?: boolean };
 
-// Use sandbox by default; switch to production when ready
-const CLAIMMD_BASE_URL = CLAIMMD_SANDBOX_URL;
+const named = (node: XmlNode, name: string) => node.children.filter((c) => c.name === name);
 
-interface ClaimMDResponse {
-  status: number;
-  message?: string;
-  data?: any;
-  errors?: string[];
+/** The words in an <error>. Their reference doesn't say where they are, so attributes and text are both read. */
+function errorText(node: XmlNode): string {
+  const said = Object.entries(node.attrs).filter(([k]) => /mes|text|desc/i.test(k)).map(([, v]) => v);
+  return [...said, node.text].filter(Boolean).join(' ').trim() || Object.values(node.attrs).join(' ').trim() || 'no reason given';
 }
 
 export class ClaimMDProvider implements ClearinghouseProvider {
-  private apiKey: string;
-  private accountKey: string;
+  private readonly accountKey: string;
+  private readonly accountNumber: string;
+  readonly testAccount: boolean;
 
   constructor(credentials: Record<string, string>) {
-    this.apiKey = credentials.apiKey;
-    this.accountKey = credentials.accountKey || '';
+    this.accountKey = String(credentials.accountKey || '').trim();
+    this.accountNumber = String(credentials.accountNumber || '').trim();
+    this.testAccount = credentials.testAccount === 'yes';
   }
 
-  // ── Private API Helper ──
+  get envelope(): Claim837Envelope {
+    return { senderId: this.accountNumber, receiverId: 'CLAIMMD', receiverName: 'CLAIM.MD' };
+  }
 
-  private async apiCall(
-    endpoint: string,
-    method: 'GET' | 'POST' = 'POST',
-    body?: Record<string, any>,
-  ): Promise<ClaimMDResponse> {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'Accept': 'application/json',
-    };
-
-    const payload: Record<string, any> = {
-      ...(body || {}),
-      api_key: this.apiKey,
-      ...(this.accountKey ? { account_key: this.accountKey } : {}),
-    };
-
+  private async call(name: string, body: URLSearchParams | FormData): Promise<Answer> {
+    let response: Response;
+    let xml: string;
     try {
-      const response = await fetch(`${CLAIMMD_BASE_URL}/${endpoint}`, {
-        method,
-        headers,
-        body: method === 'POST' ? JSON.stringify(payload) : undefined,
+      response = await fetch(`${HOST}/${name}/`, {
+        method: 'POST', headers: { Accept: 'application/xml' }, body, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS),
       });
-
-      if (!response.ok) {
-        const text = await response.text().catch(() => '');
-        return {
-          status: response.status,
-          message: `Clearinghouse API error: ${response.status} ${response.statusText}`,
-          errors: [text || response.statusText],
-        };
-      }
-
-      const data = await response.json();
-      return { status: 200, data };
+      xml = await response.text();
     } catch (err: any) {
-      if (err.code === 'ENOTFOUND' || err.code === 'ECONNREFUSED') {
-        return { status: 0, message: 'Cannot reach clearinghouse. Check your internet connection.' };
-      }
-      return { status: 0, message: `Network error: ${err.message}` };
+      if (NEVER_LEFT.includes(err?.cause?.code || err?.code)) return { ok: false, message: 'PocketChart couldn’t reach Claim.MD. Check your internet connection.' };
+      return { ok: false, unsure: true, message: 'Claim.MD didn’t answer.' };
     }
+    const root = parseXml(xml);
+    const errors = root ? (root.name === 'error' ? [root] : named(root, 'error')) : [];
+    if (errors.length > 0) return { ok: false, message: `Claim.MD said: ${errors.map(errorText).join(' ')}` };
+    if (response.status === 401 || response.status === 403) return { ok: false, message: 'Claim.MD refused the request. Check the account key, or wait a minute and try again.' };
+    if (!response.ok) return { ok: false, unsure: response.status >= 500, message: `Claim.MD had a problem (error ${response.status}).` };
+    if (!root) return { ok: false, unsure: true, message: 'PocketChart couldn’t read Claim.MD’s answer.' };
+    return { ok: true, root };
   }
 
-  // ── ClearinghouseProvider Implementation ──
+  private form(fields: Record<string, string>): URLSearchParams {
+    return new URLSearchParams({ AccountKey: this.accountKey, ...fields });
+  }
 
+  /** Asks for one payer. It changes nothing in the account, and only a good key gets an answer. */
   async testConnection(): Promise<ConnectionTestResult> {
-    const result = await this.apiCall('ping');
+    if (!this.accountKey) return { success: false, message: 'Type your Claim.MD account key.' };
+    if (!/^[0-9A-Za-z]{1,15}$/.test(this.accountNumber)) return { success: false, message: 'Type your Claim.MD account number.' };
+    const answer = await this.call('payerlist', this.form({ payer_name: 'medicare' }));
+    if (!answer.ok) return { success: false, message: answer.message };
+    if (named(answer.root, 'payer').length === 0) return { success: false, message: 'Claim.MD answered, but not in a way PocketChart expected.' };
+    return { success: true, message: 'Connected to Claim.MD.' };
+  }
 
-    if (result.status === 200) {
-      return { success: true, message: 'Successfully connected to Claim.MD' };
+  async findPayers(name: string): Promise<PayerInfo[]> {
+    const answer = await this.call('payerlist', this.form({ payer_name: name }));
+    if (!answer.ok) throw new Error(answer.message);
+    return named(answer.root, 'payer').slice(0, 50).map(({ attrs }) => ({
+      payerId: attrs.payerid || '', payerName: attrs.payer_name || '', state: attrs.payer_state || '',
+      claims: attrs['1500_claims'] || '', payments: attrs.era || '',
+    })).filter((p) => p.payerId);
+  }
+
+  async submitClaim(file: string, claimNumber: string): Promise<ClaimSubmissionResult> {
+    const body = new FormData();
+    body.append('AccountKey', this.accountKey);
+    body.append('File', new Blob([file], { type: 'text/plain' }), `${claimNumber}.837`);
+    const answer = await this.call('upload', body);
+    if (!answer.ok) {
+      return { success: false, message: answer.unsure ? `${answer.message} The claim may or may not have arrived. Look for ${claimNumber} in Claim.MD before you send it again.` : answer.message };
     }
+    const claims = named(answer.root, 'claim');
+    const claim = claims.find((c) => c.attrs.remote_claimid === claimNumber || c.attrs.pcn === claimNumber) || (claims.length === 1 ? claims[0] : undefined);
+    if (!claim) return { success: false, message: `Claim.MD took the file but listed no claim. ${answer.root.attrs.messages || ''} Look for ${claimNumber} in Claim.MD before you send it again.`.replace(/\s+/g, ' ') };
+    const messages = named(claim, 'messages');
+    const refused = messages.filter((m) => m.attrs.status === 'R');
+    if (claim.attrs.status === 'R' || refused.length > 0) {
+      const why = (refused.length > 0 ? refused : messages).map((m) => m.attrs.message).filter(Boolean).join(' ');
+      return { success: false, message: `Claim.MD sent it back. ${why}`.trim() };
+    }
+    return { success: true, clearinghouseClaimId: claim.attrs.claimmd_id || undefined, message: 'Claim.MD has the claim.' };
+  }
 
+  /** Everything Claim.MD has said about claims since the last time. `after` is the lastId it gave then. */
+  async getAnswers(after: string): Promise<ClaimAnswerNews> {
+    const answer = await this.call('response', this.form({ ResponseID: after || '0' }));
+    if (!answer.ok) throw new Error(answer.message);
     return {
-      success: false,
-      message: result.message || 'Connection failed. Check your API key.',
-    };
-  }
-
-  async getPayerList(): Promise<PayerInfo[]> {
-    const result = await this.apiCall('payers');
-
-    if (result.status === 200 && result.data?.payers) {
-      return result.data.payers;
-    }
-
-    return [];
-  }
-
-  async checkEnrollmentStatus(payerId: string): Promise<EnrollmentStatusResult> {
-    const result = await this.apiCall('enrollment/status', 'POST', { payer_id: payerId });
-
-    if (result.status === 200 && result.data) {
-      return {
-        status: result.data.enrollment_status || 'unknown',
-        message: result.data.message || 'Status retrieved',
-      };
-    }
-
-    return { status: 'error', message: result.message || 'Failed to check enrollment' };
-  }
-
-  async submitClaim(edi837Content: string): Promise<ClaimSubmissionResult> {
-    const result = await this.apiCall('claims/submit', 'POST', {
-      edi_content: edi837Content,
-      format: '837P',
-    });
-
-    if (result.status === 200 && result.data) {
-      return {
-        success: true,
-        clearinghouseClaimId: result.data.claim_id || result.data.tracking_id,
-        message: 'Claim submitted successfully',
-      };
-    }
-
-    return {
-      success: false,
-      message: result.message || 'Claim submission failed',
-      errors: result.errors || (result.data?.errors ? [result.data.errors] : []),
-    };
-  }
-
-  async checkClaimStatus(clearinghouseClaimId: string): Promise<ClaimStatusResult> {
-    const result = await this.apiCall('claims/status', 'POST', {
-      claim_id: clearinghouseClaimId,
-    });
-
-    if (result.status === 200 && result.data) {
-      return {
-        status: result.data.status || 'unknown',
-        message: result.data.message || '',
-        rawResponse: result.data,
-      };
-    }
-
-    return { status: 'error', message: result.message || 'Failed to check claim status' };
-  }
-
-  async checkEligibility(edi270Content: string): Promise<EligibilityResult> {
-    const result = await this.apiCall('eligibility/check', 'POST', {
-      edi_content: edi270Content,
-      format: '270',
-    });
-
-    if (result.status === 200 && result.data) {
-      return {
-        success: true,
-        rawResponse: result.data.edi_response || JSON.stringify(result.data),
-        message: 'Eligibility check completed',
-      };
-    }
-
-    return {
-      success: false,
-      message: result.message || 'Eligibility check failed',
-      errors: result.errors,
-    };
-  }
-
-  async getRemittances(startDate: string, endDate: string): Promise<RemittanceResult> {
-    const result = await this.apiCall('remittance/list', 'POST', {
-      start_date: startDate,
-      end_date: endDate,
-    });
-
-    if (result.status === 200 && result.data) {
-      return {
-        success: true,
-        remittances: result.data.remittances || [],
-        message: 'Remittances retrieved',
-      };
-    }
-
-    return {
-      success: false,
-      remittances: [],
-      message: result.message || 'Failed to fetch remittances',
+      lastId: answer.root.attrs.last_responseid || after || '0',
+      claims: named(answer.root, 'claim').map((c) => ({
+        claimNumber: c.attrs.remote_claimid || c.attrs.pcn || '',
+        clearinghouseClaimId: c.attrs.claimmd_id || '',
+        messages: named(c, 'messages').map((m) => ({ id: Number(m.attrs.responseid) || 0, rejected: (m.attrs.status || c.attrs.status) === 'R', accepted: (m.attrs.status || c.attrs.status) === 'A', text: m.attrs.message || '' })),
+      })),
     };
   }
 }

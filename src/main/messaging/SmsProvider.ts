@@ -98,8 +98,7 @@ export const SMS_PROVIDER_CREDENTIAL_SCHEMAS: Record<SmsProviderType, {
     description: 'Programmable SMS for appointment reminders. HIPAA-eligible with a signed BAA.',
     website: 'https://www.twilio.com',
     baaInfo:
-      'Request a BAA from Twilio (paid account) and enable their HIPAA-eligible configuration ' +
-      'before sending PHI. Keep message bodies free of clinical detail.',
+      'Twilio signs a BAA only on its Security or Enterprise plan. Ask Twilio Sales. Keep messages free of clinical detail.',
     fields: [
       { key: 'accountSid', label: 'Account SID', type: 'text', placeholder: 'ACxxxxxxxxxxxxxxxx', helpText: 'Twilio Console → Account Info.' },
       { key: 'authToken', label: 'Auth Token', type: 'password', placeholder: 'Your Twilio auth token' },

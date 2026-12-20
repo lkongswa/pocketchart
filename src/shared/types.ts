@@ -1384,7 +1384,15 @@ export type FaxMatchConfidence = 'exact' | 'name' | 'partial' | 'unmatched' | 'a
 
 export type FaxProviderType = 'srfax' | 'faxage' | 'phaxio';
 
-export type ClearinghouseProviderType = 'claimmd' | 'availity' | 'officeally';
+export interface ClearinghousePayer {
+  payerId: string;
+  payerName: string;
+  state: string;
+  /** 'yes', 'no', or 'enrollment' when the practice has to enroll first. */
+  claims: string;
+  /** The same, for electronic payment reports (ERA). */
+  payments: string;
+}
 
 export type ReviewPromptAction = 'review_site' | 'feedback' | 'dismissed' | 'remind_later';
 
@@ -2573,6 +2581,7 @@ export interface PocketChartAPI {
     saveFiles: (claimIds: number[]) => Promise<number[]>;
     markSent: (claimIds: number[], method: import('./billingOverview').ClaimMethod) => Promise<boolean>;
     submitElectronic: (claimId: number) => Promise<{ success: boolean; message: string }>;
+    checkAnswers: () => Promise<{ accepted: number; rejected: number }>;
     answer: (claimId: number, answer: import('./billingOverview').ClaimAnswer) => Promise<Claim>;
     fixDenied: (claimId: number, fix: { field?: import('./denialCodes').DenialFixField; value?: string }) => Promise<Claim>;
     undo: (claimId: number) => Promise<boolean>;
@@ -2585,16 +2594,10 @@ export interface PocketChartAPI {
     delete: (id: number) => Promise<boolean>;
   };
   clearinghouse: {
-    setProvider: (type: string, credentials: Record<string, string>) => Promise<boolean>;
-    getProviderStatus: () => Promise<{ configured: boolean; provider: ClearinghouseProviderType | null }>;
-    testProvider: () => Promise<{ success: boolean; message: string }>;
-    removeProvider: () => Promise<boolean>;
-    getPayerList: () => Promise<any[]>;
-    checkEnrollment: (payerId: string) => Promise<{ status: string; message: string }>;
-    submitClaim: (claimId: number) => Promise<{ success: boolean; clearinghouseClaimId?: string; message: string; errors?: string[] }>;
-    checkClaimStatus: (claimId: number) => Promise<{ status: string; message: string; rawResponse?: any }>;
-    checkEligibility: (clientId: number) => Promise<{ success: boolean; message: string }>;
-    getRemittance: (startDate: string, endDate: string) => Promise<{ success: boolean; remittances: any[]; message: string }>;
+    connect: (type: string, credentials: Record<string, string>) => Promise<{ success: boolean; message: string }>;
+    getStatus: () => Promise<{ connected: boolean; testAccount: boolean; accountNumber: string }>;
+    disconnect: () => Promise<boolean>;
+    findPayers: (name: string) => Promise<ClearinghousePayer[]>;
   };
   eligibilityChecks: {
     listByClient: (clientId: number) => Promise<EligibilityCheck[]>;

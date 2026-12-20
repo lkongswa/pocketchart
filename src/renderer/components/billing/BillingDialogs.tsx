@@ -6,7 +6,7 @@ import type { ClaimAnswer, ClaimMethod } from '../../../shared/billingOverview';
 import type { CMS1500ReadinessCheck, Client, PaymentMethod } from '../../../shared/types';
 import { openPdf } from '../pdf/openPdf';
 import { errorText, money, plural, shortDay, when, type BillingRow } from './billingView';
-import { CodeBadges, CodeMeaning } from './DenialCodeText';
+import { CodeBadges, CodeMeaning, SentBack } from './DenialCodeText';
 
 // ── Shared pieces ──
 
@@ -99,10 +99,12 @@ function sendLabel(methods: ClaimMethod[], connected: boolean): string {
   return paper ? `${first}, Print ${paper}` : connected ? `${first} Electronically` : first;
 }
 
-function SendHints({ methods, connected }: { methods: ClaimMethod[]; connected: boolean }) {
+function SendHints({ methods, connected, test }: { methods: ClaimMethod[]; connected: boolean; test: boolean }) {
   return (
     <div className="bv-sub" style={{ paddingTop: 8 }}>
       {methods.includes('paper') && <p>Paper: the form opens so you can print and mail it. It moves to Sent.</p>}
+      {methods.includes('edi') && connected && test && <p>Electronic: goes to your Claim.MD <strong>test account. Only send made-up patients.</strong> Nothing reaches an insurance.</p>}
+      {methods.includes('edi') && connected && !test && <p>Electronic: goes to Claim.MD. <strong>Electronic claims are still being tested. Use Paper for real claims.</strong></p>}
       {methods.includes('edi') && !connected && (
         <p>Electronic: no clearinghouse is connected, so this saves an 837 claim file for you to upload. It moves to Sent once the file is saved. <strong>These files are still being tested. Use Paper for real claims.</strong></p>
       )}
@@ -116,8 +118,8 @@ const sentMessage = (sent: number, left: string[]) => {
 };
 
 /** Make claims, send them now or later. With rows that are already claims, it only sends. */
-export function ClaimDialog({ rows, lastMethod, connected, onClose, onDone }: {
-  rows: BillingRow[]; lastMethod: Record<string, ClaimMethod>; connected: boolean; onClose: () => void; onDone: (message: string, bad?: boolean) => void;
+export function ClaimDialog({ rows, lastMethod, connected, test, onClose, onDone }: {
+  rows: BillingRow[]; lastMethod: Record<string, ClaimMethod>; connected: boolean; test: boolean; onClose: () => void; onDone: (message: string, bad?: boolean) => void;
 }) {
   const saved = rows[0].first.stage === 'send';
   const [methods, setMethods] = useState<ClaimMethod[]>(() => rows.map((r) => (
@@ -170,15 +172,15 @@ export function ClaimDialog({ rows, lastMethod, connected, onClose, onDone }: {
         </div>
       ))}
       {!saved && <div className="bv-sub" style={{ paddingTop: 8 }}>Starts on what you used last time for that insurance.</div>}
-      <SendHints methods={methods} connected={connected} />
+      <SendHints methods={methods} connected={connected} test={test} />
     </Dialog>
   );
 }
 
 // ── Denied claims ──
 
-export function FixDenialDialog({ row, connected, onClose, onDone }: {
-  row: BillingRow; connected: boolean; onClose: () => void; onDone: (message: string, bad?: boolean) => void;
+export function FixDenialDialog({ row, connected, test, onClose, onDone }: {
+  row: BillingRow; connected: boolean; test: boolean; onClose: () => void; onDone: (message: string, bad?: boolean) => void;
 }) {
   const navigate = useOpenFromBilling();
   const i = row.first;
@@ -218,6 +220,7 @@ export function FixDenialDialog({ row, connected, onClose, onDone }: {
     >
       <CodeBadges text={i.codes} />
       <CodeMeaning text={i.codes} />
+      {i.reason && <><SentBack reason={i.reason} /><p style={{ marginTop: 10 }}><button type="button" className="bv-lnk" onClick={() => navigate(`/clients/${i.client_id}`)}>Open the chart</button> to fix it, then come back here to resend.</p></>}
       {typed && (
         <>
           <label className="f">{FIX_FIELD_LABEL[typed]}<input value={value} onChange={(e) => setValue(e.target.value)} autoComplete="off" autoFocus /></label>
@@ -231,7 +234,7 @@ export function FixDenialDialog({ row, connected, onClose, onDone }: {
         <p style={{ marginTop: 10 }}><button type="button" className="bv-lnk" onClick={() => navigate(`/clients/${i.client_id}`)}>Open the chart</button> to change the diagnosis, then come back here to resend.</p>
       )}
       <label className="f">How to resend it<MethodSelect value={method} onChange={setMethod} label="How to resend it" /></label>
-      <SendHints methods={[method]} connected={connected} />
+      <SendHints methods={[method]} connected={connected} test={test} />
       <Problem text={error} />
     </Dialog>
   );

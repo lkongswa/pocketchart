@@ -139,6 +139,11 @@ export default function BillingHome({ tab, params, go, practice, fees, stripeCon
     load();
     onChanged();
   };
+  const checkAnswers = () => run(async () => {
+    const { accepted, rejected } = await window.api.claims.checkAnswers();
+    if (accepted + rejected === 0) return 'Nothing new from Claim.MD.';
+    return [accepted > 0 && `${plural(accepted, 'claim')} accepted.`, rejected > 0 && `${plural(rejected, 'claim')} sent back. See Denied.`].filter(Boolean).join(' ');
+  });
   const run = async (work: () => Promise<string | void>, rows: BillingRow[] = []) => {
     if (busy) return;
     setBusy(true);
@@ -370,6 +375,7 @@ export default function BillingHome({ tab, params, go, practice, fees, stripeCon
           go({ step: s.steps?.join(',') || null, month: s.month, sort: s.sort === 'new' ? 'new' : null }, true);
         }}
         tools={lane === 'ins' ? <>
+          {data.clearinghouseConnected && <button type="button" className="bv-btn" disabled={busy} onClick={checkAnswers}>Check for Answers</button>}
           <button type="button" className="bv-btn" onClick={() => setOpen({ kind: 'lookup' })}>Look Up a Code</button>
           <button type="button" className="bv-btn" onClick={() => go({ tab: 'cms1500' })}>Claim Preview</button>
         </> : lane === 'pp' ? <button type="button" className="bv-btn" onClick={() => go({ tab: 'stripe' })}>Stripe Payments</button> : null}
@@ -407,9 +413,9 @@ export default function BillingHome({ tab, params, go, practice, fees, stripeCon
     <>
       {strip}
       {screen}
-      {open?.kind === 'claim' && <ClaimDialog rows={open.rows} lastMethod={data.lastMethod} connected={data.clearinghouseConnected} onClose={() => setOpen(null)} onDone={done} />}
+      {open?.kind === 'claim' && <ClaimDialog rows={open.rows} lastMethod={data.lastMethod} connected={data.clearinghouseConnected} test={data.clearinghouseTest} onClose={() => setOpen(null)} onDone={done} />}
       {open?.kind === 'status' && <ClaimStatusDialog row={open.row} patientOwes={open.patientOwes} onClose={() => setOpen(null)} onDone={done} />}
-      {open?.kind === 'denied' && <FixDenialDialog row={open.row} connected={data.clearinghouseConnected} onClose={() => setOpen(null)} onDone={done} />}
+      {open?.kind === 'denied' && <FixDenialDialog row={open.row} connected={data.clearinghouseConnected} test={data.clearinghouseTest} onClose={() => setOpen(null)} onDone={done} />}
       {open?.kind === 'pay' && <RecordPaymentDialog row={open.row} today={data.today} onClose={() => setOpen(null)} onDone={done} />}
       {open?.kind === 'fix' && (
         <FixClaimDialog row={open.row} problems={open.problems} onClose={() => setOpen(null)} onDone={done} onAnyway={() => setOpen({ kind: 'claim', rows: [open.row] })} />

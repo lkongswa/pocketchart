@@ -97,7 +97,7 @@ export function splitCents(total: number, shares: number[]): number[] {
   });
 }
 
-export function buildBillingOverview(db: any, today: string, clearinghouseConnected = false): BillingOverview {
+export function buildBillingOverview(db: any, today: string, clearinghouseConnected = false, clearinghouseTest = false): BillingOverview {
   const items: BillingItem[] = [];
   const push = (i: Partial<BillingItem> & Pick<BillingItem, 'key' | 'group' | 'lane' | 'stage' | 'date' | 'amount' | 'sessions'>): BillingItem => {
     const item: BillingItem = {
@@ -132,7 +132,7 @@ export function buildBillingOverview(db: any, today: string, clearinghouseConnec
   // ── Claims ──
   const claims = db.prepare(`
     SELECT id, client_id, claim_number, payer_name, service_date_start, total_charge, status, submitted_at, created_at, paid_at,
-           rejection_codes, paid_amount, patient_responsibility, submission_method, patient_invoice_id, denied_at, updated_at, correction_notes
+           rejection_codes, rejection_reasons, paid_amount, patient_responsibility, submission_method, patient_invoice_id, denied_at, updated_at, correction_notes
     FROM claims WHERE deleted_at IS NULL AND COALESCE(status, 'draft') != 'void' ORDER BY id
   `).all() as any[];
   const claimLines = groupBy(
@@ -345,13 +345,15 @@ export function buildBillingOverview(db: any, today: string, clearinghouseConnec
     const parts = splitCents(Number(stage === 'paid' ? c.paid_amount : c.total_charge) || 0, list.map((v) => v.charge));
     let codes = '';
     try { codes = (JSON.parse(c.rejection_codes || '[]') as string[]).join(' '); } catch { /* none */ }
+    let reason = '';
+    try { reason = (JSON.parse(c.rejection_reasons || '[]') as string[]).join(' '); } catch { /* none */ }
     const steps = claimSteps(c, stage, codes);
     stepsOfClaim.set(c.id, steps);
     const from = { who: nameOf(c.client_id), client_id: c.client_id, claim_id: c.id, claim_number: c.claim_number || '', steps };
     list.forEach((v, i) => push({
       ...from, key: `claim-${c.id}-${v.k}`, group: `claim-${c.id}`, lane: 'ins', stage, org: c.payer_name || '',
       note_id: v.note_id, date: v.date, amount: parts[i], sessions: 1, signedAt: signedAt(v.note_id),
-      method: c.submission_method || undefined, claimStatus: CLAIM_STATUS_WORD[c.status], codes: codes || undefined,
+      method: c.submission_method || undefined, claimStatus: CLAIM_STATUS_WORD[c.status], codes: codes || undefined, reason: (stage === 'deny' && reason) || undefined,
       since: day(stage === 'send' ? c.created_at : stage === 'paid' ? c.paid_at || c.submitted_at || c.created_at : c.submitted_at || c.created_at),
       paidOn: stage === 'paid' ? day(c.paid_at) || undefined : undefined,
     }));
@@ -431,5 +433,6 @@ export function buildBillingOverview(db: any, today: string, clearinghouseConnec
       .map((e) => ({ id: e.id, name: e.name, billing_cycle: e.billing_cycle || 'monthly', billing_day: e.billing_day ?? 1 })),
     lastMethod,
     clearinghouseConnected,
+    clearinghouseTest,
   };
 }

@@ -1947,11 +1947,13 @@ export default function BillingPage() {
                           <li className="flex gap-2">
                             <span className="flex-shrink-0 w-5 h-5 rounded-full bg-emerald-200 text-emerald-800 flex items-center justify-center text-xs font-bold">4</span>
                             <div>
-                              <span>Enable these permissions (Write access):</span>
+                              <span>Set these five permissions. Leave the rest on None.</span>
                               <ul className="ml-4 mt-1 space-y-0.5 text-xs">
-                                <li>• <strong>Charges</strong> - to process payments</li>
-                                <li>• <strong>Customers</strong> - to save customer info</li>
-                                <li>• <strong>Payment Intents</strong> - for payment flows</li>
+                                <li>• <strong>Customers</strong>: Write</li>
+                                <li>• <strong>Products</strong>: Write</li>
+                                <li>• <strong>Prices</strong>: Write</li>
+                                <li>• <strong>Payment Links</strong>: Write</li>
+                                <li>• <strong>Checkout Sessions</strong>: Read</li>
                               </ul>
                             </div>
                           </li>

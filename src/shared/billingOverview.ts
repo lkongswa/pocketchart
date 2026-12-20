@@ -47,6 +47,8 @@ export interface BillingItem {
   /** Sent, Processing, Pending. */
   claimStatus?: string;
   codes?: string;
+  /** Why the clearinghouse sent it back, in its words. */
+  reason?: string;
   paidBy?: string;
   paidOn?: string;
   /** A Stripe page exists for this invoice, whether or not the link has been sent. */
@@ -75,6 +77,8 @@ export interface BillingOverview {
   /** The way claims went to each insurance last time, by lower-cased name. */
   lastMethod: Record<string, ClaimMethod>;
   clearinghouseConnected: boolean;
+  /** Connected to a practice account: claims sent there never reach an insurance. */
+  clearinghouseTest: boolean;
 }
 
 export interface ClaimAnswer {
