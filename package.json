@@ -13,7 +13,7 @@
     "dev": "concurrently \"npm run dev:renderer\" \"npm run dev:electron\"",
     "start": "electron .",
     "rebuild": "electron-rebuild -f -w better-sqlite3",
-    "deps:setup": "npm rebuild better-sqlite3 @journeyapps/sqlcipher electron electron-winstaller --foreground-scripts --ignore-scripts=false",
+    "deps:setup": "npm rebuild better-sqlite3 electron electron-winstaller --foreground-scripts --ignore-scripts=false",
     "dist": "npm run build && electron-builder --win",
     "dist:dir": "npm run build && electron-builder --win --dir",
     "deploy": "npm run dist:dir && xcopy /E /Y /I release\\win-unpacked\\* C:\\PocketChart\\ && copy /Y build\\icon.ico C:\\PocketChart\\icon.ico"
@@ -81,7 +81,6 @@
     ]
   },
   "dependencies": {
-    "@journeyapps/sqlcipher": "5.3.1",
     "@types/papaparse": "^5.5.2",
     "adm-zip": "0.6.1",
     "archiver": "7.0.1",
@@ -136,9 +135,6 @@
     "shell-quote": "^1.8.4",
     "dompurify": "^3.4.8",
     "form-data": "^4.0.6",
-    "node-gyp": "^13.2.0",
-    "@mapbox/node-pre-gyp": {
-      "tar": "7.5.24"
-    }
+    "node-gyp": "^13.2.0"
   }
 }
