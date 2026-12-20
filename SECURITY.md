@@ -60,7 +60,9 @@ The following packages legitimately need install scripts (native compile
 or binary download) and are rebuilt explicitly via `npm run deps:setup`:
 
 - `better-sqlite3` — native SQLite build
-- `electron` — downloads the Electron binary
+- `electron` — downloads the Electron binary. Since Electron 42 this is no
+  longer an install script; `deps:setup` runs Electron's own `install-electron`
+  instead (it does nothing when the binary is already there)
 - `electron-winstaller` — picks 7z arch for Windows installer
 - `lzma-native` — native LZMA compression (build pipeline)
 
