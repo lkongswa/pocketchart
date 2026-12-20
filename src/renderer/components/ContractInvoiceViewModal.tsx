@@ -99,7 +99,7 @@ const ContractInvoiceViewModal: React.FC<Props> = ({ invoiceId, agencyName, onCl
         role="dialog"
         aria-label={invoice ? `Invoice ${invoice.invoice_number}` : 'Invoice'}
       >
-        <div className="flex items-start gap-3 px-6 pt-5 pb-4 border-b border-[var(--color-border)]">
+        <div className="card-head modal-head flex items-start gap-3 px-6 pt-5 pb-4 border-b border-[var(--color-border)]">
           <Receipt size={18} className="text-[var(--color-text-secondary)] mt-1 flex-shrink-0" />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">

@@ -420,7 +420,7 @@ export default function TimeGrid({
   return (
     <div
       ref={scrollRef}
-      className="overflow-y-auto border border-[var(--color-border)] rounded-lg bg-white"
+      className="cal-grid overflow-y-auto border border-[var(--color-border)] rounded-lg bg-[var(--color-surface)]"
       style={{ maxHeight: 'calc(100vh - 240px)' }}
     >
       <div
@@ -431,14 +431,14 @@ export default function TimeGrid({
         }}
       >
         {/* Time Gutter — labels only on the :00 and :30 rows; :15/:45 stay blank to keep the gutter clean */}
-        <div className="relative" style={{ height: totalHeight }}>
+        <div className="cal-times relative" style={{ height: totalHeight }}>
           {slots.map((slot, idx) => {
             const label = formatTimeLabel(slot.hour, slot.minute);
             if (!label) return null;
             return (
               <div
                 key={`gutter-${idx}`}
-                className="absolute right-0 pr-2 text-xs text-[var(--color-text-secondary)] text-right leading-none whitespace-nowrap"
+                className="absolute right-0 pr-2 text-xs text-right leading-none whitespace-nowrap"
                 style={{
                   top: idx * SLOT_HEIGHT,
                   height: SLOT_HEIGHT,

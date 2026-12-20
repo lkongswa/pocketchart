@@ -66,16 +66,8 @@ export default function DayView({
   return (
     <div>
       {/* Day Header */}
-      <div className="mb-3">
-        <div
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold ${
-            isToday
-              ? 'bg-[var(--color-primary)] text-white'
-              : 'bg-gray-50 text-[var(--color-text)] border border-[var(--color-border)]'
-          }`}
-        >
-          {headerLabel}
-        </div>
+      <div className="cal-days">
+        <div><b>{headerLabel}{isToday && <span className="today-tag">Today</span>}</b></div>
       </div>
 
       {/* Time Grid */}

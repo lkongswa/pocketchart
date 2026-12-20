@@ -375,7 +375,7 @@ export default function MatchPaymentsModal({ isOpen, clientId, onClose, onApplie
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       <div className="absolute inset-0 bg-black/50" onClick={onClose} />
       <div className="relative bg-white rounded-xl shadow-2xl w-full max-w-3xl max-h-[90vh] overflow-hidden flex flex-col">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
+        <div className="card-head modal-head flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
           <h2 className="text-lg font-semibold text-[var(--color-text)] flex items-center gap-2">
             <Link2 className="w-5 h-5 text-teal-600" /> {mode === 'auto' ? 'Apply payments to sessions' : 'Match payments by hand'}
           </h2>

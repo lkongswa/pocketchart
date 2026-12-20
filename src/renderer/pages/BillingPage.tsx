@@ -1382,7 +1382,7 @@ export default function BillingPage() {
             </div>
             <div className="flex items-center gap-3">
               {/* Which paper the claim is printed on */}
-              <div className="flex items-center gap-1 bg-gray-100 rounded-lg p-0.5" title="Which paper you will print on">
+              <div className="flex items-center gap-1 seg p-0.5" title="Which paper you will print on">
                 <button
                   className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
                     cms1500PrintMode === 'full'
@@ -1407,7 +1407,7 @@ export default function BillingPage() {
                 </button>
               </div>
               {/* Output mode toggle */}
-              <div className="flex items-center gap-1 bg-gray-100 rounded-lg p-0.5">
+              <div className="flex items-center gap-1 seg p-0.5">
                 <button
                   className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
                     outputMode === 'combined'
@@ -1460,7 +1460,7 @@ export default function BillingPage() {
           ) : (
             <div className="card overflow-hidden">
               {/* Table header */}
-              <div className="grid grid-cols-[40px_1fr_200px_100px_80px_80px_40px] gap-2 px-4 py-2 bg-gray-50 border-b text-xs font-medium text-[var(--color-text-secondary)] uppercase tracking-wide">
+              <div className="grid grid-cols-[40px_1fr_200px_100px_80px_80px_40px] gap-2 px-4 py-3 bg-[var(--dh-head)] text-white text-xs font-bold uppercase tracking-wider">
                 <div></div>
                 <div>Client</div>
                 <div>Insurance</div>
@@ -1653,7 +1653,7 @@ export default function BillingPage() {
                 <CalendarRange className="w-4 h-4" />
                 <span className="text-xs font-medium">Timeframe:</span>
               </div>
-              <div className="flex items-center gap-1 bg-gray-100 rounded-lg p-0.5">
+              <div className="flex items-center gap-1 seg p-0.5">
                 {[
                   { value: '3m', label: '3M' },
                   { value: '6m', label: '6M' },
@@ -1744,7 +1744,7 @@ export default function BillingPage() {
 
                 {/* Revenue Chart */}
                 <div className="card p-6">
-                  <h3 className="font-semibold text-[var(--color-text)] mb-4 flex items-center gap-2">
+                  <h3 className="card-head font-semibold text-[var(--color-text)] mb-4 flex items-center gap-2">
                     <TrendingUp className="w-5 h-5 text-teal-500" />
                     Revenue — {timeframeLabel}
                   </h3>
@@ -1784,7 +1784,7 @@ export default function BillingPage() {
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   {/* Client Growth */}
                   <div className="card p-6">
-                    <h3 className="font-semibold text-[var(--color-text)] mb-4 flex items-center gap-2">
+                    <h3 className="card-head font-semibold text-[var(--color-text)] mb-4 flex items-center gap-2">
                       <Users className="w-5 h-5 text-blue-500" />
                       New Clients — {timeframeLabel}
                     </h3>
@@ -1806,7 +1806,7 @@ export default function BillingPage() {
 
                   {/* Sessions Volume */}
                   <div className="card p-6">
-                    <h3 className="font-semibold text-[var(--color-text)] mb-4 flex items-center gap-2">
+                    <h3 className="card-head font-semibold text-[var(--color-text)] mb-4 flex items-center gap-2">
                       <Activity className="w-5 h-5 text-teal-500" />
                       Sessions — {timeframeLabel}
                     </h3>
@@ -1947,11 +1947,13 @@ export default function BillingPage() {
                           <li className="flex gap-2">
                             <span className="flex-shrink-0 w-5 h-5 rounded-full bg-emerald-200 text-emerald-800 flex items-center justify-center text-xs font-bold">4</span>
                             <div>
-                              <span>Enable these permissions (Write access):</span>
+                              <span>Set these five permissions. Leave the rest on None.</span>
                               <ul className="ml-4 mt-1 space-y-0.5 text-xs">
-                                <li>• <strong>Charges</strong> - to process payments</li>
-                                <li>• <strong>Customers</strong> - to save customer info</li>
-                                <li>• <strong>Payment Intents</strong> - for payment flows</li>
+                                <li>• <strong>Customers</strong>: Write</li>
+                                <li>• <strong>Products</strong>: Write</li>
+                                <li>• <strong>Prices</strong>: Write</li>
+                                <li>• <strong>Payment Links</strong>: Write</li>
+                                <li>• <strong>Checkout Sessions</strong>: Read</li>
                               </ul>
                             </div>
                           </li>
@@ -2347,7 +2349,7 @@ export default function BillingPage() {
           <div className="absolute inset-0 bg-black/40" onClick={() => setCms1500Preview(null)} />
           <div className="relative bg-white rounded-xl shadow-xl w-full max-w-lg mx-4 overflow-hidden">
             {/* Header */}
-            <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
+            <div className="card-head modal-head flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
               <h3 className="text-lg font-semibold text-[var(--color-text)] flex items-center gap-2">
                 <CheckCircle size={20} className="text-emerald-500" />
                 Claim Forms Generated

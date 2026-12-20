@@ -37,6 +37,7 @@ import NoteFormPage from './pages/NoteFormPage';
 import EvalFormPage from './pages/EvalFormPage';
 import CalendarPage from './pages/CalendarPage';
 import SettingsPage from './pages/SettingsPage';
+import AuditTrailPage from './pages/AuditTrailPage';
 import SuperbillPage from './pages/SuperbillPage';
 import HelpPage from './pages/HelpPage';
 import BillingPage from './pages/BillingPage';
@@ -208,7 +209,7 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed, onToggle }) => {
     setGearOpen(false);
   }, [location.pathname]);
 
-  const isOnSettingsRoute = location.pathname === '/help' || location.pathname === '/settings';
+  const isOnSettingsRoute = ['/help', '/settings', '/audit-trail'].includes(location.pathname);
 
   // ── Collapsed (icon-rail) layout ──
   if (collapsed) {
@@ -270,11 +271,7 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed, onToggle }) => {
           <div className="relative" ref={gearRef}>
             <button
               onClick={() => setGearOpen((o) => !o)}
-              className={`flex items-center justify-center w-10 h-10 rounded-lg border transition-colors ${
-                isOnSettingsRoute || gearOpen
-                  ? 'bg-[var(--color-primary)]/10 border-[var(--color-primary)]/40 text-[var(--color-primary)]'
-                  : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-secondary)] hover:border-[var(--color-primary)]/50 hover:text-[var(--color-primary)]'
-              }`}
+              className={`nav-settings w-10 h-10 ${isOnSettingsRoute || gearOpen ? 'on' : ''}`}
               title="Settings & Help"
               aria-label="Settings & Help"
             >
@@ -372,8 +369,8 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed, onToggle }) => {
                     style={{ backgroundColor: groupColor }}
                   />
                   <p
-                    className="text-[10px] font-semibold uppercase tracking-wider flex-1 text-left"
-                    style={{ color: isActiveGroup ? darkenHex(groupColor, 0.15) : undefined, opacity: isActiveGroup ? 1 : 0.6 }}
+                    className="nav-group text-[10px] font-semibold uppercase tracking-wider flex-1 text-left"
+                    style={{ color: isActiveGroup ? darkenHex(groupColor, 0.15) : undefined, opacity: isActiveGroup ? 1 : 0.75 }}
                   >
                     {group.title}
                   </p>
@@ -389,8 +386,8 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed, onToggle }) => {
                     style={{ backgroundColor: groupColor }}
                   />
                   <p
-                    className="text-[10px] font-semibold uppercase tracking-wider"
-                    style={{ color: isActiveGroup ? darkenHex(groupColor, 0.15) : undefined, opacity: isActiveGroup ? 1 : 0.6 }}
+                    className="nav-group text-[10px] font-semibold uppercase tracking-wider"
+                    style={{ color: isActiveGroup ? darkenHex(groupColor, 0.15) : undefined, opacity: isActiveGroup ? 1 : 0.75 }}
                   >
                     {group.title}
                   </p>
@@ -435,11 +432,7 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed, onToggle }) => {
         <div className="relative" ref={gearRef}>
           <button
             onClick={() => setGearOpen((o) => !o)}
-            className={`w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg border text-sm font-medium transition-colors ${
-              isOnSettingsRoute || gearOpen
-                ? 'bg-[var(--color-primary)]/10 border-[var(--color-primary)]/40 text-[var(--color-primary)]'
-                : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-secondary)] hover:border-[var(--color-primary)]/50 hover:text-[var(--color-primary)]'
-            }`}
+            className={`nav-settings w-full ${isOnSettingsRoute || gearOpen ? 'on' : ''}`}
             title="Settings & Help"
           >
             <Settings size={18} />
@@ -634,6 +627,7 @@ const router = createHashRouter([
       { path: '/reports', element: <YearEndSummaryPage /> },
       { path: '/help', element: <HelpPage /> },
       { path: '/settings', element: <SettingsPage /> },
+      { path: '/audit-trail', element: <AuditTrailPage /> },
     ],
   },
 ]);

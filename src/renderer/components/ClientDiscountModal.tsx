@@ -156,7 +156,7 @@ export default function ClientDiscountModal({
       <div className="absolute inset-0 bg-black/50" onClick={onClose} />
       <div className="relative bg-white rounded-xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-hidden flex flex-col">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
+        <div className="card-head modal-head flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
           <h2 className="text-lg font-semibold text-[var(--color-text)]">
             Add Package / Discount
           </h2>
@@ -199,7 +199,7 @@ export default function ClientDiscountModal({
           {/* Discount type tabs */}
           <div>
             <label className="label">Discount Type</label>
-            <div className="flex items-center gap-1 bg-gray-100 rounded-lg p-1">
+            <div className="flex items-center gap-1 seg p-1">
               {([
                 { type: 'package' as const, icon: Package, label: 'Package' },
                 { type: 'flat_rate' as const, icon: DollarSign, label: 'Flat Rate' },

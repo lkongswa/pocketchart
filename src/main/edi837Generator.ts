@@ -1,423 +1,243 @@
 /**
- * 837P (Professional) EDI File Generator
- *
- * Generates ANSI X12 837P v5010 format from PocketChart data.
- * Maps the same data sources as cms1500Generator.ts but outputs
- * X12 EDI segments instead of PDF coordinates.
- *
- * References:
- * - ASC X12N 837 005010X222A1 (Professional)
- * - CMS-1500 (02/12) field mapping
+ * The electronic claim file (837P, version 005010X222A1). It is built from the same client,
+ * practice and visits as the paper form (cms1500Generator.ts), with the same shared rules for
+ * charges and modifiers, so the two always say the same thing.
  */
+import { claimInsuranceType, claimModifiers, noteCptLines, splitVisitCharge } from '../shared/claimChecks';
+import type { ClaimFee, ClaimInsuranceType } from '../shared/claimChecks';
 
-import { claimModifiers } from '../shared/claimChecks';
-
-// ── Types ──
-
-export interface EDI837PInput {
-  practice: {
-    name: string;
-    address: string;
-    city: string;
-    state: string;
-    zip: string;
-    phone: string;
-    npi: string;
-    tax_id: string;
-    taxonomy_code: string;
-  };
-  client: {
-    id: number;
-    first_name: string;
-    last_name: string;
-    dob: string; // YYYY-MM-DD
-    gender: string; // M/F/U
-    address: string;
-    city: string;
-    state: string;
-    zip: string;
-    phone: string;
-    insurance_payer: string;
-    insurance_payer_id: string;
-    insurance_member_id: string;
-    insurance_group: string;
-    subscriber_relationship: string; // 18=Self, 01=Spouse, etc.
-    subscriber_first_name: string;
-    subscriber_last_name: string;
-    subscriber_dob: string;
-    primary_dx_code: string;
-    secondary_dx: string; // JSON array
-    onset_date: string;
-    onset_qualifier: string;
-    referring_physician: string;
-    referring_npi: string;
-    referring_physician_qualifier: string;
-    prior_auth_number: string;
-    claim_accept_assignment: string;
-    employment_related: string;
-    auto_accident: string;
-    auto_accident_state: string;
-    other_accident: string;
-  };
-  claim: {
-    id: number;
-    claim_number: string;
-    total_charge: number;
-  };
-  serviceLines: Array<{
-    line_number: number;
-    service_date: string; // YYYY-MM-DD
-    cpt_code: string;
-    modifiers: string[]; // e.g., ['GN', '59']
-    units: number;
-    charge_amount: number;
-    diagnosis_pointers: number[]; // e.g., [1, 2]
-    place_of_service: string;
-    rendering_npi?: string;
-  }>;
-  clearinghouseConfig: {
-    submitterId: string;
-    receiverId: string;
-  };
+/** Who the file is from and to. A clearinghouse gives its own values. */
+export interface Claim837Envelope {
+  senderId: string;
+  receiverId: string;
+  receiverName: string;
 }
 
-// ── Helpers ──
-
-/** Format YYYY-MM-DD to YYYYMMDD */
-function formatDate8(dateStr: string): string {
-  if (!dateStr) return '';
-  return dateStr.replace(/-/g, '');
-}
-
-/** Format current time as HHMM */
-function formatTime4(): string {
-  const now = new Date();
-  return `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
-}
-
-/** Format current date as YYMMDD (ISA format) */
-function formatDateISA(): string {
-  const now = new Date();
-  const yy = String(now.getFullYear()).slice(2);
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
-  return `${yy}${mm}${dd}`;
-}
-
-/** Format current date as CCYYMMDD */
-function formatDateFull(): string {
-  const now = new Date();
-  const yyyy = String(now.getFullYear());
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
-  return `${yyyy}${mm}${dd}`;
-}
-
-/** Pad string to width with trailing spaces */
-function padRight(str: string, width: number): string {
-  return (str || '').padEnd(width, ' ').slice(0, width);
-}
-
-/** Pad number to width with leading zeros */
-function padLeft(numOrStr: string | number, width: number): string {
-  return String(numOrStr).padStart(width, '0');
-}
-
-/** Clean string for EDI (no special chars) */
-function ediClean(str: string): string {
-  return (str || '').replace(/[~*:^\\]/g, '').trim();
-}
-
-/** Map diagnosis pointer numbers to letters (1→A, 2→B, etc.) */
-function pointerToLetters(pointers: number[]): string {
-  return pointers.map(p => String.fromCharCode(64 + p)).join(':');
-}
-
-// ── Generator ──
-
-/**
- * Generate an 837P X12 EDI file from PocketChart data.
- *
- * @returns Complete 837P file content as a string
- */
-export function generate837P(input: EDI837PInput, controlNumber: number): string {
-  const segments: string[] = [];
-  const seg = (content: string) => segments.push(content);
-
-  const { practice, client, claim, serviceLines, clearinghouseConfig } = input;
-  const ctrlNum = padLeft(controlNumber, 9);
-  const date8 = formatDateFull();
-  const dateISA = formatDateISA();
-  const time4 = formatTime4();
-
-  // Parse diagnoses
-  let secondaryDx: Array<{ code: string }> = [];
-  try { secondaryDx = JSON.parse(client.secondary_dx || '[]'); } catch {}
-  const allDx = [client.primary_dx_code, ...secondaryDx.map(d => d.code)].filter(Boolean);
-
-  const isSelf = client.subscriber_relationship === '18' || !client.subscriber_relationship;
-  const genderCode = client.gender === 'M' ? 'M' : client.gender === 'F' ? 'F' : 'U';
-
-  let segCount = 0;
-  const countSeg = (content: string) => { seg(content); segCount++; };
-
-  // ── ISA: Interchange Control Header ──
-  seg(
-    `ISA*00*${padRight('', 10)}*00*${padRight('', 10)}*ZZ*${padRight(clearinghouseConfig.submitterId, 15)}*ZZ*${padRight(clearinghouseConfig.receiverId, 15)}*${dateISA}*${time4}*^*00501*${ctrlNum}*0*P*:~`
-  );
-
-  // ── GS: Functional Group Header ──
-  seg(
-    `GS*HC*${ediClean(clearinghouseConfig.submitterId)}*${ediClean(clearinghouseConfig.receiverId)}*${date8}*${time4}*${controlNumber}*X*005010X222A1~`
-  );
-
-  // ── ST: Transaction Set Header ──
-  countSeg(`ST*837*${padLeft(1, 4)}*005010X222A1~`);
-
-  // ── BHT: Beginning of Hierarchical Transaction ──
-  countSeg(`BHT*0019*00*${ediClean(claim.claim_number)}*${date8}*${time4}*CH~`);
-
-  // ── Loop 1000A: Submitter ──
-  countSeg(`NM1*41*1*${ediClean(practice.name)}*****46*${ediClean(practice.npi)}~`);
-  countSeg(`PER*IC*${ediClean(practice.name)}*TE*${ediClean(practice.phone)}~`);
-
-  // ── Loop 1000B: Receiver ──
-  countSeg(`NM1*40*2*${ediClean(clearinghouseConfig.receiverId)}*****46*${ediClean(clearinghouseConfig.receiverId)}~`);
-
-  // ── Loop 2000A: Billing Provider Hierarchical Level ──
-  let hlCounter = 1;
-  const billingHL = hlCounter;
-  countSeg(`HL*${billingHL}**20*1~`);
-
-  // Billing provider taxonomy
-  if (practice.taxonomy_code) {
-    countSeg(`PRV*BI*PXC*${ediClean(practice.taxonomy_code)}~`);
-  }
-
-  // ── Loop 2010AA: Billing Provider Name ──
-  // For solo practice, use entity type "1" (person) if name looks like a person, "2" (non-person) otherwise
-  countSeg(`NM1*85*2*${ediClean(practice.name)}*****XX*${ediClean(practice.npi)}~`);
-  countSeg(`N3*${ediClean(practice.address)}~`);
-  countSeg(`N4*${ediClean(practice.city)}*${ediClean(practice.state)}*${ediClean(practice.zip)}~`);
-  countSeg(`REF*EI*${ediClean(practice.tax_id)}~`);
-
-  // ── Loop 2000B: Subscriber Hierarchical Level ──
-  hlCounter++;
-  const subscriberHL = hlCounter;
-  // If patient = subscriber, HL patient level indicator = 0 (no child HL)
-  // If patient ≠ subscriber, = 1 (patient HL follows)
-  const hasPatientLevel = !isSelf;
-  countSeg(`HL*${subscriberHL}*${billingHL}*22*${hasPatientLevel ? '1' : '0'}~`);
-
-  // SBR: Subscriber Information
-  const sbrRelCode = isSelf ? '18' : client.subscriber_relationship || '18';
-  countSeg(`SBR*P*${sbrRelCode}*${ediClean(client.insurance_group)}******CI~`);
-
-  // ── Loop 2010BA: Subscriber Name ──
-  if (isSelf) {
-    countSeg(`NM1*IL*1*${ediClean(client.last_name)}*${ediClean(client.first_name)}****MI*${ediClean(client.insurance_member_id)}~`);
-    countSeg(`N3*${ediClean(client.address)}~`);
-    countSeg(`N4*${ediClean(client.city)}*${ediClean(client.state)}*${ediClean(client.zip)}~`);
-    countSeg(`DMG*D8*${formatDate8(client.dob)}*${genderCode}~`);
-  } else {
-    countSeg(`NM1*IL*1*${ediClean(client.subscriber_last_name)}*${ediClean(client.subscriber_first_name)}****MI*${ediClean(client.insurance_member_id)}~`);
-    // Subscriber demographics
-    if (client.subscriber_dob) {
-      countSeg(`DMG*D8*${formatDate8(client.subscriber_dob)}~`);
-    }
-  }
-
-  // ── Loop 2010BB: Payer Name ──
-  countSeg(`NM1*PR*2*${ediClean(client.insurance_payer)}****PI*${ediClean(client.insurance_payer_id)}~`);
-
-  // ── Loop 2000C: Patient Hierarchical Level (only if patient ≠ subscriber) ──
-  if (!isSelf) {
-    hlCounter++;
-    countSeg(`HL*${hlCounter}*${subscriberHL}*23*0~`);
-    countSeg(`PAT*${sbrRelCode}~`);
-
-    // Loop 2010CA: Patient Name
-    countSeg(`NM1*QC*1*${ediClean(client.last_name)}*${ediClean(client.first_name)}~`);
-    countSeg(`N3*${ediClean(client.address)}~`);
-    countSeg(`N4*${ediClean(client.city)}*${ediClean(client.state)}*${ediClean(client.zip)}~`);
-    countSeg(`DMG*D8*${formatDate8(client.dob)}*${genderCode}~`);
-  }
-
-  // ── Loop 2300: Claim Information ──
-  const posCode = serviceLines[0]?.place_of_service || '11';
-  const acceptAssign = client.claim_accept_assignment !== 'N' ? 'Y' : 'N';
-  countSeg(`CLM*${ediClean(String(client.id))}*${claim.total_charge.toFixed(2)}***${posCode}:B:1*${acceptAssign}*A*${acceptAssign}*Y~`);
-
-  // Onset date
-  if (client.onset_date) {
-    const qualifier = client.onset_qualifier || '431';
-    countSeg(`DTP*${qualifier}*D8*${formatDate8(client.onset_date)}~`);
-  }
-
-  // Diagnosis codes (HI segment)
-  if (allDx.length > 0) {
-    // First diagnosis uses ABK qualifier
-    const hiParts = allDx.map((dx, i) => {
-      const qual = i === 0 ? 'ABK' : 'ABF';
-      return `${qual}:${ediClean(dx)}`;
-    });
-    countSeg(`HI*${hiParts.join('*')}~`);
-  }
-
-  // Prior authorization
-  if (client.prior_auth_number) {
-    countSeg(`REF*G1*${ediClean(client.prior_auth_number)}~`);
-  }
-
-  // ── Loop 2310A: Referring Provider ──
-  if (client.referring_physician && client.referring_npi) {
-    const refParts = client.referring_physician.split(/[,\s]+/).filter(Boolean);
-    const refLast = refParts[0] || '';
-    const refFirst = refParts.slice(1).join(' ') || '';
-    const refQual = client.referring_physician_qualifier || 'DN';
-    countSeg(`NM1*${refQual}*1*${ediClean(refLast)}*${ediClean(refFirst)}****XX*${ediClean(client.referring_npi)}~`);
-  }
-
-  // ── Loop 2400: Service Lines ──
-  serviceLines.forEach((line, idx) => {
-    // LX: Line number
-    countSeg(`LX*${idx + 1}~`);
-
-    // SV1: Professional service
-    const modStr = line.modifiers.filter(Boolean).join(':');
-    const cptWithMods = modStr
-      ? `HC:${ediClean(line.cpt_code)}:${modStr}`
-      : `HC:${ediClean(line.cpt_code)}`;
-
-    // Diagnosis pointer mapping (1→1, 2→2, etc.)
-    const pointers = line.diagnosis_pointers.join(':');
-
-    countSeg(`SV1*${cptWithMods}*${line.charge_amount.toFixed(2)}*UN*${line.units}***${pointers}~`);
-
-    // DTP: Service date
-    countSeg(`DTP*472*D8*${formatDate8(line.service_date)}~`);
-
-    // REF: Line control number
-    countSeg(`REF*6R*${ediClean(claim.claim_number)}-${idx + 1}~`);
-
-    // Rendering provider (if different from billing)
-    if (line.rendering_npi && line.rendering_npi !== practice.npi) {
-      countSeg(`NM1*82*1*${ediClean(practice.name)}*****XX*${ediClean(line.rendering_npi)}~`);
-    }
-  });
-
-  // ── SE: Transaction Set Trailer ──
-  segCount++; // Count the SE segment itself
-  seg(`SE*${segCount}*${padLeft(1, 4)}~`);
-
-  // ── GE: Functional Group Trailer ──
-  seg(`GE*1*${controlNumber}~`);
-
-  // ── IEA: Interchange Control Trailer ──
-  seg(`IEA*1*${ctrlNum}~`);
-
-  return segments.join('\n');
-}
-
-/**
- * Assemble 837P input from PocketChart database records.
- * Mirrors cms1500Generator.assembleCMS1500Data in data sourcing.
- */
-export function assemble837PInput(params: {
+export interface Claim837Params {
   client: any;
   practice: any;
+  /** The signed visits on the claim. */
   notes: any[];
   claimNumber: string;
-  claimId: number;
-  submitterId: string;
-  receiverId: string;
-}): EDI837PInput {
-  const { client, practice, notes, claimNumber, claimId, submitterId, receiverId } = params;
+  fees?: ClaimFee[];
+  /** The clinician's name (Settings > Signature). */
+  signer?: { name?: string; credentials?: string };
+  groupNpi?: string;
+  /** The insurance's own number for the claim this one replaces. Not used for Medicare, which doesn't take replacements. */
+  replacesPayerClaim?: string;
+}
 
-  // Build service lines from notes
-  const serviceLines = notes.map((note: any, idx: number) => {
-    let cptLines: Array<{ code: string; units: number }> = [];
-    try { cptLines = JSON.parse(note.cpt_codes || '[]'); } catch {}
-    if (cptLines.length === 0 && note.cpt_code) {
-      cptLines = [{ code: note.cpt_code, units: note.units || 1 }];
-    }
+const digits = (v: unknown) => String(v ?? '').replace(/\D/g, '');
+const alnum = (v: unknown) => String(v ?? '').toUpperCase().replace(/[^0-9A-Z]/g, '');
+const money = (cents: number) => String(cents / 100);
+const day = (v: unknown) => digits(String(v ?? '').slice(0, 10));
+const parse = (json: unknown): any[] => {
+  try { const v = JSON.parse(String(json || '[]')); return Array.isArray(v) ? v : []; } catch { return []; }
+};
 
-    const modifiers = claimModifiers(note, client).slice(0, 4);
+/** Plain capital letters without the characters the format uses as separators. */
+function text(v: unknown, max = 60): string {
+  return String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’‘]/g, "'").replace(/[–—]/g, '-')
+    .toUpperCase().replace(/[~*:^|\\]/g, ' ').replace(/[^\x20-\x7e]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max).trim();
+}
 
-    let diagPointers: number[] = [];
-    try { diagPointers = JSON.parse(note.diagnosis_pointers || '[1]'); } catch {}
+const TITLES = new Set(['DR', 'DOCTOR', 'MD', 'NP', 'FNP', 'DNP', 'ARNP', 'APRN', 'PA-C', 'PAC', 'MBBS', 'PHD', 'DPM', 'DDS', 'DMD', 'DC', 'RN', 'MS',
+  'SLP', 'CCC', 'CCC-SLP', 'SLP-CCC', 'SLPD', 'OTR', 'OTR/L', 'OTD', 'DPT', 'PT', 'OT', 'LMFT', 'MSPT', 'MOT', 'MED']);
+// These are also surnames (Jane Do, Yo-Yo Ma), so they only count as a title in capitals after a full name.
+const MAYBE_TITLES = new Set(['DO', 'MA', 'PA', 'OD']);
+const PARTICLES = new Set(['DE', 'LA', 'DEL', 'VAN', 'VON', 'DER', 'DEN', 'ST', 'DA', 'DOS', 'DI', 'LE']);
 
-    const mainCpt = cptLines[0] || { code: '', units: 1 };
+/** 'Dr. Jane Smith, MD' and 'Smith, Jane' both give Smith and Jane. Null when there is no first and last name. */
+export function splitPersonName(raw: unknown): { last: string; first: string; middle: string } | null {
+  const whole = String(raw ?? '').replace(/\./g, '').trim();
+  const allCaps = whole === whole.toUpperCase();
+  const title = (w: string) => TITLES.has(w.toUpperCase());
+  const parts = whole.split(',').map((p) => p.trim().split(/\s+/).filter(Boolean));
+  let words = parts[0] || [];
+  const given = (parts[1] || []).filter((w) => !title(w) && !(MAYBE_TITLES.has(w) && (!allCaps || (parts[1] || []).length > 1)));
+  while (words.length > 1 && title(words[0])) words = words.slice(1);
+  if (given.length > 0 && !(words.length > 1 && given.every((w) => MAYBE_TITLES.has(w.toUpperCase())))) {
+    return { last: text(words.join(' ')), first: text(given[0], 35), middle: text(given.slice(1).join(' '), 25) };
+  }
+  while (words.length > 2 && (title(words[words.length - 1]) || (!allCaps && MAYBE_TITLES.has(words[words.length - 1])))) words = words.slice(0, -1);
+  if (words.length < 2) return null;
+  let at = words.findIndex((w, i) => i > 0 && PARTICLES.has(w.toUpperCase()));
+  if (at < 0 || at === words.length - 1) at = words.length - 1;
+  return { last: text(words.slice(at).join(' ')), first: text(words[0], 35), middle: text(words.slice(1, at).join(' '), 25) };
+}
 
-    return {
-      line_number: idx + 1,
-      service_date: note.date_of_service || '',
-      cpt_code: mainCpt.code,
-      modifiers,
-      units: mainCpt.units || 1,
-      charge_amount: note.charge_amount || 0,
-      diagnosis_pointers: diagPointers,
-      place_of_service: note.place_of_service || '11',
-      rendering_npi: note.rendering_provider_npi || undefined,
-    };
+/** What kind of insurance this is (SBR09). */
+function filingCode(type: ClaimInsuranceType, payer: unknown): string {
+  if (type === 'medicare') return 'MB';
+  if (type === 'medicaid') return 'MC';
+  if (type === 'tricare' || type === 'champva') return 'CH';
+  if (type === 'feca') return 'OF';
+  return /blue ?(cross|shield)|\bbcbs/i.test(String(payer || '')) ? 'BL' : 'CI';
+}
+
+interface Line { code: string; units: number; cents: number; mods: string[]; pointers: number[]; date: string; place: string }
+
+/** Everything the file says, worked out once, for both the check and the file. */
+function gather({ client, practice, notes, fees = [], signer, groupNpi }: Claim837Params) {
+  const type = claimInsuranceType(client);
+  const medicare = type === 'medicare';
+  const ownNpi = digits(practice?.npi);
+  const group = digits(groupNpi).length === 10 ? digits(groupNpi) : '';
+  const diagnoses = Array.from(new Set([client?.primary_dx_code, ...parse(client?.secondary_dx).map((d) => d?.code)].map(alnum).filter(Boolean))).slice(0, 12);
+  const lines: Line[] = [];
+  // Who treated. The group's number on a visit means the clinician's own, as on the paper form.
+  const treating = new Set<string>();
+  for (const note of notes) {
+    const codes = noteCptLines(note);
+    if (codes.length === 0) continue;
+    const stamped = digits(note.rendering_provider_npi);
+    treating.add(stamped && stamped !== group ? stamped : ownNpi);
+    const charges = splitVisitCharge(note, codes, fees);
+    const pointers = parse(note.diagnosis_pointers).map(Number).filter((p) => Number.isInteger(p) && p >= 1 && p <= diagnoses.length).slice(0, 4);
+    codes.forEach((c, i) => lines.push({
+      code: c.code, units: c.units, cents: Math.round((charges[i] || 0) * 100), mods: claimModifiers(note, client).slice(0, 4),
+      pointers: pointers.length > 0 ? pointers : [1], date: day(note.date_of_service), place: digits(note.place_of_service) || '11',
+    }));
+  }
+  // Medicare has no family plans: the patient is always the person insured.
+  const relationship = medicare ? '18' : String(client?.subscriber_relationship || '18');
+  return {
+    type, medicare, ownNpi, group, diagnoses, lines, treating, relationship, isSelf: relationship === '18',
+    clinician: splitPersonName(signer?.name), referring: splitPersonName(client?.referring_physician), taxId: digits(practice?.tax_id),
+    accident: client?.auto_accident === 'Y' || client?.other_accident === 'Y',
+  };
+}
+
+/** What would get the electronic claim sent back, in plain words. Empty when it is ready. */
+export function claim837Problems(params: Claim837Params): string[] {
+  const { client, practice } = params;
+  const g = gather(params);
+  const out: string[] = [];
+  const need = (ok: unknown, message: string) => { if (!ok) out.push(message); };
+  const place = 'in Settings > Practice Information.';
+  const provider = 'in Settings > Provider Information.';
+
+  need(text(practice?.name), `Add the practice name ${place}`);
+  need(text(practice?.address) && text(practice?.city) && text(practice?.state), `Add the practice address ${place}`);
+  need(digits(practice?.zip).length === 9, `Add all 9 digits of the practice ZIP code (like 93701-1234) ${place} Electronic claims need the last 4.`);
+  need(digits(practice?.phone).length >= 10, `Add the practice phone number ${place}`);
+  need(g.taxId.length === 9, `Add the 9-digit Tax ID ${provider}`);
+  need(g.ownNpi.length === 10, `Add your 10-digit NPI ${provider}`);
+  need(g.clinician, 'Add your first and last name in Settings > Signature.');
+
+  need(text(client?.first_name) && text(client?.last_name), 'Add the patient’s first and last name in the chart.');
+  need(day(client?.dob).length === 8, 'Add the patient’s date of birth in the chart.');
+  need(text(client?.address) && text(client?.city) && text(client?.state) && [5, 9].includes(digits(client?.zip).length), 'Add the patient’s full address in the chart.');
+  need(text(client?.insurance_payer), 'Add the insurance name in the chart.');
+  need(text(client?.insurance_payer_id), 'Add the insurance’s Payer ID in the chart.');
+  need(alnum(client?.insurance_member_id), 'Add the member ID in the chart.');
+  need(g.isSelf || (text(client?.subscriber_first_name) && text(client?.subscriber_last_name)), 'Add the name of the person who holds the insurance in the chart.');
+  need(g.diagnoses.length > 0, 'Add a diagnosis code in the chart.');
+  need(!text(client?.service_facility_name), 'Use Paper for this one. PocketChart can’t put a facility’s address on an electronic claim yet.');
+  need(!g.accident || day(client?.onset_date).length === 8, 'Add the accident date (the onset date) in the chart.');
+  need(client?.auto_accident !== 'Y' || text(client?.auto_accident_state), 'Add the state where the car accident happened in the chart.');
+
+  need(g.lines.length > 0, 'None of these visits has a billing code.');
+  need(g.lines.length <= 50, 'A claim holds 50 billing codes. Split this one into smaller claims.');
+  need(g.lines.every((l) => l.cents > 0), 'A billing code has no charge. Add it to the visit or to your Fee Schedule.');
+  need(g.lines.every((l) => l.date.length === 8), 'A visit has no date.');
+  need(g.treating.size <= 1, 'These visits were done by different clinicians. Make a claim for each clinician.');
+  return out;
+}
+
+/** Writes the file. Run claim837Problems first: this does not check. */
+export function buildClaim837(params: Claim837Params, envelope: Claim837Envelope, controlNumber: number, now = new Date()): string {
+  const { client, practice, claimNumber, replacesPayerClaim } = params;
+  const g = gather(params);
+  const two = (n: number) => String(n).padStart(2, '0');
+  const today = `${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}`;
+  const time = two(now.getHours()) + two(now.getMinutes());
+  const control = String(controlNumber % 1e9).padStart(9, '0');
+  const sender = text(envelope.senderId, 15);
+  const receiver = text(envelope.receiverId, 15);
+  const claimId = text(claimNumber, 20);
+
+  const out: string[] = [];
+  // Empty parts at the end of a line are left off, as the format asks.
+  const seg = (...parts: Array<string | number>) => { out.push(`${parts.join('*').replace(/\*+$/, '')}~`); };
+  const person = (code: string, p: { last: string; first: string; middle: string }, npi: string) =>
+    seg('NM1', code, 1, p.last, p.first, p.middle, '', '', npi ? 'XX' : '', npi);
+  const place = (from: any) => { seg('N3', text(from?.address, 55)); seg('N4', text(from?.city, 30), text(from?.state, 2), digits(from?.zip)); };
+  const sex = client.gender === 'M' || client.gender === 'F' ? client.gender : 'U';
+  const clinician = g.clinician || { last: text(practice?.name), first: '', middle: '' };
+  const taxonomy = alnum(practice?.taxonomy_code);
+
+  out.push(`ISA*00*${' '.repeat(10)}*00*${' '.repeat(10)}*ZZ*${sender.padEnd(15)}*ZZ*${receiver.padEnd(15)}*${today.slice(2)}*${time}*^*00501*${control}*0*P*:~`);
+  seg('GS', 'HC', sender, receiver, today, time, Number(control), 'X', '005010X222A1');
+  seg('ST', 837, '0001', '005010X222A1');
+  seg('BHT', '0019', '00', claimId, today, time, 'CH');
+
+  // Sender and receiver
+  seg('NM1', 41, 2, text(practice?.name), '', '', '', '', 46, sender);
+  seg('PER', 'IC', text(practice?.name), 'TE', digits(practice?.phone).slice(-10));
+  seg('NM1', 40, 2, text(envelope.receiverName), '', '', '', '', 46, receiver);
+
+  // Who is billing: the group under its own NPI, or the clinician as a person
+  seg('HL', 1, '', 20, 1);
+  if (taxonomy) seg('PRV', 'BI', 'PXC', taxonomy);
+  if (g.group) seg('NM1', 85, 2, text(practice?.name), '', '', '', '', 'XX', g.group);
+  else person('85', clinician, g.ownNpi);
+  place(practice);
+  seg('REF', /^\d{3}-\d{2}-\d{4}$/.test(String(practice?.tax_id || '').trim()) ? 'SY' : 'EI', g.taxId);
+
+  // Who holds the insurance
+  seg('HL', 2, 1, 22, g.isSelf ? 0 : 1);
+  seg('SBR', 'P', g.isSelf ? 18 : '', g.medicare ? '' : text(client.insurance_group, 50), '', '', '', '', '', filingCode(g.type, client.insurance_payer));
+  seg('NM1', 'IL', 1, text(g.isSelf ? client.last_name : client.subscriber_last_name), text(g.isSelf ? client.first_name : client.subscriber_first_name, 35),
+    '', '', '', 'MI', alnum(client.insurance_member_id));
+  const patient = () => { place(client); seg('DMG', 'D8', day(client.dob), sex); };
+  if (g.isSelf) patient();
+  seg('NM1', 'PR', 2, text(client.insurance_payer), '', '', '', '', 'PI', text(client.insurance_payer_id, 80));
+  if (!g.isSelf) {
+    seg('HL', 3, 2, 23, 0);
+    seg('PAT', ['01', '19', '20', '21'].includes(g.relationship) ? g.relationship : 'G8');
+    seg('NM1', 'QC', 1, text(client.last_name), text(client.first_name, 35));
+    patient();
+  }
+
+  // The claim
+  const total = g.lines.reduce((sum, l) => sum + l.cents, 0);
+  const pos = g.lines[0]?.place || '11';
+  const replaces = g.medicare ? '' : text(replacesPayerClaim, 50);
+  const causes = [client.auto_accident === 'Y' && 'AA', client.employment_related === 'Y' && 'EM', client.other_accident === 'Y' && 'OA'].filter(Boolean) as string[];
+  const related = client.auto_accident === 'Y' ? [causes[0], causes[1] || '', causes[2] || '', text(client.auto_accident_state, 2)].join(':') : causes.join(':');
+  seg('CLM', claimId, money(total), '', '', `${pos}:B:${replaces ? 7 : 1}`, 'Y', client.claim_accept_assignment === 'N' ? 'C' : 'A',
+    client.claim_accept_assignment === 'N' ? 'N' : 'Y', 'Y', '', related);
+  const onset = day(client.onset_date);
+  if (onset && g.accident) seg('DTP', 439, 'D8', onset);
+  else if (onset) seg('DTP', ['431', '454', '484'].includes(String(client.onset_qualifier)) ? client.onset_qualifier : 431, 'D8', onset);
+  if (text(client.prior_auth_number)) seg('REF', 'G1', text(client.prior_auth_number, 50));
+  if (replaces) seg('REF', 'F8', replaces);
+  seg('REF', 'D9', claimId);
+  if (text(client.additional_claim_info)) seg('NTE', 'ADD', text(client.additional_claim_info, 80));
+  seg('HI', ...g.diagnoses.map((code, i) => `${i === 0 ? 'ABK' : 'ABF'}:${code}`));
+
+  // The doctor, then the clinician when the group bills
+  const supervising = client.referring_physician_qualifier === 'DQ';
+  const doctor = () => { if (g.referring && digits(client.referring_npi).length === 10) person(supervising ? 'DQ' : 'DN', g.referring, digits(client.referring_npi)); };
+  if (!supervising) doctor();
+  const treating = Array.from(g.treating)[0] || g.ownNpi;
+  if (treating !== (g.group || g.ownNpi)) {
+    person('82', clinician, treating);
+    if (taxonomy) seg('PRV', 'PE', 'PXC', taxonomy);
+  }
+  if (supervising) doctor();
+
+  g.lines.forEach((l, i) => {
+    seg('LX', i + 1);
+    seg('SV1', ['HC', alnum(l.code), ...l.mods.map(alnum)].join(':'), money(l.cents), 'UN', l.units, l.place === pos ? '' : l.place, '', l.pointers.join(':'));
+    seg('DTP', 472, 'D8', l.date);
+    seg('REF', '6R', `${claimId}-${i + 1}`);
   });
 
-  const totalCharge = serviceLines.reduce((sum: number, l: any) => sum + l.charge_amount, 0);
-
-  return {
-    practice: {
-      name: practice.name || '',
-      address: practice.address || '',
-      city: practice.city || '',
-      state: practice.state || '',
-      zip: practice.zip || '',
-      phone: practice.phone || '',
-      npi: practice.npi || '',
-      tax_id: practice.tax_id || '',
-      taxonomy_code: practice.taxonomy_code || '',
-    },
-    client: {
-      id: client.id,
-      first_name: client.first_name || '',
-      last_name: client.last_name || '',
-      dob: client.dob || '',
-      gender: client.gender || '',
-      address: client.address || '',
-      city: client.city || '',
-      state: client.state || '',
-      zip: client.zip || '',
-      phone: client.phone || '',
-      insurance_payer: client.insurance_payer || '',
-      insurance_payer_id: client.insurance_payer_id || '',
-      insurance_member_id: client.insurance_member_id || '',
-      insurance_group: client.insurance_group || '',
-      subscriber_relationship: client.subscriber_relationship || '18',
-      subscriber_first_name: client.subscriber_first_name || '',
-      subscriber_last_name: client.subscriber_last_name || '',
-      subscriber_dob: client.subscriber_dob || '',
-      primary_dx_code: client.primary_dx_code || '',
-      secondary_dx: client.secondary_dx || '[]',
-      onset_date: client.onset_date || '',
-      onset_qualifier: client.onset_qualifier || '',
-      referring_physician: client.referring_physician || '',
-      referring_npi: client.referring_npi || '',
-      referring_physician_qualifier: client.referring_physician_qualifier || '',
-      prior_auth_number: client.prior_auth_number || '',
-      claim_accept_assignment: client.claim_accept_assignment || 'Y',
-      employment_related: client.employment_related || 'N',
-      auto_accident: client.auto_accident || 'N',
-      auto_accident_state: client.auto_accident_state || '',
-      other_accident: client.other_accident || 'N',
-    },
-    claim: {
-      id: claimId,
-      claim_number: claimNumber,
-      total_charge: totalCharge,
-    },
-    serviceLines,
-    clearinghouseConfig: {
-      submitterId,
-      receiverId,
-    },
-  };
+  // Everything from ST up to and including this line
+  seg('SE', out.length - 2 + 1, '0001');
+  seg('GE', 1, Number(control));
+  seg('IEA', 1, control);
+  return out.join('\n');
 }

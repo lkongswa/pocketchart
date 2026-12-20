@@ -117,8 +117,8 @@ export default function FaxInbox({ inbox, onRefresh, onMatchToClient, onSaveToCh
 
   return (
     <div>
-      <div className="flex items-center justify-between mb-4">
-        <h3 className="text-sm font-medium text-[var(--color-text)]">
+      <div className="card-head justify-between -mx-4 -mt-4 mb-4">
+        <h3>
           Received Faxes ({inbox.length})
         </h3>
         <button

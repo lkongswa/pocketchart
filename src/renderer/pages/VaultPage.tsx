@@ -274,7 +274,7 @@ export default function VaultPage() {
       {/* Edit Form */}
       {editingDoc && (
         <div className="card p-5 mb-6 space-y-4 border-[var(--color-primary)]/40">
-          <div className="flex items-center justify-between">
+          <div className="card-head flex items-center justify-between">
             <h3 className="section-title">Edit Document</h3>
             <span className="text-xs text-[var(--color-text-secondary)] truncate max-w-[50%]" title={editingDoc.original_name}>
               <FileText size={12} className="inline mr-1" />{editingDoc.original_name || editingDoc.filename}
@@ -325,7 +325,7 @@ export default function VaultPage() {
       {/* Upload Form */}
       {showUpload && (
         <div className="card p-5 mb-6 space-y-4">
-          <h3 className="section-title">Upload New Document</h3>
+          <h3 className="card-head section-title">Upload New Document</h3>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="label">Document Type *</label>

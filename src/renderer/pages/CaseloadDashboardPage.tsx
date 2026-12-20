@@ -49,7 +49,7 @@ export default function CaseloadDashboardPage() {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Today's Appointments */}
           <div className="card p-5">
-            <h3 className="section-title flex items-center gap-2 mb-3">
+            <h3 className="card-head section-title flex items-center gap-2 mb-3">
               <Calendar size={16} className="text-[var(--color-primary)]" />
               Today's Appointments ({data.todayAppointments.length})
             </h3>
@@ -82,7 +82,7 @@ export default function CaseloadDashboardPage() {
 
           {/* Unsigned Notes */}
           <div className="card p-5">
-            <h3 className="section-title flex items-center gap-2 mb-3">
+            <h3 className="card-head section-title flex items-center gap-2 mb-3">
               <FileText size={16} className="text-amber-500" />
               Unsigned Notes ({data.unsignedNotes.length})
             </h3>
@@ -111,7 +111,7 @@ export default function CaseloadDashboardPage() {
 
           {/* Compliance Alerts */}
           <div className="card p-5">
-            <h3 className="section-title flex items-center gap-2 mb-3">
+            <h3 className="card-head section-title flex items-center gap-2 mb-3">
               <AlertTriangle size={16} className="text-red-500" />
               Compliance Alerts ({data.complianceAlerts.length})
             </h3>
@@ -138,7 +138,7 @@ export default function CaseloadDashboardPage() {
 
           {/* Expiring Credentials */}
           <div className="card p-5">
-            <h3 className="section-title flex items-center gap-2 mb-3">
+            <h3 className="card-head section-title flex items-center gap-2 mb-3">
               <Shield size={16} className="text-amber-500" />
               Expiring Credentials ({data.expiringCredentials.length})
             </h3>
@@ -164,7 +164,7 @@ export default function CaseloadDashboardPage() {
 
           {/* Outstanding Invoices */}
           <div className="card p-5">
-            <h3 className="section-title flex items-center gap-2 mb-3">
+            <h3 className="card-head section-title flex items-center gap-2 mb-3">
               <CreditCard size={16} className="text-green-500" />
               Outstanding Invoices ({data.outstandingInvoices.length})
             </h3>
@@ -193,7 +193,7 @@ export default function CaseloadDashboardPage() {
 
           {/* Expiring Physician Orders */}
           <div className="card p-5">
-            <h3 className="section-title flex items-center gap-2 mb-3">
+            <h3 className="card-head section-title flex items-center gap-2 mb-3">
               <Clock size={16} className="text-purple-500" />
               Expiring Physician Orders ({data.expiringOrders.length})
             </h3>

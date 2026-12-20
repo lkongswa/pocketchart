@@ -170,7 +170,7 @@ export default function IntakeFormsPage() {
   };
 
   return (
-    <div className="page-container flex flex-col" style={{ height: 'calc(100vh - 64px)' }}>
+    <div className="p-8 flex flex-col" style={{ height: 'calc(100vh - 64px)' }}>
       {/* Header */}
       <div className="flex items-center justify-between mb-4 shrink-0">
         <div>

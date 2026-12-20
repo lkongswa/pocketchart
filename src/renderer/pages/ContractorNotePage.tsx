@@ -670,7 +670,7 @@ const ContractorNotePage: React.FC = () => {
     const datalistId = `${opts.kind}-timeframes`;
     return (
       <div className="card p-4" key={opts.kind}>
-        <div className="flex items-center gap-2 mb-3">
+        <div className="card-head flex items-center gap-2 mb-3">
           <span className="w-6 h-6 rounded-full bg-violet-100 flex items-center justify-center text-violet-600">
             <Target size={13} />
           </span>
@@ -1000,7 +1000,7 @@ const ContractorNotePage: React.FC = () => {
       {isEval && (
         <div className="space-y-4 mb-4">
           <div className="card p-4">
-            <div className="flex items-center gap-2 mb-2">
+            <div className="card-head flex items-center gap-2 mb-2">
               <span className="w-6 h-6 rounded-full bg-violet-100 flex items-center justify-center text-violet-600">
                 <ClipboardList size={13} />
               </span>
@@ -1015,7 +1015,7 @@ const ContractorNotePage: React.FC = () => {
             />
           </div>
           <div className="card p-4">
-            <div className="flex items-center gap-2 mb-2">
+            <div className="card-head flex items-center gap-2 mb-2">
               <span className="w-6 h-6 rounded-full bg-violet-100 flex items-center justify-center text-violet-600">
                 <Stethoscope size={13} />
               </span>
@@ -1170,7 +1170,7 @@ const ContractorNotePage: React.FC = () => {
 
           {/* Final Goal Status — one status per goal entered above */}
           <div className="card p-4 border-l-4 border-l-amber-400 bg-amber-50/30">
-            <div className="flex items-center gap-2 mb-3">
+            <div className="card-head flex items-center gap-2 mb-3">
               <span className="w-6 h-6 rounded-full bg-amber-100 flex items-center justify-center text-amber-600">
                 <Target size={13} />
               </span>
@@ -1205,7 +1205,7 @@ const ContractorNotePage: React.FC = () => {
 
           {/* Discharge narrative */}
           <div className="card p-4 border-l-4 border-l-amber-400 bg-amber-50/30">
-            <div className="flex items-center gap-2 mb-2">
+            <div className="card-head flex items-center gap-2 mb-2">
               <span className="w-6 h-6 rounded-full bg-amber-100 flex items-center justify-center text-amber-600">
                 <FileText size={13} />
               </span>
@@ -1222,7 +1222,7 @@ const ContractorNotePage: React.FC = () => {
 
           {/* Recommendations */}
           <div className="card p-4 border-l-4 border-l-amber-400 bg-amber-50/30">
-            <div className="flex items-center gap-2 mb-3">
+            <div className="card-head flex items-center gap-2 mb-3">
               <span className="w-6 h-6 rounded-full bg-amber-100 flex items-center justify-center text-amber-600">
                 <ClipboardList size={13} />
               </span>
@@ -1279,7 +1279,7 @@ const ContractorNotePage: React.FC = () => {
           return (
           <React.Fragment key={field}>
           <div className="card p-4">
-            <div className="flex items-center gap-2 mb-2">
+            <div className="card-head flex items-center gap-2 mb-2">
               <span className="w-6 h-6 rounded-full bg-[var(--color-primary)]/10 flex items-center justify-center text-[11px] font-bold text-[var(--color-primary)]">
                 {field[0].toUpperCase()}
               </span>
@@ -1341,7 +1341,7 @@ const ContractorNotePage: React.FC = () => {
             };
             return (
             <div className="card p-4">
-              <div className="flex items-center gap-2 mb-1">
+              <div className="card-head flex items-center gap-2 mb-1">
                 <span className="w-6 h-6 rounded-full bg-violet-100 flex items-center justify-center text-violet-600">
                   <Target size={13} />
                 </span>

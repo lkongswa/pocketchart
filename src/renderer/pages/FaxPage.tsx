@@ -33,7 +33,7 @@ export default function FaxPage() {
 
   return (
     <ProFeatureGate feature="fax" lockedMessage="Activate PocketChart to send and receive faxes, manage your fax inbox, and fax documents directly from patient charts.">
-    <div className="page-container">
+    <div className="p-8">
       {/* Header */}
       <div className="flex items-center justify-between mb-6">
         <div className="flex items-center gap-3">
@@ -72,7 +72,7 @@ export default function FaxPage() {
       )}
 
       {/* Tab bar */}
-      <div className="flex items-center gap-1 bg-gray-100 rounded-lg p-1 mb-6">
+      <div className="flex items-center gap-1 seg p-1 mb-6">
         {tabs.map((tab) => (
           <button
             key={tab.id}

@@ -1,7 +1,5 @@
 import React, { useState } from 'react';
 import { ChevronRight } from 'lucide-react';
-import { sectionColorMap } from '../utils/sectionColors';
-import type { SectionColor } from '../utils/sectionColors';
 
 /**
  * StoryBar — the quiet "story bar" primitive for the redesigned client chart.
@@ -42,9 +40,7 @@ interface StoryBarProps {
   stats?: StoryStat[];
   /** right-aligned action (e.g. "+ Note") — clicking it does NOT toggle the bar */
   action?: React.ReactNode;
-  /** section identity color — colored left border + tinted, icon-tinted title row */
-  color?: SectionColor;
-  /** Lucide icon shown before the title (tinted with `color`) */
+  /** Lucide icon shown before the title */
   icon?: React.ReactNode;
   /** uncontrolled initial state (default collapsed) */
   defaultExpanded?: boolean;
@@ -58,7 +54,6 @@ export default function StoryBar({
   title,
   stats,
   action,
-  color,
   icon,
   defaultExpanded = false,
   expanded: controlled,
@@ -74,11 +69,9 @@ export default function StoryBar({
     onToggle?.(next);
   };
 
-  const scheme = color ? sectionColorMap[color] : null;
-
   return (
-    <div className={`card overflow-hidden ${scheme ? `border-l-4 ${scheme.border}` : ''}`}>
-      <div className={`w-full flex items-center gap-2.5 px-4 py-3 ${scheme ? scheme.bg : ''}`}>
+    <div className="card overflow-hidden">
+      <div className={`card-head ${open ? '' : 'is-closed'}`}>
         <button
           type="button"
           className="flex items-center gap-2.5 flex-1 min-w-0 text-left"
@@ -87,10 +80,10 @@ export default function StoryBar({
         >
           <ChevronRight
             size={15}
-            className={`shrink-0 text-[var(--color-text-secondary)] transition-transform duration-150 ${open ? 'rotate-90' : ''}`}
+            className={`shrink-0 opacity-80 transition-transform duration-150 ${open ? 'rotate-90' : ''}`}
           />
-          {icon && <span className={`shrink-0 ${scheme ? scheme.icon : 'text-[var(--color-text-secondary)]'}`}>{icon}</span>}
-          <span className="font-semibold text-[var(--color-text)] shrink-0">{title}</span>
+          {icon && <span className="shrink-0 opacity-90">{icon}</span>}
+          <span className="shrink-0">{title}</span>
           {stats && stats.length > 0 && (
             <span className="flex items-center gap-1.5 flex-wrap min-w-0">
               {stats.map((s, i) => (
@@ -101,7 +94,7 @@ export default function StoryBar({
         </button>
         {action && <div className="shrink-0 ml-auto">{action}</div>}
       </div>
-      {open && <div className="border-t border-[var(--color-border)]">{children}</div>}
+      {open && <div>{children}</div>}
     </div>
   );
 }

@@ -106,7 +106,7 @@ export default function YearEndSummaryPage() {
           {/* Revenue by Entity */}
           {data.revenueByEntity.length > 0 && (
             <div className="card p-5">
-              <h3 className="section-title mb-3">Revenue by Contracted Agency</h3>
+              <h3 className="card-head section-title mb-3">Revenue by Contracted Agency</h3>
               <div className="card overflow-hidden">
                 <table className="w-full">
                   <thead>
@@ -135,7 +135,7 @@ export default function YearEndSummaryPage() {
 
           {/* Mileage Summary */}
           <div className="card p-5">
-            <h3 className="section-title flex items-center gap-2 mb-3">
+            <h3 className="card-head section-title flex items-center gap-2 mb-3">
               <Car size={16} className="text-[var(--color-primary)]" />
               Mileage Summary
             </h3>
@@ -158,7 +158,7 @@ export default function YearEndSummaryPage() {
           {/* Visits by Entity */}
           {data.visitsByEntity.length > 0 && (
             <div className="card p-5">
-              <h3 className="section-title mb-3">Visits by Contracted Agency</h3>
+              <h3 className="card-head section-title mb-3">Visits by Contracted Agency</h3>
               <div className="space-y-2">
                 {data.visitsByEntity.map((entry) => (
                   <div key={entry.entity_id} className="flex items-center justify-between p-2 rounded-lg bg-[var(--color-bg)]">

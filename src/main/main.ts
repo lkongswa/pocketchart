@@ -32,7 +32,7 @@ import { allTimeSegments, totalSegmentMinutes } from '../shared/timeSegments';
 import { listUnbilledSessions } from './unbilledSessions';
 import { buildBillingOverview } from './billingOverview';
 import { loadPricingContext, priceVisits, restoreDiscountUse } from './invoicePricing';
-import {
+import { applyClaimNews,
   SQL_NOTE_CLAIM_COLUMNS, SQL_NOTE_ON_CLAIM_FORM, SQL_NOTE_ON_LIVE_CLAIM, SQL_NOTE_SIGNED, answerClaim, claimNoteIds, createClaim, fixDeniedClaim, invoicePatientShare, markClaimSent, refreshClaim, trackClaimForm, undoClaim,
 } from './billingClaims';
 import type { ClaimAnswer, ClaimMethod } from '../shared/billingOverview';
@@ -48,10 +48,10 @@ import { FaxRouter, matchFaxToClient, normalizeFaxNumber, receivedFaxName, type 
 import { MessagingRouter, sendDueReminders, sendReminderForAppointment, DEFAULT_REMINDER_TEMPLATES, DEFAULT_INVOICE_EMAIL_TEMPLATE, mergeInvoiceTemplate, buildInvoiceEmailHtml, DEFAULT_INTAKE_EMAIL_TEMPLATE, mergeIntakeTemplate, buildIntakeEmailHtml, buildDocumentsEmailHtml, type EmailProviderType, type SmsProviderType } from './messaging';
 import { NOTE_FORMAT_SECTIONS, DISCHARGE_REASON_LABELS, DISCHARGE_GOAL_STATUS_LABELS, DISCHARGE_RECOMMENDATION_LABELS, INVOICE_COLUMNS, ENTITY_INVOICE_DEFAULT_COLUMNS, CLIENT_INVOICE_DEFAULT_COLUMNS, parseInvoiceColumns, entityInvoiceColumns, clientCcList, LOCATION_TAG_COLOR_COUNT } from '../shared/types';
 import type { InvoiceColumnKey } from '../shared/types';
-import { ClearinghouseRouter, type ClearinghouseProviderType } from './clearinghouse';
+import { ClearinghouseRouter } from './clearinghouse';
 import { interpretLicenseValidation, isInconclusiveLicenseCheck, type LicenseValidationResult } from './licenseValidation';
 import { activatePolarLicense, deactivatePolarLicense, getPolarActivationLimit, licenseProviderForKey, validatePolarLicense } from './polarLicense';
-import { generate837P, assemble837PInput } from './edi837Generator';
+import { buildClaim837, claim837Problems } from './edi837Generator';
 
 // ── Secure Storage Helpers ──
 // Uses Electron's safeStorage API which leverages OS credential storage:
@@ -1103,7 +1103,7 @@ function registerIpcHandlers() {
   // ── Clearinghouse Router (multi-provider abstraction) ──
   const clearinghouseRouter = new ClearinghouseRouter();
   try {
-    clearinghouseRouter.initialize(db, decryptSecure, encryptSecure);
+    clearinghouseRouter.initialize(db, decryptSecure);
   } catch (err) {
     console.error('[ClearinghouseRouter] Failed to initialize (non-fatal):', err);
   }
@@ -6898,9 +6898,8 @@ function registerIpcHandlers() {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   };
   // Claim.MD is the only clearinghouse that can really send today; the others are placeholders.
-  const canSendElectronically = (): boolean => clearinghouseRouter.isConfigured() && clearinghouseRouter.getProviderType() === 'claimmd';
 
-  safeHandle('billing:getOverview', () => buildBillingOverview(db, localToday(), canSendElectronically()));
+  safeHandle('billing:getOverview', () => buildBillingOverview(db, localToday(), clearinghouseRouter.isConfigured(), clearinghouseRouter.isConfigured() && clearinghouseRouter.getProvider().testAccount));
 
   // 'cash': the patient will pay by cash or check. null: not decided.
   safeHandle('billing:setCollectBy', (_event, invoiceId: number, by: 'cash' | null) => {
@@ -7706,33 +7705,26 @@ function registerIpcHandlers() {
     const practice = db.prepare('SELECT * FROM practice LIMIT 1').get() as any;
     if (!practice) throw new Error('Practice not configured');
 
-    // Fetch notes linked through claim_lines
-    const claimLines = db.prepare('SELECT * FROM claim_lines WHERE claim_id = ? ORDER BY line_number').all(claimId) as any[];
-    const noteIds = claimLines.map((l: any) => l.note_id).filter(Boolean);
+    const noteIds = claimNoteIds(db, claimId);
     const notes = noteIds.length > 0
-      ? db.prepare(`SELECT * FROM notes WHERE id IN (${noteIds.map(() => '?').join(',')}) ORDER BY date_of_service`).all(...noteIds) as any[]
+      ? db.prepare(`SELECT * FROM notes WHERE id IN (${noteIds.map(() => '?').join(',')}) AND deleted_at IS NULL AND ${NOT_PRIVATE_PAY} ORDER BY date_of_service, id`).all(...noteIds) as any[]
       : [];
 
-    // Get control number from settings (increment per 837P generation)
+    const params = {
+      client, practice, notes, claimNumber: claim.claim_number, ...getClaimExtras(),
+      // A claim the insurance already answered goes back as a replacement for the one it has.
+      replacesPayerClaim: claim.correction_notes ? claim.payer_claim_number || '' : '',
+    };
+    const problems = claim837Problems(params);
+    if (problems.length > 0) throw new Error(problems.join(' '));
+
+    // Every file gets the next number
     const settingsRow = db.prepare("SELECT value FROM settings WHERE key = 'edi_control_number'").get() as any;
     let controlNumber = settingsRow ? parseInt(settingsRow.value, 10) || 1 : 1;
-
-    // Assemble 837P input
-    const submitterId = practice.npi || '';
-    const receiverId = client.insurance_payer_id || '';
-
-    const ediInput = assemble837PInput({
-      client,
-      practice,
-      notes,
-      claimNumber: claim.claim_number,
-      claimId: Number(claimId),
-      submitterId,
-      receiverId,
-    });
-
-    // Generate EDI content
-    const ediContent = generate837P(ediInput, controlNumber);
+    const envelope = clearinghouseRouter.isConfigured()
+      ? clearinghouseRouter.getProvider().envelope
+      : { senderId: practice.npi || '', receiverId: client.insurance_payer_id || '', receiverName: client.insurance_payer || '' };
+    const ediContent = buildClaim837(params, envelope, controlNumber);
 
     // Store EDI content and update status
     db.prepare(`
@@ -7795,7 +7787,12 @@ function registerIpcHandlers() {
     requireTier('pro');
     const files = claimIds.map((id) => {
       refreshClaim(db, id);
-      const { ediContent, claimNumber } = build837(id);
+      let built: { ediContent: string; claimNumber: string };
+      try { built = build837(id); } catch (err: any) {
+        const who = db.prepare("SELECT cl.first_name || ' ' || cl.last_name AS name FROM claims c JOIN clients cl ON cl.id = c.client_id WHERE c.id = ?").get(id) as any;
+        throw new Error(`${who?.name || 'This claim'}: ${err?.message || err}`);
+      }
+      const { ediContent, claimNumber } = built;
       return { id, name: `Claim_${claimNumber}.837`, ediContent };
     });
     if (files.length === 1) {
@@ -7817,14 +7814,30 @@ function registerIpcHandlers() {
   });
 
   // Sends through the clearinghouse. The claim only moves to Sent when the clearinghouse takes it.
+  const sendingNow = new Set<number>();
   safeHandle('claims:submitElectronic', async (_event, claimId: number) => {
     requireTier('pro');
-    if (!canSendElectronically()) throw new Error('PocketChart isn’t connected to a clearinghouse yet.');
-    refreshClaim(db, claimId);
-    const { ediContent } = build837(claimId);
-    const result = await clearinghouseRouter.getProvider().submitClaim(ediContent);
-    if (result.success) claimLog('claim_submitted', markClaimSent(db, claimId, 'edi', result.clearinghouseClaimId), { clearinghouseClaimId: result.clearinghouseClaimId });
-    return { success: result.success, message: result.message };
+    const provider = clearinghouseRouter.getProvider();
+    if (sendingNow.has(claimId)) throw new Error('This claim is already being sent.');
+    sendingNow.add(claimId);
+    try {
+      const before = db.prepare('SELECT status FROM claims WHERE id = ? AND deleted_at IS NULL').get(claimId) as any;
+      if (!before) throw new Error('That claim no longer exists.');
+      if (!['draft', 'ready', 'validated'].includes(before.status || 'draft')) throw new Error('This claim was already sent.');
+      refreshClaim(db, claimId);
+      const { ediContent, claimNumber } = build837(claimId);
+      const result = await provider.submitClaim(ediContent, claimNumber);
+      if (result.success) claimLog('claim_submitted', markClaimSent(db, claimId, 'edi', result.clearinghouseClaimId), { clearinghouseClaimId: result.clearinghouseClaimId, testAccount: provider.testAccount });
+      return { success: result.success, message: result.message };
+    } finally { sendingNow.delete(claimId); }
+  });
+
+  // Asks the clearinghouse what it and the insurances have said since last time.
+  safeHandle('claims:checkAnswers', async () => {
+    requireTier('pro');
+    const changed = await clearinghouseRouter.collectAnswers(db, (news) => applyClaimNews(db, news.claims));
+    for (const c of [...changed.accepted, ...changed.rejected]) claimLog('claim_status_set', c, { status: c.status, from: 'clearinghouse' });
+    return { accepted: changed.accepted.length, rejected: changed.rejected.length };
   });
 
   safeHandle('claims:answer', (_event, claimId: number, answer: ClaimAnswer) => {
@@ -7848,84 +7861,31 @@ function registerIpcHandlers() {
     return true;
   });
 
-  // ── Clearinghouse (Provider-Agnostic) ──
+  // ── Clearinghouse ──
 
-  // Provider management (mirrors fax provider pattern)
-  safeHandle('clearinghouse:setProvider', (_event, type: ClearinghouseProviderType, credentials: Record<string, string>) => {
+  safeHandle('clearinghouse:connect', async (_event, type: string, credentials: Record<string, string>) => {
     requireTier('pro');
-    clearinghouseRouter.setProvider(type, credentials, db, encryptSecure);
-    auditLog({ actionType: 'clearinghouse_provider_set', entityType: 'settings', entityId: 0, detail: { provider: type } });
-    return true;
-  });
-
-  safeHandle('clearinghouse:getProviderStatus', () => {
-    return {
-      configured: clearinghouseRouter.isConfigured(),
-      provider: clearinghouseRouter.getProviderType(),
-    };
-  });
-
-  safeHandle('clearinghouse:testProvider', async () => {
-    requireTier('pro');
-    const result = await clearinghouseRouter.testConnection();
-    auditLog({ actionType: 'clearinghouse_connection_test', entityType: 'settings', entityId: 0, detail: { success: result.success, message: result.message } });
+    const result = await clearinghouseRouter.connect(type, credentials, db, encryptSecure);
+    auditLog({ actionType: 'clearinghouse_connection_test', entityType: 'settings', entityId: 0, detail: { provider: type, success: result.success } });
     return result;
   });
 
-  safeHandle('clearinghouse:removeProvider', () => {
+  safeHandle('clearinghouse:getStatus', () => {
+    const provider = clearinghouseRouter.isConfigured() ? clearinghouseRouter.getProvider() : null;
+    return { connected: !!provider, testAccount: !!provider?.testAccount, accountNumber: provider?.envelope.senderId || '' };
+  });
+
+  safeHandle('clearinghouse:disconnect', () => {
     requireTier('pro');
-    clearinghouseRouter.removeProvider(db);
+    clearinghouseRouter.disconnect(db);
     auditLog({ actionType: 'clearinghouse_provider_removed', entityType: 'settings', entityId: 0, detail: {} });
     return true;
   });
 
-  // Operations (routed through active provider)
-  safeHandle('clearinghouse:getPayerList', async () => {
+  safeHandle('clearinghouse:findPayers', async (_event, name: string) => {
     requireTier('pro');
-    return clearinghouseRouter.getProvider().getPayerList();
-  });
-
-  safeHandle('clearinghouse:checkEnrollment', async (_event, payerId: string) => {
-    requireTier('pro');
-    return clearinghouseRouter.getProvider().checkEnrollmentStatus(payerId);
-  });
-
-  safeHandle('clearinghouse:submitClaim', async (_event, claimId: number) => {
-    requireTier('pro');
-    const claim = db.prepare('SELECT * FROM claims WHERE id = ? AND deleted_at IS NULL').get(claimId) as any;
-    if (!claim) throw new Error('Claim not found');
-    if (!claim.edi_837_content) throw new Error('No EDI content generated. Generate 837P first.');
-
-    const result = await clearinghouseRouter.getProvider().submitClaim(claim.edi_837_content);
-
-    if (result.success) {
-      db.prepare(`
-        UPDATE claims SET status = 'submitted', submitted_at = CURRENT_TIMESTAMP, clearinghouse_claim_id = ?, updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `).run(result.clearinghouseClaimId || '', claimId);
-      auditLog({ actionType: 'claim_submitted', entityType: 'claim', entityId: claimId, clientId: claim.client_id, detail: { claimNumber: claim.claim_number, clearinghouseClaimId: result.clearinghouseClaimId } });
-    }
-
-    return result;
-  });
-
-  safeHandle('clearinghouse:checkClaimStatus', async (_event, claimId: number) => {
-    requireTier('pro');
-    const claim = db.prepare('SELECT * FROM claims WHERE id = ? AND deleted_at IS NULL').get(claimId) as any;
-    if (!claim) throw new Error('Claim not found');
-    if (!claim.clearinghouse_claim_id) throw new Error('Claim has not been submitted to clearinghouse');
-    return clearinghouseRouter.getProvider().checkClaimStatus(claim.clearinghouse_claim_id);
-  });
-
-  safeHandle('clearinghouse:checkEligibility', async (_event, _clientId: number) => {
-    requireTier('pro');
-    // 270 eligibility generator not yet implemented — placeholder
-    return { success: false, message: 'Eligibility checking via EDI 270/271 is not yet implemented. Coming soon.' };
-  });
-
-  safeHandle('clearinghouse:getRemittance', async (_event, startDate: string, endDate: string) => {
-    requireTier('pro');
-    return clearinghouseRouter.getProvider().getRemittances(startDate, endDate);
+    if (String(name || '').trim().length < 2) throw new Error('Type at least 2 letters of the insurance name.');
+    return clearinghouseRouter.getProvider().findPayers(String(name).trim());
   });
 
   // ── Eligibility Checks ──
@@ -8062,7 +8022,9 @@ function registerIpcHandlers() {
     const countRow = db.prepare('SELECT COUNT(*) as total FROM audit_log' + whereClause).get(...params) as any;
     const total = countRow?.total || 0;
 
-    let query = 'SELECT * FROM audit_log' + whereClause + ' ORDER BY created_at DESC';
+    let query = `SELECT audit_log.*,
+        (SELECT TRIM(COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, '')) FROM clients c WHERE c.id = audit_log.client_id) AS client_name
+      FROM audit_log` + whereClause + ' ORDER BY created_at DESC, id DESC';
 
     const limit = filters?.limit || 50;
     query += ' LIMIT ?';

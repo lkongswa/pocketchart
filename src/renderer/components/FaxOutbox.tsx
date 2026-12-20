@@ -31,8 +31,8 @@ export default function FaxOutbox({ outbox, onRefresh, loading }: FaxOutboxProps
 
   return (
     <div>
-      <div className="flex items-center justify-between mb-4">
-        <h3 className="text-sm font-medium text-[var(--color-text)]">
+      <div className="card-head justify-between -mx-4 -mt-4 mb-4">
+        <h3>
           Sent Faxes ({outbox.length})
         </h3>
         <button

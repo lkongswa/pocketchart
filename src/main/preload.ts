@@ -426,6 +426,7 @@ const api = {
     saveFiles: (claimIds: number[]) => ipcRenderer.invoke('claims:saveFiles', claimIds),
     markSent: (claimIds: number[], method: string) => ipcRenderer.invoke('claims:markSent', claimIds, method),
     submitElectronic: (claimId: number) => ipcRenderer.invoke('claims:submitElectronic', claimId),
+    checkAnswers: () => ipcRenderer.invoke('claims:checkAnswers'),
     answer: (claimId: number, answer: any) => ipcRenderer.invoke('claims:answer', claimId, answer),
     fixDenied: (claimId: number, fix: any) => ipcRenderer.invoke('claims:fixDenied', claimId, fix),
     undo: (claimId: number) => ipcRenderer.invoke('claims:undo', claimId),
@@ -440,20 +441,12 @@ const api = {
     delete: (id: number) => ipcRenderer.invoke('payers:delete', id),
   },
 
-  // V3 Insurance - Clearinghouse (provider-agnostic)
+  // Clearinghouse
   clearinghouse: {
-    // Provider management
-    setProvider: (type: string, credentials: Record<string, string>) => ipcRenderer.invoke('clearinghouse:setProvider', type, credentials),
-    getProviderStatus: () => ipcRenderer.invoke('clearinghouse:getProviderStatus'),
-    testProvider: () => ipcRenderer.invoke('clearinghouse:testProvider'),
-    removeProvider: () => ipcRenderer.invoke('clearinghouse:removeProvider'),
-    // Operations
-    getPayerList: () => ipcRenderer.invoke('clearinghouse:getPayerList'),
-    checkEnrollment: (payerId: string) => ipcRenderer.invoke('clearinghouse:checkEnrollment', payerId),
-    submitClaim: (claimId: number) => ipcRenderer.invoke('clearinghouse:submitClaim', claimId),
-    checkClaimStatus: (claimId: number) => ipcRenderer.invoke('clearinghouse:checkClaimStatus', claimId),
-    checkEligibility: (clientId: number) => ipcRenderer.invoke('clearinghouse:checkEligibility', clientId),
-    getRemittance: (startDate: string, endDate: string) => ipcRenderer.invoke('clearinghouse:getRemittance', startDate, endDate),
+    connect: (type: string, credentials: Record<string, string>) => ipcRenderer.invoke('clearinghouse:connect', type, credentials),
+    getStatus: () => ipcRenderer.invoke('clearinghouse:getStatus'),
+    disconnect: () => ipcRenderer.invoke('clearinghouse:disconnect'),
+    findPayers: (name: string) => ipcRenderer.invoke('clearinghouse:findPayers', name),
   },
 
   // V3 Insurance - Eligibility Checks

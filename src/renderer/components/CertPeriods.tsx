@@ -77,8 +77,8 @@ export default function CertPeriods<E extends CertListEval>({
 
   return (
     <div data-cert-periods>
-      <div className="flex items-center justify-between mb-1.5 min-h-[26px]">
-        <div className="text-xs font-semibold uppercase tracking-wide text-[var(--color-text-secondary)] flex items-center gap-1.5">
+      <div className="sub-head mb-1.5">
+        <div className="uppercase tracking-wide flex items-center gap-1.5">
           <Shield size={13} className="text-teal-500" /> {hideEvalId != null ? 'Past cert periods' : 'Cert periods'}
         </div>
         <div className="flex items-center gap-1">

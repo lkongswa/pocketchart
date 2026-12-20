@@ -54,10 +54,10 @@ function loadPrefs(): Prefs {
   }
 }
 
-const SECTIONS: Array<{ key: NoteSection; title: string; hint: string; color: string }> = [
-  { key: 'due', title: 'Due', hint: 'nothing written yet', color: '#f59e0b' },
-  { key: 'draft', title: 'Drafts / saved', hint: 'started, not signed', color: '#3b82f6' },
-  { key: 'signed', title: 'Signed', hint: '', color: '#34d399' },
+const SECTIONS: Array<{ key: NoteSection; title: string; hint: string }> = [
+  { key: 'due', title: 'Due', hint: 'nothing written yet' },
+  { key: 'draft', title: 'Drafts / saved', hint: 'started, not signed' },
+  { key: 'signed', title: 'Signed', hint: '' },
 ];
 
 const SORT_COLUMNS: Array<{ key: SortColumn; label: string }> = [
@@ -357,8 +357,7 @@ export default function DocumentationPage() {
                   <div className="docv-empty">{q ? 'Nothing matches your search.' : 'Nothing here. All caught up!'}</div>
                 ) : sections.map((sec) => (sec.list.length === 0 && sec.olderLeft === 0 ? null : (
                   <React.Fragment key={sec.key}>
-                    <div className="docv-qsec">
-                      <span className="dot" style={{ background: sec.color }} />
+                    <div className={`docv-qsec s-${sec.key}`}>
                       {sec.title}
                       <span className="ct">{sec.list.length}</span>
                       <span className="hint">{sec.key === 'signed' ? signedHint : sec.hint}</span>

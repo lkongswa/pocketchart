@@ -72,7 +72,7 @@ const ContractorPatientEditModal: React.FC<Props> = ({ patient, onClose, onSaved
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       <div className="absolute inset-0 bg-black/40" onClick={onClose} />
       <div className="relative bg-[var(--color-surface)] rounded-xl shadow-xl w-full max-w-md mx-4">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--color-border)]">
+        <div className="card-head modal-head flex items-center justify-between px-5 py-4 border-b border-[var(--color-border)]">
           <div className="flex items-center gap-2">
             <User size={18} className="text-purple-600" />
             <h3 className="text-base font-semibold text-[var(--color-text)]">Edit Patient</h3>

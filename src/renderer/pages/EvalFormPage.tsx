@@ -820,7 +820,7 @@ const RehabPotentialSection = React.memo(function RehabPotentialSection({
 
   return (
     <div className="card p-6 mb-6">
-      <h2 className="section-title">
+      <h2 className="card-head section-title">
         {evalType === 'reassessment'
           ? 'Rehabilitation Potential / Justification for Continued Services'
           : 'Rehabilitation Potential / Medical Necessity'}

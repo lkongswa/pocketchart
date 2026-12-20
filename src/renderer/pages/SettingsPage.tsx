@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { useLocation } from 'react-router-dom';
-import { Settings, Building2, User, Stethoscope, Info, Save, CheckCircle, Database, Download, FileSpreadsheet, HardDrive, FolderOpen, RotateCcw, Upload, Trash2, Image, Clock, AlertTriangle, AlertCircle, Shield, Lock, PenLine, BookOpen, ChevronDown, ShieldCheck, Key, Monitor, Loader2, DollarSign, Plus, Eye, EyeOff, KeyRound, Printer, Mail, MessageSquare, Bell, Receipt, RefreshCw, Sun, Moon, Palette, Type, Contrast } from 'lucide-react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { Settings, Building2, User, Stethoscope, Info, Save, CheckCircle, Database, Download, FileSpreadsheet, HardDrive, FolderOpen, RotateCcw, Upload, Trash2, Image, Clock, AlertTriangle, AlertCircle, Shield, Lock, PenLine, BookOpen, ChevronDown, ChevronRight, ShieldCheck, Key, Monitor, Loader2, DollarSign, Plus, Eye, EyeOff, KeyRound, Printer, Mail, MessageSquare, Bell, Receipt, RefreshCw, Sun, Moon, Palette, Type, Contrast } from 'lucide-react';
 import type { Practice, Discipline, NoteFormat, CloudDetectionResult, AppTier, FeeScheduleEntry, DiscountTemplate, DiscountType } from '../../shared/types';
 import FeeScheduleTable from '../components/FeeScheduleTable';
 import { NOTE_FORMAT_LABELS, DISCIPLINE_DEFAULT_FORMAT, PURCHASE_URL } from '../../shared/types';
@@ -12,7 +12,7 @@ import RecoveryKeyCeremony from '../components/RecoveryKeyCeremony';
 import RestoreConfirmationModal from '../components/RestoreConfirmationModal';
 import ImportClientSelector from '../components/ImportClientSelector';
 import PhysicianDirectoryModal from '../components/PhysicianDirectoryModal';
-import AuditLogViewer from '../components/AuditLogViewer';
+import ClearinghouseSettings from '../components/ClearinghouseSettings';
 import { useSectionColor } from '../hooks/useSectionColor';
 import { useTier } from '../hooks/useTier';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
@@ -38,29 +38,39 @@ function CollapsibleSection({ icon, title, description, defaultOpen = false, isO
   const handleToggle = onToggle || (() => setInternalOpen((v) => !v));
 
   return (
-    <div className="card mb-4 overflow-hidden" id={sectionId}>
+    <div className={`card mb-4 overflow-hidden ${open ? 'is-open' : ''}`} id={sectionId}>
       <button
         type="button"
-        className="w-full flex items-center gap-3 px-6 py-4 text-left hover:bg-gray-50/50 transition-colors cursor-pointer"
+        className={`card-head px-6 ${open ? '' : 'is-closed'}`}
         onClick={handleToggle}
       >
-        <div className="text-[var(--color-primary)]">{icon}</div>
+        <span className="ic">{icon}</span>
         <div className="flex-1 min-w-0">
-          <h2 className="text-sm font-semibold text-[var(--color-text)]">{title}</h2>
+          <h2>{title}</h2>
           {description && !open && (
             <p className="text-xs text-[var(--color-text-secondary)] mt-0.5 truncate">{description}</p>
           )}
         </div>
         <ChevronDown
-          className={`w-4 h-4 text-[var(--color-text-secondary)] transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
+          className={`w-4 h-4 transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
         />
       </button>
       {open && (
-        <div className="px-6 pb-6 border-t border-[var(--color-border)]">
+        <div className="px-6 pb-6">
           <div className="pt-4">{children}</div>
         </div>
       )}
     </div>
+  );
+}
+
+/** One shaded block of settings: a dark heading with its white cards inside. */
+function SettingsGroup({ icon, title, children }: { icon: React.ReactNode; title: string; children: React.ReactNode }) {
+  return (
+    <section className="set-group">
+      <h2>{icon}{title}</h2>
+      {children}
+    </section>
   );
 }
 
@@ -147,7 +157,7 @@ const FAX_PROVIDERS = {
     name: 'Phaxio (Sinch)',
     description: 'Developer-friendly fax API with modern REST/JSON interface. HIPAA compliant.',
     website: 'https://www.phaxio.com',
-    baaInfo: 'Sign BAA in the Phaxio/Sinch dashboard under Build > HIPAA settings.',
+    baaInfo: 'For accounts you already have with Phaxio. New sign-ups go to a newer Sinch service that does not work here. For a BAA, email compliance@phaxio.com with your Phaxio user ID.',
     fields: [
       { key: 'apiKey', label: 'API Key', type: 'text' as const, placeholder: 'Your Phaxio API key' },
       { key: 'apiSecret', label: 'API Secret', type: 'password' as const, placeholder: 'Your Phaxio API secret' },
@@ -176,47 +186,11 @@ const SMS_PROVIDERS = {
     name: 'Twilio',
     description: 'Programmable SMS for appointment reminders. HIPAA-eligible with a signed BAA.',
     website: 'https://www.twilio.com',
-    baaInfo: 'Request a BAA from Twilio (paid account) and enable HIPAA-eligible config before sending PHI. Keep message bodies free of clinical detail.',
+    baaInfo: 'Twilio signs a BAA only on its Security or Enterprise plan. Ask Twilio Sales. Keep messages free of clinical detail.',
     fields: [
       { key: 'accountSid', label: 'Account SID', type: 'text' as const, placeholder: 'ACxxxxxxxxxxxxxxxx', helpText: 'Twilio Console → Account Info.' },
       { key: 'authToken', label: 'Auth Token', type: 'password' as const, placeholder: 'Your Twilio auth token' },
       { key: 'fromNumber', label: 'From Number', type: 'text' as const, placeholder: '+15551234567', helpText: 'Your Twilio phone number in E.164 format.' },
-    ],
-  },
-};
-
-// Clearinghouse provider schemas for Settings UI — mirrors CLEARINGHOUSE_CREDENTIAL_SCHEMAS from main process
-interface ClearinghouseField { key: string; label: string; type: 'text' | 'password'; placeholder: string; helpText?: string; }
-interface ClearinghouseProviderInfo { name: string; description: string; website: string; pricingNote: string; fields: ClearinghouseField[]; }
-const CLEARINGHOUSE_PROVIDERS: Record<string, ClearinghouseProviderInfo> = {
-  claimmd: {
-    name: 'Claim.MD',
-    description: 'Developer-friendly REST API with per-claim pricing. Great for solo practices.',
-    website: 'https://www.claim.md',
-    pricingNote: 'Approximately $0.25–0.35 per claim. No monthly minimum.',
-    fields: [
-      { key: 'apiKey', label: 'API Key', type: 'password', placeholder: 'Your Claim.MD API key' },
-      { key: 'accountKey', label: 'Account Key (optional)', type: 'text', placeholder: 'Optional account key', helpText: 'Required if your account uses sub-accounts' },
-    ],
-  },
-  availity: {
-    name: 'Availity',
-    description: 'Largest US clearinghouse. Enterprise-focused with broad payer coverage. (Coming soon)',
-    website: 'https://www.availity.com',
-    pricingNote: 'Pricing varies. Contact Availity for solo practitioner rates.',
-    fields: [
-      { key: 'clientId', label: 'Client ID', type: 'text', placeholder: 'Your Availity Client ID' },
-      { key: 'clientSecret', label: 'Client Secret', type: 'password', placeholder: 'Your Availity Client Secret' },
-    ],
-  },
-  officeally: {
-    name: 'Office Ally',
-    description: 'Free claim submission option. Web-portal focused with limited API. (Coming soon)',
-    website: 'https://www.officeally.com',
-    pricingNote: 'Free for claim submission. ERA and other services may have fees.',
-    fields: [
-      { key: 'username', label: 'Username', type: 'text', placeholder: 'Your Office Ally username' },
-      { key: 'password', label: 'Password', type: 'password', placeholder: 'Your Office Ally password' },
     ],
   },
 };
@@ -336,7 +310,9 @@ export default function SettingsPage() {
 
   const [showPhysicianDirectory, setShowPhysicianDirectory] = useState(false);
 
-  // Clearinghouse (provider-agnostic) state
+  const [clearinghouse, setClearinghouse] = useState<{ connected: boolean; testAccount: boolean } | null>(null);
+  useEffect(() => { window.api.clearinghouse.getStatus().then(setClearinghouse).catch(() => { /* shows as not connected */ }); }, []);
+
   const [clearinghouseProvider, setClearinghouseProvider] = useState<string>('claimmd');
   const [clearinghouseCredentials, setClearinghouseCredentials] = useState<Record<string, string>>({});
   const [clearinghouseConfigured, setClearinghouseConfigured] = useState(false);
@@ -397,6 +373,7 @@ export default function SettingsPage() {
 
   // Accordion state — only one section open at a time
   const settingsLocation = useLocation();
+  const navigate = useNavigate();
   const [openSectionId, setOpenSectionId] = useState<string | null>(() => {
     const params = new URLSearchParams(settingsLocation.search);
     const section = params.get('section');
@@ -636,16 +613,6 @@ export default function SettingsPage() {
       setIntakeEmailSubject(cfg.subject || '');
       setIntakeEmailBody(cfg.body || '');
     }).catch(() => {});
-  }, []);
-
-  // Load Clearinghouse config status
-  useEffect(() => {
-    window.api.clearinghouse.getProviderStatus()
-      .then((status) => {
-        setClearinghouseConfigured(status.configured);
-        if (status.provider) setClearinghouseConfiguredProvider(status.provider);
-      })
-      .catch(() => setClearinghouseConfigured(false));
   }, []);
 
   const loadPractice = useCallback(async () => {
@@ -1214,11 +1181,7 @@ export default function SettingsPage() {
       </div>
 
       {/* ═══ PRACTICE & PROVIDER ═══ */}
-      <div className="flex items-center gap-2 mt-2 mb-3">
-        <Building2 className="w-4 h-4 text-[var(--color-text-tertiary)]" />
-        <h2 className="text-xs font-semibold text-[var(--color-text-tertiary)] uppercase tracking-wider">Practice & Provider</h2>
-        <div className="flex-1 border-t border-[var(--color-border)]" />
-      </div>
+      <SettingsGroup icon={<Building2 className="w-4 h-4" />} title="Practice & Provider">
 
       {/* Practice Information */}
       <CollapsibleSection
@@ -1524,12 +1487,10 @@ export default function SettingsPage() {
         </div>
       </CollapsibleSection>
 
+      </SettingsGroup>
+
       {/* ═══ CLINICAL ═══ */}
-      <div className="flex items-center gap-2 mt-6 mb-3">
-        <Stethoscope className="w-4 h-4 text-[var(--color-text-tertiary)]" />
-        <h2 className="text-xs font-semibold text-[var(--color-text-tertiary)] uppercase tracking-wider">Clinical</h2>
-        <div className="flex-1 border-t border-[var(--color-border)]" />
-      </div>
+      <SettingsGroup icon={<Stethoscope className="w-4 h-4" />} title="Clinical">
 
       {/* Physician Directory */}
       <CollapsibleSection
@@ -1631,7 +1592,7 @@ export default function SettingsPage() {
         </p>
 
         {/* Tab Buttons */}
-        <div className="flex items-center gap-1 bg-gray-100 rounded-lg p-1 mb-4">
+        <div className="flex items-center gap-1 seg p-1 mb-4">
           <button
             onClick={() => setBankTab('goals')}
             className={`flex-1 px-3 py-2 rounded-md text-sm font-medium transition-colors ${
@@ -1664,12 +1625,10 @@ export default function SettingsPage() {
         </div>
       </CollapsibleSection>
 
+      </SettingsGroup>
+
       {/* ═══ BILLING ═══ */}
-      <div className="flex items-center gap-2 mt-6 mb-3">
-        <DollarSign className="w-4 h-4 text-[var(--color-text-tertiary)]" />
-        <h2 className="text-xs font-semibold text-[var(--color-text-tertiary)] uppercase tracking-wider">Billing</h2>
-        <div className="flex-1 border-t border-[var(--color-border)]" />
-      </div>
+      <SettingsGroup icon={<DollarSign className="w-4 h-4" />} title="Billing">
 
       {/* Billing & Fees */}
       <CollapsibleSection
@@ -1993,12 +1952,10 @@ export default function SettingsPage() {
       </CollapsibleSection>
       )}
 
+      </SettingsGroup>
+
       {/* ═══ SECURITY & DATA ═══ */}
-      <div className="flex items-center gap-2 mt-6 mb-3">
-        <Shield className="w-4 h-4 text-[var(--color-text-tertiary)]" />
-        <h2 className="text-xs font-semibold text-[var(--color-text-tertiary)] uppercase tracking-wider">Security & Data</h2>
-        <div className="flex-1 border-t border-[var(--color-border)]" />
-      </div>
+      <SettingsGroup icon={<Shield className="w-4 h-4" />} title="Security & Data">
 
       {/* Security */}
       <CollapsibleSection
@@ -2433,12 +2390,10 @@ export default function SettingsPage() {
         />
       )}
 
+      </SettingsGroup>
+
       {/* ═══ ACCOUNT ═══ */}
-      <div className="flex items-center gap-2 mt-6 mb-3">
-        <Key className="w-4 h-4 text-[var(--color-text-tertiary)]" />
-        <h2 className="text-xs font-semibold text-[var(--color-text-tertiary)] uppercase tracking-wider">Account</h2>
-        <div className="flex-1 border-t border-[var(--color-border)]" />
-      </div>
+      <SettingsGroup icon={<Key className="w-4 h-4" />} title="Account">
 
       {/* License & Activation */}
       <CollapsibleSection
@@ -3510,171 +3465,21 @@ export default function SettingsPage() {
         </div>
       </CollapsibleSection>
 
-      {/* Clearinghouse — back-burnered for next feature push */}
-      {false && (
       <CollapsibleSection
-        icon={<Shield className="w-5 h-5" />}
-        title="Clearinghouse"
-        description={clearinghouseConfigured ? `${CLEARINGHOUSE_PROVIDERS[clearinghouseConfiguredProvider as keyof typeof CLEARINGHOUSE_PROVIDERS]?.name || 'Configured'}` : 'Not configured'}
+        icon={<Upload className="w-5 h-5" />}
+        title="Electronic Claims (still being tested)"
+        description={clearinghouse?.connected ? `Connected to Claim.MD${clearinghouse.testAccount ? ' (test account)' : ''}` : 'Send insurance claims through Claim.MD'}
         sectionId="settings-clearinghouse"
         isOpen={openSectionId === 'clearinghouse'}
         onToggle={() => toggleSection('clearinghouse')}
       >
-        <div className="space-y-4">
-          {/* Provider dropdown */}
-          <div>
-            <label className="label">Clearinghouse Provider</label>
-            <select
-              className="input w-full"
-              value={clearinghouseProvider}
-              onChange={(e) => {
-                setClearinghouseProvider(e.target.value);
-                setClearinghouseCredentials({});
-                setClearinghouseTestResult(null);
-              }}
-            >
-              {Object.entries(CLEARINGHOUSE_PROVIDERS).map(([key, info]) => (
-                <option key={key} value={key}>{info.name}</option>
-              ))}
-            </select>
-          </div>
-
-          {/* Provider info */}
-          <div className="text-sm text-[var(--color-text-secondary)]">
-            <p>{CLEARINGHOUSE_PROVIDERS[clearinghouseProvider as keyof typeof CLEARINGHOUSE_PROVIDERS].description}</p>
-            <p className="mt-1">
-              <a href={CLEARINGHOUSE_PROVIDERS[clearinghouseProvider as keyof typeof CLEARINGHOUSE_PROVIDERS].website} className="text-blue-600 hover:underline" target="_blank" rel="noopener">
-                {CLEARINGHOUSE_PROVIDERS[clearinghouseProvider as keyof typeof CLEARINGHOUSE_PROVIDERS].website}
-              </a>
-            </p>
-            <p className="text-xs mt-1 text-amber-700">{CLEARINGHOUSE_PROVIDERS[clearinghouseProvider as keyof typeof CLEARINGHOUSE_PROVIDERS].pricingNote}</p>
-          </div>
-
-          {/* Configured state — show test/remove buttons */}
-          {clearinghouseConfigured ? (
-            <div className="space-y-3">
-              <div className="flex items-center gap-2 text-sm text-green-600">
-                <CheckCircle className="w-4 h-4" />
-                {CLEARINGHOUSE_PROVIDERS[clearinghouseProvider as keyof typeof CLEARINGHOUSE_PROVIDERS].name} credentials configured
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  className="btn-ghost text-sm gap-1.5"
-                  disabled={clearinghouseTesting}
-                  onClick={async () => {
-                    setClearinghouseTesting(true);
-                    setClearinghouseTestResult(null);
-                    try {
-                      const result = await window.api.clearinghouse.testProvider();
-                      setClearinghouseTestResult(result);
-                    } catch (err: any) {
-                      setClearinghouseTestResult({ success: false, message: err.message || 'Connection test failed' });
-                    } finally {
-                      setClearinghouseTesting(false);
-                    }
-                  }}
-                >
-                  {clearinghouseTesting ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
-                  Test Connection
-                </button>
-                <button
-                  type="button"
-                  className="btn-danger text-sm"
-                  onClick={async () => {
-                    await window.api.clearinghouse.removeProvider();
-                    setClearinghouseConfigured(false);
-                    setClearinghouseConfiguredProvider(null);
-                    setClearinghouseTestResult(null);
-                    setToast('Clearinghouse credentials removed');
-                  }}
-                >
-                  Remove Credentials
-                </button>
-              </div>
-              {clearinghouseTestResult && (
-                <div className={`p-3 rounded-lg text-xs ${
-                  clearinghouseTestResult?.success
-                    ? 'bg-green-50 border border-green-200 text-green-700'
-                    : 'bg-red-50 border border-red-200 text-red-700'
-                }`}>
-                  {clearinghouseTestResult?.success ? (
-                    <span className="flex items-center gap-1"><CheckCircle className="w-3.5 h-3.5" /> {clearinghouseTestResult?.message}</span>
-                  ) : (
-                    <span className="flex items-center gap-1"><AlertCircle className="w-3.5 h-3.5" /> {clearinghouseTestResult?.message}</span>
-                  )}
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {/* Dynamic credential fields */}
-              <div className="grid grid-cols-1 gap-3">
-                {CLEARINGHOUSE_PROVIDERS[clearinghouseProvider as keyof typeof CLEARINGHOUSE_PROVIDERS].fields.map((field) => (
-                  <div key={field.key}>
-                    <label className="label">{field.label}</label>
-                    <input
-                      type={field.type}
-                      className="input w-full"
-                      value={clearinghouseCredentials[field.key] || ''}
-                      onChange={(e) => setClearinghouseCredentials(prev => ({ ...prev, [field.key]: e.target.value }))}
-                      placeholder={field.placeholder}
-                    />
-                    {field.helpText && <p className="text-xs text-[var(--color-text-tertiary)] mt-0.5">{field.helpText}</p>}
-                  </div>
-                ))}
-                <button
-                  type="button"
-                  className="btn-primary text-sm"
-                  disabled={clearinghouseSaving || !CLEARINGHOUSE_PROVIDERS[clearinghouseProvider as keyof typeof CLEARINGHOUSE_PROVIDERS].fields.some(f => (clearinghouseCredentials[f.key] || '').trim())}
-                  onClick={async () => {
-                    setClearinghouseSaving(true);
-                    setClearinghouseTestResult(null);
-                    try {
-                      await window.api.clearinghouse.setProvider(clearinghouseProvider, clearinghouseCredentials);
-                      const testResult = await window.api.clearinghouse.testProvider();
-                      setClearinghouseTestResult(testResult);
-                      if (testResult.success) {
-                        setClearinghouseConfigured(true);
-                        setClearinghouseConfiguredProvider(clearinghouseProvider);
-                        setClearinghouseCredentials({});
-                        setToast(`${CLEARINGHOUSE_PROVIDERS[clearinghouseProvider as keyof typeof CLEARINGHOUSE_PROVIDERS].name} credentials saved and verified`);
-                      } else {
-                        // If test failed, remove the credentials
-                        await window.api.clearinghouse.removeProvider();
-                        setToast('Connection test failed. Credentials were not saved.');
-                      }
-                    } catch (err: any) {
-                      console.error('Failed to save clearinghouse credentials:', err);
-                      setToast('Failed to save credentials');
-                    } finally {
-                      setClearinghouseSaving(false);
-                    }
-                  }}
-                >
-                  {clearinghouseSaving ? 'Saving & Testing...' : 'Save & Test'}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* HIPAA reminder */}
-          <div className="flex items-start gap-2 p-2.5 bg-amber-50 border border-amber-200 rounded text-xs text-amber-800">
-            <AlertCircle className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
-            <p>
-              <strong>HIPAA Reminder:</strong> Ensure you have a signed Business Associate Agreement (BAA) with your clearinghouse before transmitting PHI.
-            </p>
-          </div>
-        </div>
+        <ClearinghouseSettings onStatus={setClearinghouse} onToast={setToast} />
       </CollapsibleSection>
-      )}
+
+      </SettingsGroup>
 
       {/* ═══ APPEARANCE & ACCESSIBILITY ═══ */}
-      <div className="flex items-center gap-2 mt-6 mb-3">
-        <Palette className="w-4 h-4 text-[var(--color-text-tertiary)]" />
-        <h2 className="text-xs font-semibold text-[var(--color-text-tertiary)] uppercase tracking-wider">Appearance & Accessibility</h2>
-        <div className="flex-1 border-t border-[var(--color-border)]" />
-      </div>
+      <SettingsGroup icon={<Palette className="w-4 h-4" />} title="Appearance & Accessibility">
 
       <CollapsibleSection
         icon={<Palette className="w-5 h-5" />}
@@ -3805,16 +3610,21 @@ export default function SettingsPage() {
         </div>
       </CollapsibleSection>
 
-      <CollapsibleSection
-        icon={<Shield className="w-5 h-5" />}
-        title="Audit Trail"
-        description="View all clinical document actions, data changes, and system events"
-        sectionId="settings-audit-trail"
-        isOpen={openSectionId === 'audit-trail'}
-        onToggle={() => toggleSection('audit-trail')}
-      >
-        <AuditLogViewer />
-      </CollapsibleSection>
+      {/* Opens on its own screen: the table needs the room */}
+      <div className="card mb-4 overflow-hidden" id="settings-audit-trail">
+        <button
+          type="button"
+          className="card-head is-closed px-6"
+          onClick={() => navigate('/audit-trail')}
+        >
+          <span className="ic"><Shield className="w-5 h-5" /></span>
+          <div className="flex-1 min-w-0">
+            <h2>Audit Trail</h2>
+            <p className="text-xs text-[var(--color-text-secondary)] mt-0.5 truncate">What was done in PocketChart, and when. Opens on its own screen.</p>
+          </div>
+          <ChevronRight className="w-4 h-4 text-[var(--color-text-secondary)]" />
+        </button>
+      </div>
 
       <CollapsibleSection
         icon={<Info className="w-5 h-5" />}
@@ -3840,6 +3650,8 @@ export default function SettingsPage() {
           </div>
         </div>
       </CollapsibleSection>
+
+      </SettingsGroup>
 
       {/* BAA Compliance Modal */}
       {baaModalProps && (

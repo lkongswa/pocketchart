@@ -270,9 +270,9 @@ export function TodoBoardCard({ data, onRun, onPop, onDocumentation }: { data: D
         {STAGES.map((s) => <div key={s.key} className={`bh ${s.key}`}>{s.label}</div>)}
         {data.board.map((row) => (
           <React.Fragment key={row.type}>
-            <div className="bt">
+            <div className={`bt r-${row.type}`}>
               {row.label}
-              <small>{row.total}{row.late > 0 ? <> · <b>{row.late} late</b></> : null}</small>
+              <small>{row.total}{row.late > 0 ? <b>{row.late} late</b> : null}</small>
             </div>
             {STAGES.map((s) => {
               const docs = row.cells[s.key];

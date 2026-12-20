@@ -162,16 +162,11 @@ export default function MonthView({
   const weekCount = Math.ceil(calendarDays.length / 7);
 
   return (
-    <div className="border border-[var(--color-border)] rounded-lg bg-white overflow-hidden">
+    <div className="border border-[var(--color-border)] rounded-lg bg-[var(--color-surface)] overflow-hidden">
       {/* Weekday Header */}
-      <div className="grid grid-cols-7 border-b border-[var(--color-border)]">
+      <div className="cal-days grid-cols-7">
         {WEEKDAY_LABELS.map((label) => (
-          <div
-            key={label}
-            className="py-2 text-center text-xs font-semibold text-[var(--color-text-secondary)] uppercase tracking-wider"
-          >
-            {label}
-          </div>
+          <div key={label}>{label}</div>
         ))}
       </div>
 
@@ -195,7 +190,7 @@ export default function MonthView({
             <div
               key={dateStr}
               className={`border-b border-r border-[var(--color-border)] p-1.5 cursor-pointer transition-colors hover:bg-gray-50/50 ${
-                !isCurrentMonth ? 'opacity-40' : ''
+                !isCurrentMonth ? 'cal-out' : ''
               } ${isToday ? 'ring-2 ring-[var(--color-primary)] ring-inset' : ''} ${
                 isDragTarget ? 'bg-blue-50/60' : ''
               }`}
@@ -211,15 +206,7 @@ export default function MonthView({
               onDrop={handleDrop(dateStr)}
             >
               {/* Day Number */}
-              <div
-                className={`text-sm font-medium mb-1 ${
-                  isToday
-                    ? 'text-[var(--color-primary)] font-bold'
-                    : 'text-[var(--color-text)]'
-                }`}
-              >
-                {format(day, 'd')}
-              </div>
+              <div className={`cal-num mb-1 ${isToday ? 'today' : ''}`}>{format(day, 'd')}</div>
 
               {/* Appointment Entries */}
               <div className="space-y-0.5">
@@ -254,10 +241,10 @@ export default function MonthView({
                         <span className="min-w-0 flex flex-shrink-[2]"><LocationTag appointment={appt} /></span>
                       )}
                       {paymentStatusMap[appt.id] === 'paid' && (
-                        <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-emerald-500 text-white text-[8px] font-bold flex-shrink-0" title="Paid">$</span>
+                        <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-emerald-600 text-white text-[8px] font-bold flex-shrink-0" title="Paid">$</span>
                       )}
                       {paymentStatusMap[appt.id] === 'unpaid' && (
-                        <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-amber-400 text-white text-[8px] font-bold flex-shrink-0" title="Unpaid">$</span>
+                        <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-amber-400 text-[#451a03] text-[8px] font-bold flex-shrink-0" title="Unpaid">$</span>
                       )}
                     </div>
                   );

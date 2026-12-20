@@ -5,7 +5,7 @@ import {
   BLOCKS, HINT, STEPS, age, ago, dollars, familyOf, listWords, money, monthName, monthShort, monthYear, plural, shortDay, toRows, total, weekDay, when,
   type BillingRow,
 } from './billingView';
-import { CodeBadges, CodeMeaning } from './DenialCodeText';
+import { CodeBadges, CodeMeaning, SentBack } from './DenialCodeText';
 import RowHistory from './RowHistory';
 
 export interface LaneState {
@@ -144,6 +144,7 @@ export default function PayerTab({ lane, data, state, onChange, actions, section
         <span className="bv-sub">{r.first.org} · {visitsIn(r)} · {money(r.amount)} · sent {late(age(r.first, data.today))}</span>
         <div style={{ marginTop: 6 }}><CodeBadges text={r.first.codes} /></div>
         <CodeMeaning text={r.first.codes} />
+        {r.first.reason && <SentBack reason={r.first.reason} />}
         <div className="bv-sub"><RowHistory row={r} today={data.today} /></div>
       </div>
       <div className="acts">{actions(r)}</div>

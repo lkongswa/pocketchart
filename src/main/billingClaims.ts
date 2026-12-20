@@ -142,7 +142,7 @@ export function markClaimSent(db: any, claimId: number, method: ClaimMethod, cle
   return db.transaction(() => {
     db.prepare(`
       UPDATE claims SET status = 'submitted', submitted_at = ?, submission_method = ?, clearinghouse_claim_id = COALESCE(?, clearinghouse_claim_id),
-        rejection_codes = '[]', denied_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?
+        rejection_codes = '[]', rejection_reasons = '[]', denied_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?
     `).run(now, method, clearinghouseClaimId || null, claimId);
     // The same mark Claim Preview leaves: the visit is on a claim, so it can't be moved to private pay.
     if (ids.length) db.prepare(`UPDATE notes SET cms1500_generated_at = ? WHERE id IN (${marks(ids)})`).run(now, ...ids);
@@ -170,7 +170,7 @@ export function answerClaim(db: any, claimId: number, answer: ClaimAnswer): any 
   }
   const set = (status: string, extra: Record<string, unknown> = {}) => {
     const cols: Record<string, unknown> = {
-      status, paid_amount: 0, patient_responsibility: 0, adjustment_amount: 0, paid_at: null, denied_at: null, rejection_codes: '[]', ...extra,
+      status, paid_amount: 0, patient_responsibility: 0, adjustment_amount: 0, paid_at: null, denied_at: null, rejection_codes: '[]', rejection_reasons: '[]', ...extra,
     };
     const names = Object.keys(cols);
     db.prepare(`UPDATE claims SET ${names.map((k) => `${k} = ?`).join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
@@ -193,6 +193,46 @@ export function answerClaim(db: any, claimId: number, answer: ClaimAnswer): any 
     set('paid', { paid_amount: paid, patient_responsibility: patient, adjustment_amount: cents(total - paid - patient), paid_at: now });
   } else throw new Error('Unknown answer');
   return getClaim(db, claimId);
+}
+
+interface ClaimNews {
+  claimNumber: string;
+  clearinghouseClaimId: string;
+  messages: Array<{ id: number; accepted: boolean; rejected: boolean; text: string }>;
+}
+
+/**
+ * Puts the clearinghouse's answers on the claims they belong to. The newest one counts. Only claims
+ * still waiting are changed, so a claim already marked paid or denied stays as it is.
+ */
+export function applyClaimNews(db: any, news: ClaimNews[]): { accepted: any[]; rejected: any[] } {
+  const accepted: any[] = [];
+  const rejected: any[] = [];
+  const byClaim = new Map<number, ClaimNews['messages']>();
+  for (const n of news) {
+    const claim = db.prepare(`
+      SELECT id FROM claims WHERE deleted_at IS NULL AND submission_method = 'edi' AND status IN ('submitted', 'acknowledged', 'pending')
+        AND ((? != '' AND clearinghouse_claim_id = ?) OR (COALESCE(clearinghouse_claim_id, '') = '' AND ? != '' AND claim_number = ?))
+    `).get(n.clearinghouseClaimId, n.clearinghouseClaimId, n.claimNumber, n.claimNumber) as any;
+    if (claim) byClaim.set(claim.id, [...(byClaim.get(claim.id) || []), ...n.messages]);
+  }
+  for (const [id, messages] of byClaim) {
+    const said = messages.filter((m) => m.accepted || m.rejected).sort((a, b) => a.id - b.id);
+    const last = said[said.length - 1];
+    if (!last) continue;
+    if (last.rejected) {
+      // The reasons since the last time it was accepted, each once
+      const from = said.map((m) => m.accepted).lastIndexOf(true) + 1;
+      const reasons = Array.from(new Set(said.slice(from).map((m) => m.text.trim()).filter(Boolean)));
+      db.prepare("UPDATE claims SET status = 'rejected', denied_at = ?, rejection_codes = '[]', rejection_reasons = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .run(new Date().toISOString(), JSON.stringify(reasons), id);
+      rejected.push(getClaim(db, id));
+    } else if (getClaim(db, id).status === 'submitted') {
+      db.prepare("UPDATE claims SET status = 'acknowledged', acknowledged_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(new Date().toISOString(), id);
+      accepted.push(getClaim(db, id));
+    }
+  }
+  return { accepted, rejected };
 }
 
 /** The chart fields a denial can be fixed in from Billing. Nothing else can be written this way. */

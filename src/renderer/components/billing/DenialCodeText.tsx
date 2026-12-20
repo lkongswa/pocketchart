@@ -19,3 +19,8 @@ export function CodeMeaning({ text }: { text?: string | null }) {
     </div>
   );
 }
+
+/** A claim the clearinghouse sent back before the insurance saw it. */
+export const SentBack = ({ reason }: { reason: string }) => (
+  <div className="bv-say" data-sent-back><p><b>Sent back</b><span>{reason}</span></p></div>
+);

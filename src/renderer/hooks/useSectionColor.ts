@@ -26,6 +26,7 @@ const ROUTE_SECTIONS: { prefix: string; section: string; color: string }[] = [
   // Settings (gray)
   { prefix: '/help', section: 'Settings', color: '#6b7280' },
   { prefix: '/settings', section: 'Settings', color: '#6b7280' },
+  { prefix: '/audit-trail', section: 'Settings', color: '#6b7280' },
   // Dashboard (Clinical)
   { prefix: '/', section: 'Clinical', color: '#14b8a6' },
 ];

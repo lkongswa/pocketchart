@@ -1408,15 +1408,15 @@ const EntityDetailPage: React.FC = () => {
             <div className="card mt-4 p-4" data-entity="unscheduled">
               <button
                 type="button"
-                className="w-full flex items-center gap-2 text-left"
+                className={`card-head ${showUnscheduled ? '' : 'is-closed'}`}
                 onClick={() => setShowUnscheduled((v) => !v)}
                 aria-expanded={showUnscheduled}
               >
                 {showUnscheduled ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                <UserPlus size={14} className="text-purple-500" />
-                <span className="text-sm font-medium">Unscheduled Patients</span>
-                <span className="text-xs text-[var(--color-text-secondary)]">({unscheduledPatients.length})</span>
-                <span className="ml-auto text-xs text-[var(--color-text-secondary)]">{showUnscheduled ? 'Hide' : 'Show'}</span>
+                <UserPlus size={14} />
+                <span>Unscheduled Patients</span>
+                <span className="n">({unscheduledPatients.length})</span>
+                <span className="n ml-auto">{showUnscheduled ? 'Hide' : 'Show'}</span>
               </button>
               {showUnscheduled && (
               <>
@@ -1891,7 +1891,7 @@ const EntityDetailPage: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center">
           <div className="absolute inset-0 bg-black/40" onClick={() => { setShowFeeModal(false); setShowFeeForm(false); }} />
           <div className="relative bg-[var(--color-surface)] rounded-2xl shadow-2xl w-full max-w-2xl mx-4 overflow-hidden">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
+            <div className="card-head modal-head flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
               <div className="flex items-center gap-2">
                 <DollarSign size={18} className="text-emerald-600" />
                 <h3 className="text-base font-semibold text-[var(--color-text)]">Fee Schedule — {entity.name}</h3>
@@ -1994,7 +1994,7 @@ const EntityDetailPage: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center">
           <div className="absolute inset-0 bg-black/40" onClick={() => setShowDocsModal(false)} />
           <div className="relative bg-[var(--color-surface)] rounded-2xl shadow-2xl w-full max-w-xl mx-4 overflow-hidden">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
+            <div className="card-head modal-head flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
               <div className="flex items-center gap-2">
                 <FolderOpen size={18} className="text-[var(--color-text-secondary)]" />
                 <h3 className="text-base font-semibold text-[var(--color-text)]">Documents — {entity.name}</h3>

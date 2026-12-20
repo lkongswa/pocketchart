@@ -101,9 +101,8 @@ export default function CertHeatmap({ clientId, appointments, compliance, onOpen
 
       let bg = 'bg-slate-100';
       let txt = 'text-slate-400';
-      let style: React.CSSProperties | undefined;
       if (isVisit) { bg = 'bg-emerald-300'; txt = 'text-emerald-900 font-semibold'; }
-      else if (inCert) { bg = ''; txt = 'text-amber-800/70'; style = { background: '#fdf6e7' }; }
+      else if (inCert) { bg = 'bg-amber-50'; txt = 'text-amber-800'; }
       else if (afterCert) { bg = 'bg-slate-300'; txt = 'text-slate-600'; }
 
       const ring = sameDay(date, today)
@@ -133,7 +132,6 @@ export default function CertHeatmap({ clientId, appointments, compliance, onOpen
         <div
           key={d}
           className={`w-[21px] h-[21px] rounded-[3px] flex items-center justify-center text-[9px] transition ${bg} ${txt} ${ring}${hover}`}
-          style={style}
           title={`${first.toLocaleDateString('en-US', { month: 'short' })} ${d}${isVisit ? ' · visit' : ''}${openableVisit ? ' · open note/eval' : addable ? ' · click to add appt' : ''}`}
           onClick={onCellClick}
         >
@@ -153,16 +151,16 @@ export default function CertHeatmap({ clientId, appointments, compliance, onOpen
 
   return (
     <div className="card overflow-hidden">
-      <div className="px-3 py-2 flex items-center gap-2 border-b border-[var(--color-border)]">
-        <span className="font-semibold text-sm">Appointments</span>
+      <div className="card-head">
+        <h3>Appointments</h3>
         {perWeek > 0 && (
           <span className="inline-flex items-center text-[11px] font-semibold px-1.5 py-0.5 rounded-md border border-emerald-200 bg-emerald-50 text-emerald-700">
             {perWeek}×/wk
           </span>
         )}
-        <div className="ml-auto flex items-center gap-0.5 text-slate-400">
-          <button className="p-1 rounded hover:bg-gray-100" onClick={() => setMonthOffset((o) => o - 3)} title="Earlier"><ChevronLeft size={14} /></button>
-          <button className="p-1 rounded hover:bg-gray-100" onClick={() => setMonthOffset((o) => o + 3)} title="Later"><ChevronRight size={14} /></button>
+        <div className="ml-auto flex items-center gap-0.5">
+          <button className="p-1 rounded" onClick={() => setMonthOffset((o) => o - 3)} title="Earlier"><ChevronLeft size={14} /></button>
+          <button className="p-1 rounded" onClick={() => setMonthOffset((o) => o + 3)} title="Later"><ChevronRight size={14} /></button>
         </div>
       </div>
 
@@ -183,7 +181,7 @@ export default function CertHeatmap({ clientId, appointments, compliance, onOpen
 
         <div className="flex flex-wrap gap-x-2.5 gap-y-1 mt-2 text-[10px] text-slate-500">
           <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-[3px] bg-emerald-300" />visit</span>
-          <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-[3px]" style={{ background: '#fdf6e7', border: '1px solid #ece0c4' }} />in cert</span>
+          <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-[3px] bg-amber-50 border border-amber-200" />in cert</span>
           <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-[3px] bg-slate-300" />after cert</span>
         </div>
 

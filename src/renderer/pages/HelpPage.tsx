@@ -1,8 +1,11 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useSectionColor } from '../hooks/useSectionColor';
 import {
   HelpCircle,
-  Compass,
+  Check,
+  Download,
+  ExternalLink,
   Users,
   Calendar,
   FileText,
@@ -16,7 +19,6 @@ import {
   BookOpen,
   HardDrive,
   ChevronDown,
-  ChevronRight,
   DollarSign,
   Car,
   FileSpreadsheet,
@@ -48,44 +50,130 @@ const B = ({ children }: { children: React.ReactNode }) => (
   <span className="text-sm font-medium text-[var(--color-text)]">{children}</span>
 );
 
-/** Small inline button to re-show the onboarding checklist on the Dashboard */
-function ResetChecklistButton() {
-  const [done, setDone] = useState(false);
+/** The picture guide on the website: connecting fax, email, texts and card payments. */
+const GUIDE_URL = 'https://pocketchart.app/#setup';
+
+function GuideBanner() {
   return (
-    <button
-      className="mt-2 text-xs text-[var(--color-primary)] hover:underline flex items-center gap-1"
-      onClick={async () => {
-        await window.api.settings.set('onboarding_checklist_dismissed', 'false');
-        await window.api.settings.set('onboarding_checklist_all_done_seen', 'false');
-        setDone(true);
-      }}
-    >
-      <CheckSquare className="w-3.5 h-3.5" />
-      {done ? 'Checklist will appear on your Dashboard' : 'Re-show the Getting Started checklist on Dashboard'}
-    </button>
+    <div className="help-guide mb-6">
+      <div className="flex-1 min-w-0">
+        <h2>Quick start guide</h2>
+        <p>Connect fax, email, text reminders and card payments. Follow the pictures, one step at a time.</p>
+      </div>
+      <div className="text-center">
+        <button type="button" onClick={() => window.api.shell.openExternal(GUIDE_URL)}>
+          Open the guide <ExternalLink size={18} aria-hidden="true" />
+        </button>
+        <small>Opens in your web browser</small>
+      </div>
+    </div>
   );
 }
 
-function HelpSection({ section, defaultOpen }: { section: HelpSectionData; defaultOpen?: boolean }) {
-  const [isOpen, setIsOpen] = useState(defaultOpen ?? true);
+type StartStatus = Partial<Record<'practiceSetUp' | 'pinSet' | 'hasClient' | 'hasSignedNote' | 'hasBackup', boolean>>;
+
+const START_STEPS: Array<{ done: keyof StartStatus; title: string; text: string; button: string; to: string; state?: object }> = [
+  { done: 'practiceSetUp', title: 'Add your practice details', text: 'Your practice name and NPI print on your notes, superbills and invoices.', button: 'Open Settings', to: '/settings?section=practice-info' },
+  { done: 'pinSet', title: 'Set a PIN', text: 'It locks PocketChart when you step away from your computer.', button: 'Set a PIN', to: '/settings?section=security' },
+  { done: 'hasClient', title: 'Add your first client', text: 'Then book their visit on the Calendar.', button: 'Add a client', to: '/clients', state: { openNewClient: true } },
+  { done: 'hasSignedNote', title: 'Write and sign a note', text: 'Press New Note next to a client. Signing locks the note.', button: 'Open Clients', to: '/clients' },
+  { done: 'hasBackup', title: 'Make a backup', text: 'It saves your charts, notes and billing in one file. Uploaded PDFs and faxes are kept separately.', button: 'Back up', to: '/settings?section=backup-export' },
+];
+
+const PLACES: Array<{ title: string; color: string; items: Array<[string, string]> }> = [
+  { title: 'Clinical', color: '#14b8a6', items: [['Dashboard', '/'], ['Clients', '/clients'], ['Calendar', '/calendar'], ['Documentation', '/documentation'], ['Intake Forms', '/intake-forms']] },
+  { title: 'Business', color: '#2563eb', items: [['Billing', '/billing'], ['Fax Center', '/fax'], ['Contracted Agencies', '/entities'], ['Mileage', '/mileage'], ['Year-End Summary', '/reports']] },
+  { title: 'Professional', color: '#8b5cf6', items: [['My Vault', '/vault']] },
+];
+
+const DASHBOARD_PARTS: Array<[string, string]> = [
+  ['My day', "Today's visits"],
+  ['To do', 'Notes, evaluations, recerts and progress reports to write or sign'],
+  ['Running out', 'Authorizations, MD orders and charts about to lapse'],
+  ['My tasks', 'Your own list'],
+  ['Scratchpad', 'Quick notes to yourself'],
+];
+
+const START_WORDS = [
+  'getting started welcome onboarding first launch setup navigation sidebar pin checklist dashboard',
+  ...START_STEPS.map((x) => `${x.title} ${x.text}`),
+  ...PLACES.map((x) => `${x.title} ${x.items.map(([label]) => label).join(' ')}`),
+  ...DASHBOARD_PARTS.map((x) => x.join(' ')),
+].join(' ').toLowerCase();
+
+/** The first things to do, where things are, and what the Dashboard shows. */
+function GettingStarted() {
+  const navigate = useNavigate();
+  const [status, setStatus] = useState<StartStatus>({});
+  const [checklistShown, setChecklistShown] = useState(false);
+  useEffect(() => { window.api.onboarding.getStatus().then(setStatus).catch(() => {}); }, []);
+  const next = START_STEPS.find((x) => !status[x.done]);
+
   return (
-    <div className="card mb-4 overflow-hidden">
-      <button
-        onClick={() => setIsOpen(!isOpen)}
-        className="w-full flex items-center gap-2 p-5 text-left hover:bg-[var(--color-bg-secondary)]/50 transition-colors"
-      >
-        {section.icon}
-        <h2 className="section-title mb-0 flex-1">{section.title}</h2>
-        {isOpen
-          ? <ChevronDown className="w-4 h-4 text-[var(--color-text-secondary)]" />
-          : <ChevronRight className="w-4 h-4 text-[var(--color-text-secondary)]" />
-        }
-      </button>
-      {isOpen && (
-        <div className="px-5 pb-5 text-sm text-[var(--color-text-secondary)] space-y-2">
-          {section.content}
+    <section className="mb-8">
+      <div className="card overflow-hidden">
+      <h2 className="card-head">Getting started</h2>
+      <ol className="help-steps">
+        {START_STEPS.map((x, i) => (
+          <li key={x.title} className={status[x.done] ? 'done' : undefined}>
+            <span className="help-num">{status[x.done] ? <Check size={18} aria-label="Done" /> : i + 1}</span>
+            <div className="flex-1 min-w-0">
+              <h3>{x.title}</h3>
+              <p>{x.text}</p>
+            </div>
+            <button type="button" className={x === next ? 'btn-primary' : 'btn-secondary'} onClick={() => navigate(x.to, { state: x.state })}>{x.button}</button>
+          </li>
+        ))}
+      </ol>
+      </div>
+      <p className="text-sm text-[var(--color-text-secondary)] mt-3">
+        Your records stay on this computer. Nothing leaves it unless you send it or connect a service.
+      </p>
+
+      <div className="card mt-5 p-5">
+        <h3 className="card-head">Where things are</h3>
+        <div className="grid grid-cols-3 gap-6 mt-3">
+          {PLACES.map((group) => (
+            <div key={group.title} className="border-t-[3px] pt-2" style={{ borderColor: group.color }}>
+              <h4 className="text-sm font-semibold mb-1">{group.title}</h4>
+              {group.items.map(([label, to]) => (
+                <button key={to} type="button" className="help-place" onClick={() => navigate(to)}>{label}</button>
+              ))}
+            </div>
+          ))}
         </div>
-      )}
+        <h3 className="sub-head mt-6 text-sm font-bold">What the Dashboard shows</h3>
+        <dl className="help-dl mt-2">
+          {DASHBOARD_PARTS.map(([name, text]) => <React.Fragment key={name}><dt>{name}</dt><dd>{text}</dd></React.Fragment>)}
+        </dl>
+        <button
+          type="button"
+          className="mt-4 text-sm text-[var(--color-primary)] hover:underline inline-flex items-center gap-1.5"
+          onClick={async () => {
+            await window.api.settings.set('onboarding_checklist_dismissed', 'false');
+            await window.api.settings.set('onboarding_checklist_all_done_seen', 'false');
+            setChecklistShown(true);
+          }}
+        >
+          <CheckSquare className="w-4 h-4" />
+          {checklistShown ? 'The checklist is back on your Dashboard' : 'Show the setup checklist on my Dashboard'}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** One topic: a row that opens to show its text. */
+function HelpTopic({ section, startOpen }: { section: HelpSectionData; startOpen: boolean }) {
+  const [isOpen, setIsOpen] = useState(startOpen);
+  return (
+    <div>
+      <button type="button" aria-expanded={isOpen} onClick={() => setIsOpen(!isOpen)} className="help-row">
+        {section.icon}
+        <span className="flex-1">{section.title}</span>
+        <ChevronDown className={`w-4 h-4 text-[var(--color-text-secondary)] transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+      </button>
+      {isOpen && <div className="help-body">{section.content}</div>}
     </div>
   );
 }
@@ -95,53 +183,6 @@ function HelpSection({ section, defaultOpen }: { section: HelpSectionData; defau
 /* ------------------------------------------------------------------ */
 
 const allSections: HelpSectionData[] = [
-  /* 1 — Getting Started ------------------------------------------- */
-  {
-    id: 'getting-started',
-    icon: <Compass className="w-5 h-5 text-[var(--color-primary)]" />,
-    title: 'Getting Started',
-    keywords: ['welcome', 'onboarding', 'first launch', 'setup', 'navigation', 'sidebar', 'pin'],
-    content: (
-      <>
-        <p>
-          <B>PocketChart</B> is an offline-first clinical documentation app built for PT, OT, ST,
-          and MFT therapists. All your data is stored locally on your computer — nothing is ever
-          sent to an external server.
-        </p>
-        <ul className="list-disc list-inside space-y-1.5 ml-1">
-          <li>
-            On first launch you will be guided through a short <B>onboarding</B> that recommends
-            setting a 4-digit PIN to protect your data. You can skip this step and configure a PIN
-            later in <B>Settings &gt; Security</B>.
-          </li>
-          <li>
-            Use the <B>sidebar</B> on the left to move between pages. <B>Clinical</B>: Dashboard,
-            Clients, Calendar, Documentation, Intake Forms. <B>Business</B>: Billing, Fax Center,
-            Contracted Agencies, Mileage, Year-End Summary. <B>Professional</B>: My Vault. <B>Settings</B> is
-            at the bottom of the sidebar and <B>Help</B> is at the top right of the window.
-          </li>
-          <li>
-            Start by going to <B>Settings</B> to enter your practice name, NPI, discipline, and
-            provider credentials.
-          </li>
-          <li>
-            Next, add your first client from the <B>Clients</B> page, then schedule appointments
-            and begin writing notes.
-          </li>
-          <li>
-            The <B>Dashboard</B> shows your day: <B>My day</B> (today's visits), <B>To do</B>{' '}
-            (notes, evaluations, recerts and progress reports that are not started, in draft, or
-            ready to sign), <B>Running out</B> (authorizations, MD orders and charts about to
-            lapse), <B>My tasks</B> (your own list) and a <B>Scratchpad</B>. The{' '}
-            <B>Appointment</B> and <B>New client</B> buttons at the top add either one straight
-            from here.
-          </li>
-        </ul>
-        <ResetChecklistButton />
-      </>
-    ),
-  },
-
   /* 2 — Licensing & Device Limits ----------------------------------- */
   {
     id: 'licensing-devices',
@@ -636,6 +677,10 @@ const allSections: HelpSectionData[] = [
           <li>
             Open the <B>Calendar</B> page to see appointments in day, week, or month view. Switch
             views with the <B>Day</B>, <B>Week</B> and <B>Month</B> buttons at the top.
+          </li>
+          <li>
+            To jump to another date, click the date at the top of the calendar (or press <B>G</B>).
+            Type a date like 3/14, or click a day. <B>Today</B> brings you back.
           </li>
           <li>
             Create a new appointment by clicking a time slot on the calendar, or with the{' '}
@@ -1318,6 +1363,43 @@ const allSections: HelpSectionData[] = [
       </div>
     ),
   },
+
+  {
+    id: 'updates',
+    icon: <Download className="w-5 h-5 text-[var(--color-primary)]" />,
+    title: 'Updates',
+    keywords: ['update', 'version', 'download', 'restart', 'new'],
+    content: (
+      <>
+        <p>
+          PocketChart checks for updates automatically when you launch the app. If an update is
+          available, you will see a notification in the bottom-right corner of the screen.
+        </p>
+        <ul className="list-disc list-inside space-y-1.5 ml-1">
+          <li>
+            Click <B>Download Update</B> to begin downloading. You can continue working while it
+            downloads.
+          </li>
+          <li>
+            Once the download is complete, click <B>Restart Now</B> to apply the update, or choose
+            "Later" and the update will be installed the next time you close and reopen PocketChart.
+          </li>
+          <li>
+            Updates never affect your data. Your database and documents remain untouched.
+          </li>
+        </ul>
+      </>
+    ),
+  },
+];
+
+/** How the topics are grouped on the page. A topic missing from here lands in the last group. */
+const TOPIC_GROUPS: Array<{ title: string; ids: string[] }> = [
+  { title: 'Clients and visits', ids: ['managing-clients', 'client-documents', 'calendar-appointments', 'communication-log'] },
+  { title: 'Notes and goals', ids: ['soap-notes', 'evaluations', 'goals', 'documentation-banks', 'notes-overview', 'compliance-tracking'] },
+  { title: 'Getting paid', ids: ['billing-invoices', 'superbills', 'contracted-entities', 'mileage-tracking', 'year-end-summary'] },
+  { title: 'Privacy and your data', ids: ['security-privacy', 'data-backup-uninstall', 'regulatory-compliance'] },
+  { title: 'Your account and settings', ids: ['settings-data', 'licensing-devices', 'professional-vault', 'updates', 'support-scope'] },
 ];
 
 /* ------------------------------------------------------------------ */
@@ -1328,29 +1410,27 @@ export default function HelpPage() {
   const sectionColor = useSectionColor();
   const [searchQuery, setSearchQuery] = useState('');
 
-  /* ---- Filter sections based on search query ---- */
-  const filteredSections = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return allSections;
-
-    return allSections.filter((section) => {
-      // search in title
-      if (section.title.toLowerCase().includes(q)) return true;
-      // search in keywords
-      if (section.keywords.some((kw) => kw.toLowerCase().includes(q))) return true;
-      // search in rendered text content — extract text from ReactNode
-      const textContent = extractText(section.content).toLowerCase();
-      return textContent.includes(q);
-    });
-  }, [searchQuery]);
+  const query = searchQuery.trim().toLowerCase();
+  const startMatches = query !== '' && START_WORDS.includes(query);
+  const found = useMemo(() => allSections.filter((section) =>
+    section.title.toLowerCase().includes(query)
+    || section.keywords.some((kw) => kw.toLowerCase().includes(query))
+    || extractText(section.content).toLowerCase().includes(query)), [query]);
+  const groups = useMemo(() => TOPIC_GROUPS.map((group, i) => ({
+    title: group.title,
+    topics: [
+      ...group.ids.map((id) => allSections.find((x) => x.id === id)).filter((x): x is HelpSectionData => !!x),
+      ...(i === TOPIC_GROUPS.length - 1 ? allSections.filter((x) => !TOPIC_GROUPS.some((g) => g.ids.includes(x.id))) : []),
+    ],
+  })), []);
 
   return (
-    <div className="p-6 max-w-3xl mx-auto">
+    <div className="p-6 max-w-4xl mx-auto">
       {/* Page Header */}
       <div className="page-header">
         <div className="flex items-center gap-3">
           <HelpCircle className="w-7 h-7" style={{ color: sectionColor.color }} />
-          <h1 className="page-title">Help & Instructions</h1>
+          <h1 className="page-title">Help</h1>
         </div>
       </div>
 
@@ -1374,46 +1454,35 @@ export default function HelpPage() {
         )}
       </div>
 
-      {/* Search result count */}
-      {searchQuery && (
-        <p className="text-xs text-[var(--color-text-secondary)] mb-4">
-          {filteredSections.length === 0
-            ? 'No matching topics found. Try a different search term.'
-            : `Showing ${filteredSections.length} of ${allSections.length} topics`}
-        </p>
-      )}
-
-      {/* Help Sections */}
-      {filteredSections.map((section) => (
-        <HelpSection key={section.id} section={section} defaultOpen={!!searchQuery || undefined} />
-      ))}
-
-      {/* Updates info — not a collapsible section, just a small note */}
-      <div className="card p-5 mb-4">
-        <div className="flex items-center gap-2 mb-3">
-          <Settings className="w-5 h-5 text-[var(--color-primary)]" />
-          <h2 className="section-title mb-0">Updates</h2>
-        </div>
-        <div className="text-sm text-[var(--color-text-secondary)] space-y-2">
-          <p>
-            PocketChart checks for updates automatically when you launch the app. If an update is
-            available, you will see a notification in the bottom-right corner of the screen.
+      {query ? (
+        <>
+          <p className="text-sm text-[var(--color-text-secondary)] mb-3" role="status">
+            {found.length + (startMatches ? 1 : 0) === 0
+              ? 'Nothing found. Try a different word.'
+              : `Found in ${[startMatches && 'Getting started', found.length > 0 && `${found.length} ${found.length === 1 ? 'topic' : 'topics'}`].filter(Boolean).join(' and ')}`}
           </p>
-          <ul className="list-disc list-inside space-y-1.5 ml-1">
-            <li>
-              Click <B>Download Update</B> to begin downloading. You can continue working while it
-              downloads.
-            </li>
-            <li>
-              Once the download is complete, click <B>Restart Now</B> to apply the update, or choose
-              "Later" and the update will be installed the next time you close and reopen PocketChart.
-            </li>
-            <li>
-              Updates never affect your data. Your database and documents remain untouched.
-            </li>
-          </ul>
-        </div>
-      </div>
+          {startMatches && <GettingStarted />}
+          {found.length > 0 && (
+            <div className="card help-list mb-6">
+              {found.map((x) => <HelpTopic key={`${x.id}-found`} section={x} startOpen={found.length <= 3} />)}
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <GuideBanner />
+          <GettingStarted />
+          <h2 className="help-h2">All help topics</h2>
+          {groups.map((group) => (
+            <section key={group.title} className="card overflow-hidden mb-6">
+              <h3 className="card-head">{group.title}</h3>
+              <div className="help-list">
+                {group.topics.map((x) => <HelpTopic key={x.id} section={x} startOpen={false} />)}
+              </div>
+            </section>
+          ))}
+        </>
+      )}
 
       {/* Footer */}
       <div className="text-center text-xs text-[var(--color-text-secondary)] mt-8 pb-4">

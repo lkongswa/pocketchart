@@ -213,7 +213,7 @@ export default function NoteBankPage({ embedded }: NoteBankPageProps = {}) {
       {/* Add Phrase Form */}
       {showAddForm && (
         <div className="card p-5 mb-6">
-          <h3 className="section-title">New Phrase</h3>
+          <h3 className="card-head section-title">New Phrase</h3>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
             <div>
               <label className="label">Discipline</label>
@@ -302,7 +302,7 @@ export default function NoteBankPage({ embedded }: NoteBankPageProps = {}) {
 
         <div className="flex items-center gap-4 flex-wrap">
           {/* Discipline Tabs */}
-          <div className="flex items-center gap-1 bg-gray-100 rounded-lg p-1">
+          <div className="flex items-center gap-1 seg p-1">
             {DISCIPLINE_TABS.map((tab) => (
               <button
                 key={tab.value}
@@ -319,7 +319,7 @@ export default function NoteBankPage({ embedded }: NoteBankPageProps = {}) {
           </div>
 
           {/* Section Tabs */}
-          <div className="flex items-center gap-1 bg-gray-100 rounded-lg p-1">
+          <div className="flex items-center gap-1 seg p-1">
             {SECTION_TABS.map((tab) => (
               <button
                 key={tab.value}
