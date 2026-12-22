@@ -148,7 +148,8 @@ async function tour() {
   const version = await app.evaluate(({ app: a }) => a.getVersion());
   pass('app version', version);
   const dataPath = await page.evaluate(() => window.api.storage.getDataPath());
-  check('test uses its own throwaway data folder', path.resolve(dataPath) === path.resolve(userData), 'a temporary folder');
+  // realpath: on a Mac the temporary folder has two spellings (/var/... and /private/var/...).
+  check('test uses its own throwaway data folder', fs.realpathSync(dataPath) === fs.realpathSync(userData), 'a temporary folder');
 
   await go(page, '/', 'dashboard');
   await go(page, '/clients', 'clients', 'Rivera');
