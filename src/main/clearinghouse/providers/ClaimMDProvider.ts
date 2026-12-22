@@ -7,14 +7,14 @@
  * Never log what is sent or received: it holds patient details and the key.
  */
 import type { Claim837Envelope } from '../../edi837Generator';
-import type { ClaimAnswerNews, ClaimSubmissionResult, ClearinghouseProvider, ConnectionTestResult, PayerInfo } from '../ClearinghouseProvider';
+import type { ClaimAnswerNews, ClaimSubmissionResult, ClearinghouseProvider, ConnectionTestResult, CoverageAnswer, PayerInfo } from '../ClearinghouseProvider';
 import { parseXml, XmlNode } from '../xml';
 
 const HOST = 'https://svc.claim.md/services';
 const TIMEOUT_MS = 60_000;
 const NEVER_LEFT = ['ENOTFOUND', 'ECONNREFUSED', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT'];
 
-type Answer = { ok: true; root: XmlNode } | { ok: false; message: string; /** It may have arrived anyway. */ unsure?: boolean };
+type Answer = { ok: true; root: XmlNode } | { ok: false; message: string; /** It may have arrived anyway. */ unsure?: boolean; /** Claim.MD answered with an <error>. */ said?: boolean };
 
 const named = (node: XmlNode, name: string) => node.children.filter((c) => c.name === name);
 
@@ -53,7 +53,7 @@ export class ClaimMDProvider implements ClearinghouseProvider {
     }
     const root = parseXml(xml);
     const errors = root ? (root.name === 'error' ? [root] : named(root, 'error')) : [];
-    if (errors.length > 0) return { ok: false, message: `Claim.MD said: ${errors.map(errorText).join(' ')}` };
+    if (errors.length > 0) return { ok: false, said: true, message: `Claim.MD said: ${errors.map(errorText).join(' ')}` };
     if (response.status === 401 || response.status === 403) return { ok: false, message: 'Claim.MD refused the request. Check the account key, or wait a minute and try again.' };
     if (!response.ok) return { ok: false, unsure: response.status >= 500, message: `Claim.MD had a problem (error ${response.status}).` };
     if (!root) return { ok: false, unsure: true, message: 'PocketChart couldn’t read Claim.MD’s answer.' };
@@ -101,6 +101,13 @@ export class ClaimMDProvider implements ClearinghouseProvider {
       return { success: false, message: `Claim.MD sent it back. ${why}`.trim() };
     }
     return { success: true, clearinghouseClaimId: claim.attrs.claimmd_id || undefined, message: 'Claim.MD has the claim.' };
+  }
+
+  /** One coverage check (eligdata). An <error> is the plan's or Claim.MD's answer too, so it is kept. */
+  async checkCoverage(fields: Record<string, string>): Promise<CoverageAnswer> {
+    const answer = await this.call('eligdata', this.form(fields));
+    if (answer.ok) return { answered: true, root: answer.root };
+    return { answered: false, refused: !!answer.said, message: answer.message };
   }
 
   /** Everything Claim.MD has said about claims since the last time. `after` is the lastId it gave then. */

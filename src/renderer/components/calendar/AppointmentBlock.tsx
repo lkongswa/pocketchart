@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { FilePlus2, FileText, Send } from 'lucide-react';
+import { FilePlus2, FileText, Send, Video } from 'lucide-react';
 import type { Appointment, AppointmentStatus, VisitType, SessionType } from '../../../shared/types';
 import { VISIT_TYPE_LABELS, SESSION_TYPE_LABELS } from '../../../shared/types';
 import { isPrivatePayException } from '../../../shared/billingOptions';
@@ -356,6 +356,22 @@ export default function AppointmentBlock({
     </button>
   ) : reminderBadge;
 
+  // Video visit: one click opens the meeting (Google Meet, Zoom, …) in the browser.
+  const meetingLink = (appointment.meeting_link || '').trim();
+  const joinButton = /^https?:\/\//i.test(meetingLink) && appointment.status !== 'cancelled' ? (
+    <button
+      type="button"
+      className="flex items-center flex-shrink-0 rounded p-0.5 text-teal-600 transition-colors hover:bg-white/70 hover:text-teal-800"
+      title="Join the video visit"
+      data-testid="join-video"
+      onClick={(e) => { e.stopPropagation(); e.preventDefault(); window.api.shell.openExternal(meetingLink); }}
+      onMouseDown={(e) => e.stopPropagation()}
+      draggable={false}
+    >
+      <Video className="w-3.5 h-3.5" />
+    </button>
+  ) : null;
+
   // Location note (city / zip) — one steady colour per place so same-area visits group at a glance.
   const locationNote = (appointment.location_note || '').trim();
   const locationTag = locationNote ? <LocationTag appointment={appointment} /> : null;
@@ -401,6 +417,7 @@ export default function AppointmentBlock({
         {visitBadge}
         {dollarBadge}
         {reminderBadge}
+        {joinButton}
       </div>
     );
   }
@@ -441,6 +458,7 @@ export default function AppointmentBlock({
           {visitBadge}
           {dollarBadge}
           {reminderControl}
+          {joinButton}
         </div>
       </div>
       <div

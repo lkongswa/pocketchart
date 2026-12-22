@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle, Loader2 } from 'lucide-react';
+import { AlertCircle, CheckCircle, ExternalLink, Loader2 } from 'lucide-react';
 import type { ClearinghousePayer } from '../../shared/types';
 
 type Status = Awaited<ReturnType<typeof window.api.clearinghouse.getStatus>>;
 const says = (err: unknown) => String((err as Error)?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
-const NEEDS: Record<string, string> = { yes: 'Ready to use', enrollment: 'Enroll first', no: 'Not available' };
+// What each insurance asks of every Claim.MD customer, from Claim.MD's payer list.
+// It says nothing about whether this practice has signed up yet.
+const NEEDS: Record<string, string> = { yes: 'No sign-up needed', enrollment: 'Sign up in Claim.MD', no: 'Not offered' };
+const CLAIMMD_LOGIN = 'https://www.claim.md/login';
 
 /** Settings > Electronic Claims: connects the practice's own Claim.MD account. */
 export default function ClearinghouseSettings({ onStatus, onToast }: { onStatus: (status: Status) => void; onToast: (message: string) => void }) {
@@ -96,8 +99,17 @@ export default function ClearinghouseSettings({ onStatus, onToast }: { onStatus:
       {status.testAccount
         ? <p className="text-sm text-amber-700">This is a test account. Only send made-up patients. Nothing reaches an insurance.</p>
         : <p className="text-sm text-[var(--color-text-secondary)]">A new Claim.MD account holds each claim until you approve it on their Manage Claims page.</p>}
+      <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-3 space-y-2" data-testid="clearinghouse-finish-setup">
+        <p className="text-sm font-semibold">Finish your setup in Claim.MD</p>
+        <p className="text-sm text-[var(--color-text-secondary)]">
+          PocketChart only sends the claims. Choosing which insurances you bill happens in your Claim.MD account, and many insurances want you to sign up with them first. In Claim.MD, open <strong>Prov. Enrollment</strong>, click your practice, search for the insurance and follow its steps. Medicare is signed up through your Medicare office’s website. Claim.MD shows you how.
+        </p>
+        <button type="button" className="btn-secondary text-sm gap-1.5" onClick={() => window.api.shell.openExternal(CLAIMMD_LOGIN)}>
+          <ExternalLink className="w-4 h-4" />Open Claim.MD
+        </button>
+      </div>
       <form onSubmit={find}>
-        <label className="label" htmlFor="payer-name">Find a Payer ID</label>
+        <label className="label" htmlFor="payer-name">Look up a Payer ID for a patient’s chart</label>
         <div className="flex gap-2">
           <input id="payer-name" className="input" placeholder="Insurance name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />
           <button type="submit" className="btn-secondary text-sm" disabled={busy || name.trim().length < 2}>Find</button>
@@ -106,9 +118,11 @@ export default function ClearinghouseSettings({ onStatus, onToast }: { onStatus:
       </form>
       {alert}
       {payers && (payers.length === 0 ? <p className="text-sm">No insurance by that name.</p> : (
+        <div className="space-y-1.5">
+        <p className="text-xs text-[var(--color-text-tertiary)]">What each insurance asks of every Claim.MD customer. Whether you’ve signed up shows in Claim.MD, under Prov. Enrollment.</p>
         <div className="overflow-auto max-h-72">
           <table className="w-full text-sm text-left">
-            <thead><tr><th className="py-1.5 pr-3">Insurance</th><th className="py-1.5 pr-3">Payer ID</th><th className="py-1.5 pr-3">Claims</th><th className="py-1.5">Payment reports</th></tr></thead>
+            <thead><tr><th className="py-1.5 pr-3">Insurance</th><th className="py-1.5 pr-3">Payer ID</th><th className="py-1.5 pr-3">For claims</th><th className="py-1.5">For payment reports</th></tr></thead>
             <tbody>
               {payers.map((p, i) => (
                 <tr key={`${p.payerId}-${i}`} className="border-t border-[var(--color-border)]">
@@ -120,6 +134,7 @@ export default function ClearinghouseSettings({ onStatus, onToast }: { onStatus:
               ))}
             </tbody>
           </table>
+        </div>
         </div>
       ))}
     </div>

@@ -11,8 +11,9 @@ import {
   endOfMonth,
 } from 'date-fns';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Copy, Clipboard, Edit3, Trash2, X, Ban, AlertTriangle, ListTodo, ChevronLeft, ChevronRight, GripVertical, CheckCircle2, Undo2, Plus, FileText, Link2, Check, UserPlus, Lock, PanelRightOpen, PanelRightClose, Clock, Send, Search } from 'lucide-react';
-import type { Appointment, AppointmentStatus, Invoice, InvoiceItem, DashboardTodo, CalendarBlock, QuickLink } from '../../shared/types';
+import { Copy, Clipboard, Edit3, Trash2, X, Ban, AlertTriangle, ListTodo, ChevronLeft, ChevronRight, GripVertical, CheckCircle2, Undo2, Plus, FileText, Link2, Check, UserPlus, Lock, PanelRightOpen, PanelRightClose, Clock, Send, Search, CalendarClock, Video, RefreshCw } from 'lucide-react';
+import type { Appointment, AppointmentStatus, Invoice, InvoiceItem, DashboardTodo, CalendarBlock, QuickLink, CalendarPendingEvent, CalendarEventDetail, CalendarSyncStatus } from '../../shared/types';
+import { calendarLabel, syncToast } from '../utils/calendarSyncMessage';
 import { useTier } from '../hooks/useTier';
 import { openAppointmentDoc, isNewToPractice } from '../utils/appointmentDoc';
 import WaitlistPanel from '../components/WaitlistPanel';
@@ -26,6 +27,7 @@ import WeekView from '../components/calendar/WeekView';
 import MonthView from '../components/calendar/MonthView';
 import QuickCreatePopover from '../components/calendar/QuickCreatePopover';
 import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu';
+import CalendarImportWindow, { type CalendarWindowState } from '../components/calendar/CalendarImportWindow';
 
 type CalendarView = 'day' | 'week' | 'month';
 
@@ -140,6 +142,14 @@ export default function CalendarPage() {
 
   // Calendar blocks (admin time blocks — separate from appointments)
   const [calendarBlocks, setCalendarBlocks] = useState<CalendarBlock[]>([]);
+  // Connected calendar (read-only): events still waiting for the user, and how many things need a look.
+  const [pendingCalEvents, setPendingCalEvents] = useState<CalendarPendingEvent[]>([]);
+  const [calReviewCount, setCalReviewCount] = useState(0);
+  const [calStatus, setCalStatus] = useState<CalendarSyncStatus | null>(null);
+  const [calRefreshing, setCalRefreshing] = useState(false);
+  const [calWindow, setCalWindow] = useState<CalendarWindowState>(null);
+  // The visit form opened from a calendar event (filled in from it; saving links the two).
+  const [calVisitFrom, setCalVisitFrom] = useState<{ detail: CalendarEventDetail; clientId: number | null } | null>(null);
 
   // Block context menu state
   const [blockContextMenu, setBlockContextMenu] = useState<BlockContextMenu | null>(null);
@@ -244,10 +254,61 @@ export default function CalendarPage() {
     }
   }, [getDateRange]);
 
+  const loadCalendarImport = useCallback(async () => {
+    try {
+      const { startDate, endDate } = getDateRange();
+      const [pending, count, status] = await Promise.all([
+        window.api.calendarSync.pendingInRange({ startDate, endDate }),
+        window.api.calendarSync.reviewCount(),
+        window.api.calendarSync.status(),
+      ]);
+      setPendingCalEvents(pending);
+      setCalReviewCount(count);
+      setCalStatus(status);
+    } catch (err) {
+      console.error('Failed to load calendar import:', err);
+    }
+  }, [getDateRange]);
+
   useEffect(() => {
     loadAppointments();
     loadCalendarBlocks();
-  }, [loadAppointments, loadCalendarBlocks]);
+    loadCalendarImport();
+  }, [loadAppointments, loadCalendarBlocks, loadCalendarImport]);
+
+  // The connected calendar changed (a sync ran, or something was placed): redraw.
+  useEffect(() => {
+    const offChanged = window.api.calendarSync.onChanged(() => {
+      loadAppointments();
+      loadCalendarBlocks();
+      loadCalendarImport();
+    });
+    const offOpen = window.api.calendarSync.onOpenReview(() => setCalWindow({ kind: 'review' }));
+    return () => { offChanged(); offOpen(); };
+  }, [loadAppointments, loadCalendarBlocks, loadCalendarImport]);
+
+  // Refresh button: read the connected calendar now, redraw, and say what changed.
+  const refreshConnectedCalendar = async () => {
+    if (calRefreshing) return;
+    setCalRefreshing(true);
+    try {
+      const r = await window.api.calendarSync.syncNow();
+      setToast(syncToast(r));
+    } catch (err: any) {
+      setToast({ msg: (err?.message || 'The calendar couldn\'t be read.').replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), kind: 'error' });
+    } finally {
+      setCalRefreshing(false);
+      await Promise.all([loadAppointments(), loadCalendarBlocks(), loadCalendarImport()]);
+    }
+  };
+
+  // Save the visit made from a calendar event, then link the two so later calendar changes follow.
+  const handleSaveCalendarVisit = async (data: Partial<Appointment>) => {
+    if (!calVisitFrom) return;
+    const created = await window.api.appointments.create(data);
+    if (created?.id) await window.api.calendarSync.linkVisit(calVisitFrom.detail.id, created.id);
+    await Promise.all([loadAppointments(), loadCalendarBlocks(), loadCalendarImport()]);
+  };
 
   // If we navigated here with a prefill payload (e.g., from EntityDetailPage's
   // "Schedule" button on an unscheduled contractor patient), auto-open the
@@ -555,7 +616,7 @@ export default function CalendarPage() {
       const tag = target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
       // Bail if any modal / context menu is open — those have their own key handlers.
-      if (modalOpen || contextMenu || blockContextMenu || slotContextMenu || newEvent || editingBlock) return;
+      if (modalOpen || contextMenu || blockContextMenu || slotContextMenu || newEvent || editingBlock || calWindow || calVisitFrom) return;
 
       switch (e.key) {
         case 't':
@@ -614,7 +675,7 @@ export default function CalendarPage() {
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
-  }, [modalOpen, contextMenu, blockContextMenu, slotContextMenu, showShortcutsHelp, newEvent, editingBlock]);
+  }, [modalOpen, contextMenu, blockContextMenu, slotContextMenu, showShortcutsHelp, newEvent, editingBlock, calWindow, calVisitFrom]);
 
   // Handle todo dropped onto calendar — create admin block (NOT an appointment)
   const handleTodoDrop = async (todoId: number, date: string, time?: string) => {
@@ -975,6 +1036,35 @@ export default function CalendarPage() {
         onPickerOpenChange={setPickerOpen}
       />
 
+      {/* Connected calendar: refresh it now, and bookings PocketChart couldn't place by itself */}
+      {(calStatus?.connected || calReviewCount > 0) && (
+        <div className="flex items-center gap-2 mt-2 self-start">
+          {calStatus?.connected && (
+            <button
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-[var(--color-border)] rounded-lg text-xs text-[var(--color-text)] hover:bg-gray-50 disabled:opacity-60"
+              onClick={refreshConnectedCalendar}
+              disabled={calRefreshing}
+              title={`Read ${calendarLabel(calStatus)} now${calStatus.lastSuccessAt ? ` (last read ${new Date(calStatus.lastSuccessAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })})` : ''}. It's also read every 5 minutes.`}
+              data-testid="calendar-refresh"
+            >
+              <RefreshCw size={13} className={calRefreshing ? 'animate-spin' : ''} />
+              <span className="font-medium">{calRefreshing ? 'Checking…' : `Refresh ${calendarLabel(calStatus) === 'Google Calendar' ? 'Google Calendar' : 'calendar'}`}</span>
+            </button>
+          )}
+          {calReviewCount > 0 && (
+            <button
+              className="flex items-center gap-2 px-3 py-1.5 bg-amber-50 border border-amber-300 rounded-lg text-xs text-amber-900 hover:bg-amber-100"
+              onClick={() => setCalWindow({ kind: 'review' })}
+              data-testid="calendar-review-chip"
+            >
+              <CalendarClock size={13} className="text-amber-600" />
+              <span className="font-medium">{calReviewCount} from your calendar to look at</span>
+              <ChevronRight size={13} />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Clipboard indicator */}
       {(clipboardAppt || clipboardEvent) && (
         <div className="flex items-center gap-2 mt-2 px-3 py-1.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-700">
@@ -1022,6 +1112,8 @@ export default function CalendarPage() {
               onBlockRemove={handleBlockRemoveInline}
               onCreateAtSlot={handleCreateAtSlot}
               paymentStatusMap={paymentStatusMap}
+              pendingCalendarEvents={pendingCalEvents}
+              onPendingCalendarEventClick={(ev) => setCalWindow({ kind: 'event', id: ev.id })}
             />
           ) : currentView === 'week' ? (
             <WeekView
@@ -1044,6 +1136,8 @@ export default function CalendarPage() {
               onBlockRemove={handleBlockRemoveInline}
               onCreateAtSlot={handleCreateAtSlot}
               paymentStatusMap={paymentStatusMap}
+              pendingCalendarEvents={pendingCalEvents}
+              onPendingCalendarEventClick={(ev) => setCalWindow({ kind: 'event', id: ev.id })}
             />
           ) : (
             <MonthView
@@ -1059,6 +1153,8 @@ export default function CalendarPage() {
               onBlockToggleDone={handleToggleBlockDone}
               onBlockRemove={handleBlockRemoveInline}
               paymentStatusMap={paymentStatusMap}
+              pendingCalendarEvents={pendingCalEvents}
+              onPendingCalendarEventClick={(ev) => setCalWindow({ kind: 'event', id: ev.id })}
             />
           )}
         </div>
@@ -1401,6 +1497,30 @@ export default function CalendarPage() {
             onClick: () => { setContextMenu(null); handleNoteClick(appt); },
           },
         ];
+        if (appt.meeting_link && /^https?:\/\//i.test(appt.meeting_link) && appt.status !== 'cancelled') {
+          items.push({
+            label: 'Join video visit',
+            icon: <Video size={14} />,
+            className: 'hover:bg-teal-50 text-teal-700',
+            onClick: () => { setContextMenu(null); window.api.shell.openExternal(appt.meeting_link!); },
+          });
+        }
+        // Came in from the connected calendar but isn't a client visit (lunch, a meeting): make it a plain event.
+        if (appt.external_event_id && !appt.note_id && !(appt as any).evaluation_id) {
+          items.push({
+            label: 'Not a client visit: make it an event',
+            icon: <CalendarClock size={14} />,
+            onClick: async () => {
+              setContextMenu(null);
+              try {
+                await window.api.calendarSync.visitToEvent(appt.id);
+              } catch (err: any) {
+                setToast({ msg: (err?.message || 'That didn\'t work.').replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), kind: 'error' });
+              }
+              await Promise.all([loadAppointments(), loadCalendarBlocks(), loadCalendarImport()]);
+            },
+          });
+        }
         // Split the day: an insured patient's visit can be followed by a private-pay one.
         if (appt.client_id && !appt.entity_id && (appt.client_insurance_payer || '').trim()
           && appt.payer_type !== 'private' && appt.status !== 'cancelled') {
@@ -1477,6 +1597,23 @@ export default function CalendarPage() {
             onClick: () => handleStartEditBlock(block),
           },
         ];
+        if (block.meeting_link && /^https?:\/\//i.test(block.meeting_link)) {
+          items.push({
+            label: 'Join video meeting',
+            icon: <Video size={14} />,
+            className: 'hover:bg-teal-50 text-teal-700',
+            onClick: () => { setBlockContextMenu(null); window.api.shell.openExternal(block.meeting_link!); },
+          });
+        }
+        // An event that came in from the connected calendar but is really a client visit.
+        if (block.external_event_id) {
+          items.push({
+            label: 'Make it a client visit…',
+            icon: <UserPlus size={14} />,
+            className: 'hover:bg-teal-50 text-teal-700',
+            onClick: () => { setBlockContextMenu(null); setCalWindow({ kind: 'event', id: block.external_event_id! }); },
+          });
+        }
         if (block.source_todo_id) {
           items.push({
             label: 'Remove & Restore Task',
@@ -1672,6 +1809,30 @@ export default function CalendarPage() {
         prefillEntityPatient={prefillEntityPatient}
       />
 
+      {/* A visit made from a calendar event: filled in from it, linked to it on save */}
+      <AppointmentModal
+        isOpen={!!calVisitFrom}
+        onClose={() => setCalVisitFrom(null)}
+        onSave={handleSaveCalendarVisit}
+        appointment={null}
+        defaultDate={calVisitFrom?.detail.start_date}
+        defaultTime={calVisitFrom?.detail.start_time}
+        defaultDuration={calVisitFrom?.detail.duration_minutes}
+        defaultMeetingLink={calVisitFrom?.detail.meeting_link || null}
+        defaultClientId={calVisitFrom?.clientId ?? null}
+        defaultSearch={calVisitFrom && !calVisitFrom.clientId ? (calVisitFrom.detail.guests[0]?.name || '') : ''}
+        fromCalendarTitle={calVisitFrom ? calVisitFrom.detail.title : null}
+      />
+
+      <CalendarImportWindow
+        state={calWindow}
+        onClose={() => setCalWindow(null)}
+        onOpen={setCalWindow}
+        onMakeVisit={(detail, clientId) => { setCalWindow(null); setCalVisitFrom({ detail, clientId }); }}
+        onShowDate={(date) => { setCurrentDate(new Date(date + 'T00:00:00')); setCurrentView('day'); }}
+        onChanged={() => { loadAppointments(); loadCalendarBlocks(); loadCalendarImport(); }}
+      />
+
       {/* Trial Expired Modal */}
       {showExpiredModal && <TrialExpiredModal onClose={dismissExpiredModal} />}
 
@@ -1742,7 +1903,7 @@ export default function CalendarPage() {
         </div>
       )}
 
-      {/* Reminder send toast */}
+      {/* Toast: reminder sent, calendar refreshed, … */}
       {toast && (
         <div
           className={`fixed bottom-4 right-4 z-[9999] flex items-center gap-2 px-4 py-3 rounded-lg shadow-lg text-sm font-medium text-white animate-fade-in ${

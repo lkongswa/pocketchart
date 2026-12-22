@@ -7,6 +7,7 @@ import { DENIAL_CODES } from '../shared/denialCodes';
 // means adding a cipher-capable SQLite build; the encrypt/decrypt helpers below assume one.
 // Alias for compatibility with existing code that references SqlcipherDatabase
 const SqlcipherDatabase = Database;
+import { isDocumentFile } from './backupFiles';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
@@ -387,6 +388,68 @@ function columnExists(tableName: string, columnName: string): boolean {
   const cols = db.pragma(`table_info(${tableName})`) as Array<{ name: string }>;
   return cols.some((col) => col.name === columnName);
 }
+
+/**
+ * Calendar import tables (upgrade 92). Safe to run any number of times, and run at every start as
+ * well as by the upgrade: a database whose version already reached 92 another way (a build where
+ * 92 was a different upgrade) would otherwise never get them.
+ */
+function ensureCalendarImportTables(): void {
+  // One row per connected calendar address (kind 'ical_url', address stored encrypted) or
+  // per file import (kind 'ics_file'). Nothing is ever written back to the calendar.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS external_calendars (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind TEXT NOT NULL,
+      name TEXT DEFAULT '',
+      url_enc TEXT DEFAULT NULL,
+      last_sync_at TEXT DEFAULT NULL,
+      last_success_at TEXT DEFAULT NULL,
+      last_error TEXT DEFAULT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      deleted_at TEXT DEFAULT NULL
+    )
+  `);
+  // One row per event (or per instance of a repeating event) seen in a calendar.
+  // state: 'pending' (waiting for the user), 'visit' (linked to appointment_id),
+  // 'event' (linked to block_id), 'ignored' (user said skip it, or deleted what it made),
+  // 'removed' (gone from or cancelled in the calendar before it was placed).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS external_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      calendar_id INTEGER NOT NULL REFERENCES external_calendars(id),
+      uid TEXT NOT NULL,
+      instance_key TEXT NOT NULL DEFAULT '',
+      start_ms INTEGER NOT NULL,
+      start_date TEXT NOT NULL,
+      start_time TEXT NOT NULL,
+      duration_minutes INTEGER NOT NULL DEFAULT 60,
+      title TEXT DEFAULT '',
+      location TEXT DEFAULT '',
+      meeting_link TEXT DEFAULT NULL,
+      guests TEXT DEFAULT '[]',
+      cancelled INTEGER NOT NULL DEFAULT 0,
+      content_hash TEXT DEFAULT NULL,
+      applied_hash TEXT DEFAULT NULL,
+      state TEXT NOT NULL DEFAULT 'pending',
+      appointment_id INTEGER DEFAULT NULL,
+      block_id INTEGER DEFAULT NULL,
+      suggested_appointment_id INTEGER DEFAULT NULL,
+      auto_linked INTEGER NOT NULL DEFAULT 0,
+      overlap INTEGER NOT NULL DEFAULT 0,
+      overlap_ok INTEGER NOT NULL DEFAULT 0,
+      first_seen_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      last_seen_at TEXT DEFAULT NULL,
+      UNIQUE(calendar_id, uid, instance_key)
+    )
+  `);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_external_events_appointment ON external_events(appointment_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_external_events_block ON external_events(block_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_external_events_state ON external_events(state, start_ms)');
+  // Non-client calendar events can carry a video link too (a staff meeting on Meet).
+  if (!columnExists('calendar_blocks', 'meeting_link')) db.exec('ALTER TABLE calendar_blocks ADD COLUMN meeting_link TEXT DEFAULT NULL');
+}
+
 
 function runMigrations(): void {
   const currentVersion = getSchemaVersion();
@@ -2968,20 +3031,47 @@ function runMigrations(): void {
         for (const r of ['N286', 'N264', 'N265', 'M76', 'MA130', 'N362', 'N382']) put(r, '', r);
       },
     },
+    {
+      version: 92,
+      description: 'Calendar import: bookings read from a Google (or other) calendar address or .ics file',
+      up: () => {
+        ensureCalendarImportTables();
+      },
+    },
+    {
+      // 93, not 92: the Google Calendar import took 92. Every step checks first, so this is safe to run
+      // on a database that already got these columns from an early build that numbered it 92.
+      version: 93,
+      description: 'Coverage checks through the clearinghouse, calls to the plan, and who approved an authorization',
+      up: () => {
+        // status: active | inactive | unknown | refused. summary: JSON CoverageSummary (src/shared/coverage.ts).
+        // service_date: the date asked about. message: what the plan or Claim.MD said when it refused.
+        if (!columnExists('eligibility_checks', 'status')) db.exec("ALTER TABLE eligibility_checks ADD COLUMN status TEXT DEFAULT ''");
+        if (!columnExists('eligibility_checks', 'summary')) db.exec('ALTER TABLE eligibility_checks ADD COLUMN summary TEXT DEFAULT NULL');
+        if (!columnExists('eligibility_checks', 'service_date')) db.exec('ALTER TABLE eligibility_checks ADD COLUMN service_date TEXT DEFAULT NULL');
+        if (!columnExists('eligibility_checks', 'message')) db.exec("ALTER TABLE eligibility_checks ADD COLUMN message TEXT DEFAULT ''");
+        // A call to the insurance: its reference number, and about = 'insurance' so Coverage lists it.
+        if (!columnExists('communication_log', 'reference_number')) db.exec("ALTER TABLE communication_log ADD COLUMN reference_number TEXT DEFAULT ''");
+        if (!columnExists('communication_log', 'about')) db.exec("ALTER TABLE communication_log ADD COLUMN about TEXT DEFAULT ''");
+        if (!columnExists('authorizations', 'approved_by')) db.exec("ALTER TABLE authorizations ADD COLUMN approved_by TEXT DEFAULT ''");
+      },
+    },
   ];
 
   const pendingMigrations = migrations.filter((m) => m.version > currentVersion);
 
-  if (pendingMigrations.length === 0) return;
+  if (pendingMigrations.length > 0) {
+    const runAll = db.transaction(() => {
+      for (const migration of pendingMigrations) {
+        migration.up();
+        setSchemaVersion(migration.version);
+      }
+    });
+    runAll();
+  }
 
-  const runAll = db.transaction(() => {
-    for (const migration of pendingMigrations) {
-      migration.up();
-      setSchemaVersion(migration.version);
-    }
-  });
-
-  runAll();
+  // Every start, whatever the version says (see ensureCalendarImportTables).
+  ensureCalendarImportTables();
 }
 
 function createIndexes(): void {
@@ -3228,7 +3318,7 @@ function createTables(): void {
 // Must equal the highest migration version above: bump it with every new migration. If it lags,
 // the restore check refuses backups made by this same version of the app.
 // test/schema-version.check.js fails when the two disagree.
-const LATEST_SCHEMA_VERSION = 91;
+const LATEST_SCHEMA_VERSION = 93;
 
 /**
  * Run PRAGMA quick_check — a fast consistency check on every launch.
@@ -3549,7 +3639,9 @@ export function restoreFullDatabase(backupDbPath: string): void {
 export function importSelectedClients(
   backupPath: string,
   masterKeyHex: string,
-  clientIds: number[]
+  clientIds: number[],
+  /** The backup's documents, laid out as in the data folder (null: the backup has none). */
+  backupFilesDir: string | null = null,
 ): {
   success: boolean;
   clients: number;
@@ -4021,9 +4113,19 @@ export function importSelectedClients(
           }
         }
 
-        // Client documents (DB records only — physical file copying deferred)
+        // Client documents: the record, and the file itself when the backup has it.
         const docs = backupDb.prepare("SELECT * FROM client_documents WHERE client_id = ?").all(oldClientId) as any[];
+        let missing = 0;
         for (const doc of docs) {
+          const name = path.basename(String(doc.filename || ''));
+          const from = backupFilesDir && name && name === doc.filename && isDocumentFile(name) ? path.join(backupFilesDir, 'documents', String(oldClientId), name) : '';
+          if (from && fs.existsSync(from)) {
+            const dir = path.join(getDataPath(), 'documents', String(newClientId));
+            fs.mkdirSync(dir, { recursive: true });
+            if (!fs.existsSync(path.join(dir, name))) fs.copyFileSync(from, path.join(dir, name));
+          } else {
+            missing++;
+          }
           db.prepare(`
             INSERT INTO client_documents (client_id, filename, original_name, file_type, file_size, category, notes, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -4033,9 +4135,10 @@ export function importSelectedClients(
           );
           counts.documents++;
         }
-        if (docs.length > 0) {
+        if (missing > 0) {
+          counts.documentFilesMissing += missing;
           const docClient = backupDb.prepare("SELECT first_name, last_name FROM clients WHERE id = ?").get(oldClientId) as any;
-          warnings.push(`${docs.length} document records imported for ${docClient?.first_name || 'client'} — physical files may need to be re-uploaded.`);
+          warnings.push(`${missing} of ${docClient?.first_name || 'this client'}’s documents aren’t in this backup, so they’re listed but won’t open. Upload them again.`);
         }
 
         // Staged goals

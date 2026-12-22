@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Settings, Building2, User, Stethoscope, Info, Save, CheckCircle, Database, Download, FileSpreadsheet, HardDrive, FolderOpen, RotateCcw, Upload, Trash2, Image, Clock, AlertTriangle, AlertCircle, Shield, Lock, PenLine, BookOpen, ChevronDown, ChevronRight, ShieldCheck, Key, Monitor, Loader2, DollarSign, Plus, Eye, EyeOff, KeyRound, Printer, Mail, MessageSquare, Bell, Receipt, RefreshCw, Sun, Moon, Palette, Type, Contrast } from 'lucide-react';
+import { Settings, Building2, User, Stethoscope, Info, Save, CheckCircle, Database, Download, FileSpreadsheet, HardDrive, FolderOpen, RotateCcw, Upload, Trash2, Image, Clock, AlertTriangle, AlertCircle, Shield, Lock, PenLine, BookOpen, ChevronDown, ChevronRight, ShieldCheck, Key, Monitor, Loader2, DollarSign, Plus, Eye, EyeOff, KeyRound, Printer, Mail, MessageSquare, Bell, Receipt, RefreshCw, Sun, Moon, Palette, Type, Contrast, CalendarClock } from 'lucide-react';
 import type { Practice, Discipline, NoteFormat, CloudDetectionResult, AppTier, FeeScheduleEntry, DiscountTemplate, DiscountType } from '../../shared/types';
 import FeeScheduleTable from '../components/FeeScheduleTable';
 import { NOTE_FORMAT_LABELS, DISCIPLINE_DEFAULT_FORMAT, PURCHASE_URL } from '../../shared/types';
@@ -13,6 +13,7 @@ import RestoreConfirmationModal from '../components/RestoreConfirmationModal';
 import ImportClientSelector from '../components/ImportClientSelector';
 import PhysicianDirectoryModal from '../components/PhysicianDirectoryModal';
 import ClearinghouseSettings from '../components/ClearinghouseSettings';
+import CalendarImportSettings from '../components/CalendarImportSettings';
 import { useSectionColor } from '../hooks/useSectionColor';
 import { useTier } from '../hooks/useTier';
 import { useAccessibilityPrefs } from '../hooks/useAccessibilityPrefs';
@@ -3139,6 +3140,18 @@ export default function SettingsPage() {
             </p>
           </div>
         </div>
+      </CollapsibleSection>
+
+      {/* Calendar import — read bookings from Google Calendar (or any iCal address / .ics file) */}
+      <CollapsibleSection
+        icon={<CalendarClock className="w-5 h-5" />}
+        title="Calendar Import"
+        description="Bring bookings in from Google Calendar"
+        sectionId="settings-calendar-import"
+        isOpen={openSectionId === 'calendar-import'}
+        onToggle={() => toggleSection('calendar-import')}
+      >
+        <CalendarImportSettings />
       </CollapsibleSection>
 
       {/* Reminder Templates (Pro) — wording, default video link, timing */}

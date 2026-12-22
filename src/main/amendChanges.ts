@@ -257,3 +257,92 @@ export function describeEvalChanges(
   }
   return out;
 }
+
+// ── Progress reports and discharge summaries ──────────────────────────
+// Besides the note itself, these two keep a summary (progress_report_data / discharge_data)
+// and one row per goal (progress_report_goals). Only what the clinician writes is compared.
+
+/** The parts of one goal's row in a report that can be amended. */
+export interface ReportGoalRow {
+  goal_id: number;
+  goal_text_snapshot?: string;
+  status_at_report?: string;
+  current_value?: string;
+  performance_data?: string;
+  clinical_notes?: string;
+}
+
+const PR_GOAL_STATUS: Record<string, string> = {
+  progressing: 'Progressing', met: 'Met', regressed: 'Regressed', plateau: 'Plateau', discontinued: 'Discontinued', modified: 'Modified',
+};
+const DC_GOAL_STATUS: Record<string, string> = {
+  met: 'Met', partially_met: 'Partially met', not_met: 'Not met', discontinued: 'Discontinued', deferred: 'Deferred (referred out)',
+};
+const DC_REASON: Record<string, string> = {
+  goals_met: 'Goals met / max benefit reached', patient_choice: 'Patient choice', non_compliance: 'Non-compliance / attendance',
+  moved: 'Moved / relocated', physician_order: 'Physician order to discharge', auth_exhausted: 'Authorization / insurance exhausted',
+  referred_out: 'Referred to another provider', medical_change: 'Medical status change', other: 'Other',
+};
+const DC_RECOMMENDATION: Record<string, string> = {
+  home_program: 'Home program', caregiver_training: 'Caregiver training', referral: 'Referral to another provider',
+  return_to_therapy: 'Return to therapy if condition changes', follow_up_physician: 'Follow up with physician', equipment: 'Equipment',
+};
+
+const perWeek = (v: unknown): string => (Number(v) ? `${Number(v)}x/week` : '');
+const weeks = (v: unknown): string => (Number(v) ? `${Number(v)} ${Number(v) === 1 ? 'week' : 'weeks'}` : '');
+
+/** What changed in a progress report's or discharge summary's own parts: its summary and its goals. */
+export function describeReportChanges(
+  noteType: string,
+  oldData: Record<string, any>, nextData: Record<string, any>,
+  oldGoals: ReportGoalRow[], nextGoals: ReportGoalRow[],
+): string[] {
+  const out: string[] = [];
+  const add = (line: string | null) => { if (line) out.push(line); };
+  const isDischarge = noteType === 'discharge';
+
+  if (isDischarge) {
+    add(describeField('Discharge reason', DC_REASON[clean(oldData.discharge_reason)] || oldData.discharge_reason,
+      DC_REASON[clean(nextData.discharge_reason)] || nextData.discharge_reason));
+    add(describeField('Discharge reason details', oldData.discharge_reason_detail, nextData.discharge_reason_detail));
+    add(describeField('Start of care', longDate(oldData.start_of_care), longDate(nextData.start_of_care)));
+    add(describeField('Discharge date', longDate(oldData.discharge_date), longDate(nextData.discharge_date)));
+    add(describeField('Total visits', Number(oldData.total_visits) || '', Number(nextData.total_visits) || ''));
+    add(describeField('Frequency', perWeek(oldData.frequency_per_week), perWeek(nextData.frequency_per_week)));
+    add(describeField('Duration', weeks(oldData.duration_weeks), weeks(nextData.duration_weeks)));
+    add(describeField('Primary diagnosis', oldData.primary_dx, nextData.primary_dx));
+    add(describeField('Prior level of function', oldData.prior_level_of_function, nextData.prior_level_of_function, true));
+    add(describeField('Current level of function', oldData.current_level_of_function, nextData.current_level_of_function, true));
+    const recs = (v: unknown) => (Array.isArray(v) ? v : []).map((r) => DC_RECOMMENDATION[clean(r)] || clean(r)).filter(Boolean).join(', ');
+    if (recs(oldData.recommendations) !== recs(nextData.recommendations)) {
+      out.push(`Recommendations: ${recs(oldData.recommendations) || 'none'} to ${recs(nextData.recommendations) || 'none'}`);
+    }
+    add(describeField('Referred to', oldData.referral_to, nextData.referral_to));
+    add(describeField('Return to therapy if', oldData.return_to_therapy_if, nextData.return_to_therapy_if));
+    add(describeField('Equipment', oldData.equipment_details, nextData.equipment_details));
+    add(describeField('Additional recommendations', oldData.additional_recommendations, nextData.additional_recommendations, true));
+  } else {
+    add(describeField('Clinical summary', oldData.clinical_summary, nextData.clinical_summary, true));
+    add(describeField('Justification for continued treatment', oldData.continued_treatment_justification, nextData.continued_treatment_justification, true));
+    add(describeField('Plan of care update', oldData.plan_of_care_update, nextData.plan_of_care_update, true));
+    add(describeField('Frequency', perWeek(oldData.frequency_per_week), perWeek(nextData.frequency_per_week)));
+    add(describeField('Duration', weeks(oldData.duration_weeks), weeks(nextData.duration_weeks)));
+  }
+
+  const statusLabels = isDischarge ? DC_GOAL_STATUS : PR_GOAL_STATUS;
+  for (const before of oldGoals) {
+    const after = nextGoals.find((g) => Number(g.goal_id) === Number(before.goal_id));
+    if (!after) continue;
+    const name = quote(clean(before.goal_text_snapshot));
+    const status = (s: unknown) => statusLabels[clean(s)] || clean(s);
+    for (const line of [
+      describeField('status', status(before.status_at_report), status(after.status_at_report)),
+      describeField(isDischarge ? 'final level' : 'current level', before.current_value, after.current_value),
+      describeField(isDischarge ? 'final performance' : 'performance', before.performance_data, after.performance_data),
+      describeField(isDischarge ? 'summary' : 'clinical notes', before.clinical_notes, after.clinical_notes),
+    ]) {
+      if (line) out.push(`Goal ${name}: ${line}`);
+    }
+  }
+  return out;
+}

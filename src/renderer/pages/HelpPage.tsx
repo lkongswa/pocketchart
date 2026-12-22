@@ -77,7 +77,7 @@ const START_STEPS: Array<{ done: keyof StartStatus; title: string; text: string;
   { done: 'pinSet', title: 'Set a PIN', text: 'It locks PocketChart when you step away from your computer.', button: 'Set a PIN', to: '/settings?section=security' },
   { done: 'hasClient', title: 'Add your first client', text: 'Then book their visit on the Calendar.', button: 'Add a client', to: '/clients', state: { openNewClient: true } },
   { done: 'hasSignedNote', title: 'Write and sign a note', text: 'Press New Note next to a client. Signing locks the note.', button: 'Open Clients', to: '/clients' },
-  { done: 'hasBackup', title: 'Make a backup', text: 'It saves your charts, notes and billing in one file. Uploaded PDFs and faxes are kept separately.', button: 'Back up', to: '/settings?section=backup-export' },
+  { done: 'hasBackup', title: 'Make a backup', text: 'It saves your charts, notes, billing and uploaded documents in one file.', button: 'Back up', to: '/settings?section=backup-export' },
 ];
 
 const PLACES: Array<{ title: string; color: string; items: Array<[string, string]> }> = [
@@ -548,10 +548,9 @@ const allSections: HelpSectionData[] = [
         <ul className="list-disc list-inside space-y-1.5 ml-1">
           <li>
             <B>Back up regularly</B> — at least weekly, or after every session day. Use{' '}
-            <B>Export Database</B> in Settings. The .pcbackup file holds your whole database and
-            is not encrypted, so keep it somewhere secure. It does not include uploaded files
-            (attached PDFs, filed faxes) — also keep a copy of the <B>documents</B> folder inside
-            your PocketChart data folder.
+            <B>Export Database</B> in Settings. The .pcbackup file holds your whole database, the
+            documents uploaded to charts (attached PDFs, filed faxes), agencies and My Vault, and
+            your logo. It is not encrypted, so keep it somewhere secure.
           </li>
           <li>
             Store backup copies in a <B>separate location</B> from your computer (external drive,
@@ -759,7 +758,15 @@ const allSections: HelpSectionData[] = [
           at the bottom, on screen and in the PDF, says the note was amended, when, by whom, why
           and what changed. The version signed before is kept: click <B>View original</B> in
           that note to open it. An invoice or claim form already made for the visit is not
-          changed. Progress reports and discharge summaries cannot be amended yet.
+          changed.
+        </li>
+        <li>
+          Progress reports and discharge summaries are amended the same way. If you change a
+          goal’s result in one, that goal changes on the chart too, unless it was changed after
+          the report was signed or a later report covers it; PocketChart tells you which goals
+          changed. Amending a discharge summary does not change the client’s status by itself:
+          afterwards you are asked whether the client should be active or discharged. Visit
+          counts and progress report due dates are not reset by an amendment.
         </li>
         <li>
           Click <B>Save Draft</B> to keep a note unfinished and return to it later before signing.

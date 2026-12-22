@@ -96,7 +96,8 @@ import IntakeFaxModal from '../components/IntakeFaxModal';
 import TrialExpiredModal from '../components/TrialExpiredModal';
 import FaxSendModal from '../components/FaxSendModal';
 import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu';
-import StoryBar, { type StoryStat } from '../components/StoryBar';
+import StoryBar, { StatChip, type StatTone, type StoryStat } from '../components/StoryBar';
+import CoverageSection, { COVERAGE_CHANGED, coverageChip } from '../components/CoverageSection';
 import CertHeatmap from '../components/CertHeatmap';
 import AppointmentModal from '../components/AppointmentModal';
 import EmailComposeModal from '../components/EmailComposeModal';
@@ -376,6 +377,20 @@ const ClientDetailPage: React.FC = () => {
 
   // Modals
   const [editModalOpen, setEditModalOpen] = useState(false);
+  // The latest coverage check, in a few words, next to the insurance in the header.
+  const [coverageStatus, setCoverageStatus] = useState<{ label: string; tone: StatTone } | null>(null);
+  useEffect(() => {
+    let live = true;
+    const get = async () => {
+      try {
+        const [check, auths] = await Promise.all([window.api.eligibilityChecks.getLatest(clientId), window.api.authorizations.listByClient(clientId)]);
+        if (live) setCoverageStatus(coverageChip(check, auths));
+      } catch { if (live) setCoverageStatus(null); }
+    };
+    get();
+    window.addEventListener(COVERAGE_CHANGED, get);
+    return () => { live = false; window.removeEventListener(COVERAGE_CHANGED, get); };
+  }, [clientId]);
   const [highlightSections, setHighlightSections] = useState<string[]>([]);
   const [goalModalOpen, setGoalModalOpen] = useState(false);
   const [goalBuilderOpen, setGoalBuilderOpen] = useState(false);
@@ -902,10 +917,7 @@ const ClientDetailPage: React.FC = () => {
         { label: 'View Note', icon: <Eye size={14} />, onClick: () => navigate(`/clients/${clientId}/note/${note.id}`) },
         { label: 'Generate Superbill', icon: <Receipt size={14} />, onClick: () => navigate(`/clients/${clientId}/superbill`, { state: { preselectedNoteIds: [note.id] } }) },
         { label: 'Fax to Physician', icon: <Printer size={14} />, onClick: () => { setFaxDocumentId(note.id); setFaxDocType('note'); setShowFaxModal(true); } },
-        // Progress reports and discharge summaries cannot be amended yet (signing them also updates goals and the client's status).
-        ...(note.note_type !== 'progress_report' && note.note_type !== 'discharge'
-          ? [{ label: 'Amend', icon: <Edit size={14} />, onClick: () => navigate(`/clients/${clientId}/note/${note.id}`, { state: { amend: true } }), dividerBefore: true }]
-          : []),
+        { label: 'Amend', icon: <Edit size={14} />, onClick: () => navigate(`/clients/${clientId}/note/${note.id}`, { state: { amend: true } }), dividerBefore: true },
       ];
     }
     return [
@@ -1743,6 +1755,11 @@ const ClientDetailPage: React.FC = () => {
                 <div className="text-xs text-[var(--color-text-secondary)] mt-0.5 flex items-center gap-1">
                   <CreditCard size={11} className="text-[var(--color-text-tertiary)]" />
                   <span>{client.insurance_payer}</span>
+                  {coverageStatus && (
+                    <button type="button" className="ml-1" title="Coverage, in the Billing tab" onClick={() => handleTabChange('billing')} data-testid="header-coverage">
+                      <StatChip tone={coverageStatus.tone}>{coverageStatus.label}</StatChip>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -2454,6 +2471,13 @@ const ClientDetailPage: React.FC = () => {
 
       {/* ══════════ BILLING TAB ══════════ */}
       {activeTab === 'billing' && <>
+
+      {/* ══════════ COVERAGE ══════════ */}
+      {client.insurance_payer && (
+        <ProFeatureGate feature="insurance_billing">
+          <CoverageSection client={client} onEditInsurance={() => setEditModalOpen(true)} />
+        </ProFeatureGate>
+      )}
 
       {/* ══════════ DISCOUNTS & PACKAGES ══════════ */}
       <StoryBar

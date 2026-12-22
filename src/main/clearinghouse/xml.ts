@@ -50,3 +50,12 @@ export function parseXml(source: string): XmlNode | null {
   }
   return open.length === 1 && top.children.length === 1 && !top.text ? top.children[0] : null;
 }
+
+const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/** Writes a parsed answer back out, to keep it as it came. */
+export function serializeXml(node: XmlNode): string {
+  const attrs = Object.entries(node.attrs).map(([k, v]) => ` ${k}="${escape(v)}"`).join('');
+  const inner = escape(node.text) + node.children.map(serializeXml).join('');
+  return inner ? `<${node.name}${attrs}>${inner}</${node.name}>` : `<${node.name}${attrs}/>`;
+}

@@ -9,7 +9,7 @@ import {
   isSameMonth,
   isSameDay,
 } from 'date-fns';
-import type { Appointment, AppointmentStatus, CalendarBlock } from '../../../shared/types';
+import type { Appointment, AppointmentStatus, CalendarBlock, CalendarPendingEvent } from '../../../shared/types';
 import type { PaymentIndicator } from './AppointmentBlock';
 import LocationTag from './LocationTag';
 
@@ -27,6 +27,9 @@ interface MonthViewProps {
   /** Right-click on an empty part of a day cell */
   onDayContextMenu?: (date: string, x: number, y: number) => void;
   paymentStatusMap?: Record<number, PaymentIndicator>;
+  /** Events from a connected calendar still waiting for the user. */
+  pendingCalendarEvents?: CalendarPendingEvent[];
+  onPendingCalendarEventClick?: (ev: CalendarPendingEvent) => void;
 }
 
 const STATUS_BORDER: Record<AppointmentStatus, string> = {
@@ -71,6 +74,8 @@ export default function MonthView({
   onBlockRemove,
   onDayContextMenu,
   paymentStatusMap = {},
+  pendingCalendarEvents = [],
+  onPendingCalendarEventClick,
 }: MonthViewProps) {
   const today = new Date();
   const [dragOverDate, setDragOverDate] = useState<string | null>(null);
@@ -249,6 +254,21 @@ export default function MonthView({
                     </div>
                   );
                 })}
+
+                {/* Waiting events from a connected calendar */}
+                {pendingCalendarEvents.filter((ev) => ev.start_date === dateStr).map((ev) => (
+                  <div
+                    key={`cal-${ev.id}`}
+                    role="button"
+                    data-testid="calendar-pending"
+                    className="flex items-center gap-1 px-1 py-0.5 rounded text-xs truncate cursor-pointer border border-dashed border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                    title={`From your calendar: ${ev.title || '(no title)'} — click to add it`}
+                    onClick={(e) => { e.stopPropagation(); onPendingCalendarEventClick?.(ev); }}
+                  >
+                    <span className="font-medium whitespace-nowrap">{formatTime12(ev.start_time)}</span>
+                    <span className="truncate">{ev.title || '(no title)'}</span>
+                  </div>
+                ))}
 
                 {/* Calendar blocks (admin time) */}
                 {(blocksByDate.get(dateStr) || []).map((block) => {

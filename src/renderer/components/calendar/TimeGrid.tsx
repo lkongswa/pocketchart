@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { format, isSameDay } from 'date-fns';
-import { MousePointerClick } from 'lucide-react';
-import type { Appointment, CalendarBlock } from '../../../shared/types';
+import { MousePointerClick, Video, CalendarClock, AlertTriangle } from 'lucide-react';
+import type { Appointment, CalendarBlock, CalendarPendingEvent } from '../../../shared/types';
 import AppointmentBlock from './AppointmentBlock';
 import type { PaymentIndicator } from './AppointmentBlock';
 
@@ -31,6 +31,9 @@ interface TimeGridProps {
   onBlockResize?: (blockId: number, durationMinutes: number) => void;
   onBlockToggleDone?: (block: CalendarBlock) => void;
   onBlockRemove?: (block: CalendarBlock) => void;
+  /** Events from a connected calendar still waiting for the user (dashed cards). */
+  pendingCalendarEvents?: CalendarPendingEvent[];
+  onPendingCalendarEventClick?: (ev: CalendarPendingEvent) => void;
   /** Click or drag on an empty slot → open the quick-create popover anchored at (anchorX, anchorY).
    *  Single click without drag uses the DEFAULT_NEW_DURATION fallback; otherwise duration is the
    *  drag distance snapped to 15-min increments. */
@@ -169,6 +172,8 @@ export default function TimeGrid({
   onBlockResize,
   onBlockToggleDone,
   onBlockRemove,
+  pendingCalendarEvents = [],
+  onPendingCalendarEventClick,
   onCreateAtSlot,
   paymentStatusMap = {},
 }: TimeGridProps) {
@@ -682,7 +687,21 @@ export default function TimeGrid({
                     }}
                   >
                     {/* Title first — it's what the user needs to read at a glance */}
-                    <div className={`text-xs font-semibold truncate ${isDone ? 'line-through text-slate-400' : 'text-slate-800'}`}>{block.title}</div>
+                    <div className="flex items-center gap-1 min-w-0">
+                      {block.meeting_link && /^https?:\/\//i.test(block.meeting_link) && !isDone && (
+                        <button
+                          type="button"
+                          className="flex-shrink-0 rounded p-px text-teal-600 hover:bg-white/80 hover:text-teal-800"
+                          title="Join the video meeting"
+                          onClick={(e) => { e.stopPropagation(); window.api.shell.openExternal(block.meeting_link!); }}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          draggable={false}
+                        >
+                          <Video className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <div className={`text-xs font-semibold truncate ${isDone ? 'line-through text-slate-400' : 'text-slate-800'}`}>{block.title}</div>
+                    </div>
                     {heightPx >= 36 && (
                       <div className={`text-[10px] truncate ${isDone ? 'line-through text-slate-400' : 'text-slate-500'} ${isResizingThis ? 'text-slate-700' : ''}`}>{timeLabel}</div>
                     )}
@@ -736,6 +755,39 @@ export default function TimeGrid({
                         title="Drag to resize"
                       />
                     )}
+                  </div>
+                );
+              })}
+
+              {/* Waiting events from a connected calendar: dashed, on the right so any visit underneath stays visible */}
+              {pendingCalendarEvents.filter((ev) => ev.start_date === col.dateStr).map((ev) => {
+                const [eh, em] = ev.start_time.split(':').map((x) => parseInt(x, 10) || 0);
+                if (eh < startHour) return null;
+                const topPx = ((eh - startHour) * 60 + em) * PX_PER_MINUTE;
+                const heightPx = Math.max(ev.duration_minutes * PX_PER_MINUTE, 24);
+                const h12 = eh === 0 ? 12 : eh > 12 ? eh - 12 : eh;
+                const timeLabel = `${h12}${em ? `:${String(em).padStart(2, '0')}` : ''}${eh >= 12 ? 'p' : 'a'}`;
+                return (
+                  <div
+                    key={`cal-${ev.id}`}
+                    role="button"
+                    tabIndex={0}
+                    data-testid="calendar-pending"
+                    className="absolute z-20 rounded border-2 border-dashed border-amber-400 bg-amber-50/95 px-1.5 py-0.5 cursor-pointer hover:bg-amber-100 hover:shadow-md overflow-hidden"
+                    style={{ top: topPx, height: heightPx, left: '40%', right: 2 }}
+                    title={`From your calendar: ${ev.title || '(no title)'} — click to add it`}
+                    onClick={(e) => { e.stopPropagation(); onPendingCalendarEventClick?.(ev); }}
+                    onKeyDown={(e) => { if (e.key === 'Enter') onPendingCalendarEventClick?.(ev); }}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onPendingCalendarEventClick?.(ev); }}
+                  >
+                    <div className="flex items-center gap-1 text-[10px] leading-tight text-amber-800 whitespace-nowrap">
+                      <CalendarClock className="w-3 h-3 flex-shrink-0" />
+                      <span className="truncate">{timeLabel} · from calendar</span>
+                      {ev.overlap ? <AlertTriangle className="w-3 h-3 flex-shrink-0 text-amber-600" aria-label="Overlaps a visit" /> : null}
+                      {ev.meeting_link ? <Video className="w-3 h-3 flex-shrink-0" aria-label="Has a video link" /> : null}
+                    </div>
+                    <div className="text-xs font-semibold text-amber-950 truncate leading-tight">{ev.title || '(no title)'}</div>
                   </div>
                 );
               })}

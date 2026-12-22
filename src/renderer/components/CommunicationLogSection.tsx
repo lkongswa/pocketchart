@@ -55,6 +55,9 @@ export default function CommunicationLogSection({ clientId }: CommunicationLogSe
 
   useEffect(() => {
     loadEntries();
+    // Calls to the plan are added from Coverage too.
+    window.addEventListener('pc:coverage-changed', loadEntries);
+    return () => window.removeEventListener('pc:coverage-changed', loadEntries);
   }, [loadEntries]);
 
   const handleAdd = async () => {
@@ -212,6 +215,9 @@ export default function CommunicationLogSection({ clientId }: CommunicationLogSe
                       <span className="text-xs text-[var(--color-text-secondary)]">
                         with {entry.contact_name}
                       </span>
+                    )}
+                    {entry.reference_number && (
+                      <span className="badge text-[10px] bg-gray-100 text-gray-600">Ref {entry.reference_number}</span>
                     )}
                   </div>
                   <p className="text-sm text-[var(--color-text)]">{entry.summary}</p>

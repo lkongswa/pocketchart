@@ -39,6 +39,7 @@ const ACTION_TYPE_LABELS: Record<string, string> = {
   claim_created_from_notes: 'Claim Created',
   claim_837p_generated: '837P Generated',
   claim_submitted: 'Claim Submitted',
+  coverage_checked: 'Coverage Checked',
   fax_provider_set: 'Fax Provider Set',
   fax_provider_removed: 'Fax Provider Removed',
   clearinghouse_provider_set: 'Clearinghouse Set',

@@ -114,16 +114,20 @@ export default function EvalDateCorrection({
  * Asked when "Amend" is clicked on a signed evaluation / recert: the reason comes first,
  * then the document opens for editing and is signed again.
  */
-export function EvalAmendStart({ isRecert, isNote, signedAt, onStart, onClose }: {
+export function EvalAmendStart({ isRecert, isNote, noteKind, signedAt, onStart, onClose }: {
   isRecert: boolean;
   /** A signed visit note instead of an evaluation / recert. */
   isNote?: boolean;
+  /** With isNote: the note is a progress report or a discharge summary. */
+  noteKind?: 'progress_report' | 'discharge';
   signedAt: string;
   onStart: (reason: string) => void;
   onClose: () => void;
 }) {
   const [reason, setReason] = useState('');
-  const word = isNote ? 'note' : isRecert ? 'recert' : 'evaluation';
+  const word = isNote
+    ? (noteKind === 'progress_report' ? 'progress report' : noteKind === 'discharge' ? 'discharge summary' : 'note')
+    : isRecert ? 'recert' : 'evaluation';
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" data-eval-amend-start>
       <div className="bg-[var(--color-surface)] rounded-xl shadow-xl max-w-lg w-full mx-4 max-h-[90vh] overflow-y-auto">
@@ -140,16 +144,28 @@ export function EvalAmendStart({ isRecert, isNote, signedAt, onStart, onClose }:
               className="textarea text-sm"
               rows={2}
               autoFocus
-              placeholder={isNote ? 'e.g. Wrong CPT code was picked.' : isRecert ? 'e.g. Reassessment was done at the Nov 5 visit; date and goals updated.' : 'e.g. Corrected the plan of care.'}
+              placeholder={noteKind ? 'e.g. One goal was marked met by mistake.' : isNote ? 'e.g. Wrong CPT code was picked.' : isRecert ? 'e.g. Reassessment was done at the Nov 5 visit; date and goals updated.' : 'e.g. Corrected the plan of care.'}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
             />
           </div>
           <ul className="text-xs text-[var(--color-text-secondary)] space-y-1 list-disc pl-4">
-            <li>You can change anything in the {isNote ? 'note' : 'document'}, including its date.</li>
+            <li>You can change anything in the {isNote ? word : 'document'}, including its date.</li>
             <li>Nothing is saved until you sign the amendment. {isNote ? 'Leaving' : 'Closing'} before that discards your changes.</li>
             <li>A short note at the bottom of the {word}, on screen and in its PDF, will say it was amended, when, by whom, why and what changed.</li>
             <li>The version signed {stampDay(signedAt)} is kept and can still be opened. The amendment also goes in the audit log.</li>
+            {noteKind && (
+              <li>
+                If you change a goal’s result, that goal changes on the chart too, unless it was changed after
+                this {word} was signed or a later report covers it. You will be told which goals changed.
+              </li>
+            )}
+            {noteKind === 'discharge' && (
+              <li>The client’s status does not change by itself. After you sign, you will be asked whether the client should be active or discharged.</li>
+            )}
+            {noteKind === 'progress_report' && (
+              <li>After you sign, you can fax the amended progress report to the doctor again.</li>
+            )}
             {isNote ? (
               <li>An invoice or claim form already made for this visit is not changed by an amendment.</li>
             ) : (

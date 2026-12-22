@@ -1,5 +1,5 @@
 import './bootstrap'; // MUST be first — sets userData path before any DB / electron-store import
-import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, powerMonitor, Tray, Menu, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, powerMonitor, Tray, Menu, screen, net, Notification } from 'electron';
 import path from 'path';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -13,6 +13,7 @@ import { PDFDocument as PDFLibDocument } from 'pdf-lib';
 import { v4 as uuidv4 } from 'uuid';
 import archiver from 'archiver';
 import AdmZip from 'adm-zip';
+import { addBackupFiles, extractBackupFiles, isDocumentFile, putBackFiles } from './backupFiles';
 import { autoUpdater } from 'electron-updater';
 import Stripe from 'stripe';
 import { requiresReferral as checkDirectAccess, getAllRules as getDirectAccessRules } from '../shared/directAccessRules';
@@ -22,7 +23,8 @@ import type { CMS1500Options, CMS1500PrintMode } from './cms1500Generator';
 import { parseCSVFile, autoDetectColumns as autoDetectCSVColumns, matchClients as matchCSVClients, prepareImportRows, executeImport as executeCSVImport } from './csvPaymentImport';
 import type { CSVColumnMapping, CSVPaymentRow } from './csvPaymentImport';
 import type { AppTier, NoteFormat, DischargeData, DischargeGoalStatus, SignatureLog, NoteAmendment } from '../shared/types';
-import { describeNoteChanges, describeEvalChanges } from './amendChanges';
+import { describeEvalChanges } from './amendChanges';
+import { amendSignedNote, listNoteAmendments as listNoteAmendmentsFrom, reportGoalRows } from './noteAmend';
 import { generateIntakePdf } from './intakeFormGenerator';
 import { assembleIntakePacket, checkIntakePdf, listPdfFields, type PacketPart } from './intakeOwnPdf';
 import { CHART_FIELD_KEYS, buildFieldValues, guessFieldMap, type PdfFieldInfo, type PdfFieldMap } from '../shared/intakeAutofill';
@@ -31,6 +33,8 @@ import { buildNotePdf, buildEvalPdf, buildBulkNotesPdf, buildSignatureLogPdf } f
 import { allTimeSegments, totalSegmentMinutes } from '../shared/timeSegments';
 import { listUnbilledSessions } from './unbilledSessions';
 import { buildBillingOverview } from './billingOverview';
+import { readIcs } from './calendarFeed/icsParse';
+import { applyInstances, calendarOwner, refreshOverlap, reviewRows, reviewCount, overlappingVisits } from './calendarFeed/calendarSync';
 import { loadPricingContext, priceVisits, restoreDiscountUse } from './invoicePricing';
 import { applyClaimNews,
   SQL_NOTE_CLAIM_COLUMNS, SQL_NOTE_ON_CLAIM_FORM, SQL_NOTE_ON_LIVE_CLAIM, SQL_NOTE_SIGNED, answerClaim, claimNoteIds, createClaim, fixDeniedClaim, invoicePatientShare, markClaimSent, refreshClaim, trackClaimForm, undoClaim,
@@ -49,6 +53,9 @@ import { MessagingRouter, sendDueReminders, sendReminderForAppointment, DEFAULT_
 import { NOTE_FORMAT_SECTIONS, DISCHARGE_REASON_LABELS, DISCHARGE_GOAL_STATUS_LABELS, DISCHARGE_RECOMMENDATION_LABELS, INVOICE_COLUMNS, ENTITY_INVOICE_DEFAULT_COLUMNS, CLIENT_INVOICE_DEFAULT_COLUMNS, parseInvoiceColumns, entityInvoiceColumns, clientCcList, LOCATION_TAG_COLOR_COUNT } from '../shared/types';
 import type { InvoiceColumnKey } from '../shared/types';
 import { ClearinghouseRouter } from './clearinghouse';
+import { serializeXml } from './clearinghouse/xml';
+import { coverageRequest, readCoverage } from './coverage';
+import { emptyCoverage } from '../shared/coverage';
 import { interpretLicenseValidation, isInconclusiveLicenseCheck, type LicenseValidationResult } from './licenseValidation';
 import { activatePolarLicense, deactivatePolarLicense, getPolarActivationLimit, licenseProviderForKey, validatePolarLicense } from './polarLicense';
 import { buildClaim837, claim837Problems } from './edi837Generator';
@@ -878,7 +885,7 @@ function registerEncryptionIpcHandlers() {
   ipcMain.handle('restore:execute', (_event, filePath: string, passphrase: string) => {
     let tempDir: string | null = null;
     try {
-      const extracted = extractBackupArchive(filePath);
+      const extracted = extractBackupArchive(filePath, true);
       tempDir = extracted.tempDir;
 
       const masterKeyHex = resolveBackupKey(extracted, passphrase);
@@ -897,6 +904,7 @@ function registerEncryptionIpcHandlers() {
 
       // Copy backup over current
       restoreFullDatabase(extracted.dbPath);
+      const files = restoreBackupFiles(extracted.filesDir);
 
       // Encrypted backup: re-wrap the master key with the passphrase and a new recovery key
       const recoveryKey = masterKeyHex ? replaceKeystoreForRestore(masterKeyHex, passphrase) : undefined;
@@ -905,7 +913,7 @@ function registerEncryptionIpcHandlers() {
       initDatabase(masterKeyHex);
       completeDbStartup();
 
-      return { success: true, recoveryKey };
+      return { success: true, recoveryKey, ...files };
     } catch (err: any) {
       return { success: false, error: err.message || 'Restore failed' };
     } finally {
@@ -971,10 +979,12 @@ const deviceIdentifier = os.hostname();
  *
  * @returns { dbPath, keystoreData, tempDir } — tempDir should be cleaned up by the caller
  */
-function extractBackupArchive(filePath: string): {
+function extractBackupArchive(filePath: string, withFiles = false): {
   dbPath: string;
   keystoreData: KeystoreData | null;
   tempDir: string | null;
+  /** With withFiles: a folder holding the backup's documents and logo, or null when it has none. */
+  filesDir: string | null;
 } {
   // Try to detect zip format by reading first bytes
   let isZip = false;
@@ -1013,14 +1023,20 @@ function extractBackupArchive(filePath: string): {
       }
     }
 
-    return { dbPath: extractedDbPath, keystoreData, tempDir };
+    // Documents and the logo (backups made since v1.13). Only names that stay inside the folder are written.
+    const filesDir = withFiles ? extractBackupFiles(zip, path.join(tempDir, 'files')) : null;
+
+    return { dbPath: extractedDbPath, keystoreData, tempDir, filesDir };
   }
 
   // Legacy .db file — no keystore bundled
-  return { dbPath: filePath, keystoreData: null, tempDir: null };
+  return { dbPath: filePath, keystoreData: null, tempDir: null, filesDir: null };
 }
 
-/** Write a .pcbackup: a zip with a complete copy of the database, plus the keystore if there is one. */
+/**
+ * Write a .pcbackup: a zip with a complete copy of the database, the documents uploaded to charts,
+ * agencies and My Vault, the practice logo, and the keystore if there is one.
+ */
 async function writeBackupArchive(filePath: string): Promise<void> {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pocketchart-backup-'));
   try {
@@ -1034,6 +1050,7 @@ async function writeBackupArchive(filePath: string): Promise<void> {
       archive.on('error', (err: Error) => reject(err));
       archive.pipe(output);
       archive.file(snapshotPath, { name: 'pocketchart.db' });
+      addBackupFiles(archive, getDataPath());
       const keystoreData = loadKeystore();
       if (keystoreData) {
         archive.append(JSON.stringify(keystoreData, null, 2), { name: 'keystore.json' });
@@ -1071,6 +1088,20 @@ function cleanupTempDir(tempDir: string | null): void {
   try {
     fs.rmSync(tempDir, { recursive: true, force: true });
   } catch {}
+}
+
+/**
+ * After a full restore: puts the backup's documents and logo into the data folder. The database is
+ * already restored by then, so a problem here is reported, not thrown.
+ */
+function restoreBackupFiles(filesDir: string | null): { filesAdded: number; filesProblem?: string } {
+  if (!filesDir) return { filesAdded: 0 };
+  try {
+    return { filesAdded: putBackFiles(filesDir, getDataPath()).added };
+  } catch (err: any) {
+    console.error('[Restore] Documents could not all be put back:', err?.message);
+    return { filesAdded: 0, filesProblem: 'Your records were restored, but some documents could not be copied back. Restore again, or copy them from the backup by hand.' };
+  }
 }
 
 /** A saved timestamp as the local date and time it happened ("Dec 19, 2026, 3:10 PM"). */
@@ -1907,6 +1938,8 @@ function registerIpcHandlers() {
     entity: EntityInfo | null;
     goals: GoalInfo[];
     amendments: NoteAmendment[];
+    /** A progress report's or discharge summary's goal rows (as signed in that version). */
+    reportGoals: any[];
   } | null {
     const current = db.prepare(`
       SELECT n.*, cp.name as contractor_patient_name, e.name as entity_name
@@ -1960,7 +1993,11 @@ function registerIpcHandlers() {
       }
     } catch { /* ignore */ }
 
-    return { note, patient, entity, goals, amendments: listNoteAmendments(noteId, beforeAmendmentId) };
+    const isReport = note.note_type === 'progress_report' || note.note_type === 'discharge';
+    const reportGoals = !isReport ? []
+      : earlierVersion ? (Array.isArray(earlierVersion.report_goals) ? earlierVersion.report_goals : [])
+      : reportGoalRows(db, noteId);
+    return { note, patient, entity, goals, amendments: listNoteAmendments(noteId, beforeAmendmentId), reportGoals };
   }
 
   safeHandle('notes:generatePdf', (_event, noteId: number) => {
@@ -1974,6 +2011,7 @@ function registerIpcHandlers() {
       entity: loaded.entity,
       goals: loaded.goals,
       amendments: loaded.amendments,
+      reportGoals: loaded.reportGoals,
       logoBase64: getLogoBase64(),
     });
   });
@@ -1997,7 +2035,10 @@ function registerIpcHandlers() {
     const practice = db.prepare('SELECT * FROM practice WHERE id = 1').get() || null;
     const goalsByNoteId: Record<number, GoalInfo[]> = {};
     const amendmentsByNoteId: Record<number, NoteAmendment[]> = {};
-    for (const { note, goals, amendments } of loaded) { goalsByNoteId[note.id] = goals; amendmentsByNoteId[note.id] = amendments; }
+    const reportGoalsByNoteId: Record<number, any[]> = {};
+    for (const { note, goals, amendments, reportGoals } of loaded) {
+      goalsByNoteId[note.id] = goals; amendmentsByNoteId[note.id] = amendments; reportGoalsByNoteId[note.id] = reportGoals;
+    }
 
     return buildBulkNotesPdf({
       notes: loaded.map(l => l.note),
@@ -2006,6 +2047,7 @@ function registerIpcHandlers() {
       entity: loaded[0].entity,
       goalsByNoteId,
       amendmentsByNoteId,
+      reportGoalsByNoteId,
       logoBase64: getLogoBase64(),
     });
   });
@@ -2063,132 +2105,33 @@ function registerIpcHandlers() {
   });
 
   // ── Amending a SIGNED note ──────────────────────────────────────────
-  // The clinician opens the signed note, fixes it and signs it again, with a reason. Each
-  // amendment is a row in note_amendments: what changed (plain lines built from the old and
-  // the new values), the reason, who signed it and when, and a full copy of the note as it
-  // was signed before (original_text), with its signature time and fingerprint. Nothing is
-  // thrown away: the first version is kept by the first amendment, the next by the second,
-  // and the note row is the latest. The amendment prints at the bottom of the note (screen
-  // and PDF) and goes in the audit log.
+  // Visit notes, progress reports and discharge summaries: see noteAmend.ts for what an
+  // amendment keeps, changes and leaves alone. The amendment prints at the bottom of the note
+  // (screen and PDF) and goes in the audit log.
   function listNoteAmendments(noteId: number, beforeAmendmentId?: number): NoteAmendment[] {
-    const rows = db.prepare(`
-      SELECT id, note_id, content, original_text, reason, signed_at, signature_typed
-      FROM note_amendments WHERE note_id = ? ORDER BY id
-    `).all(noteId) as any[];
-    return rows
-      .filter((row) => beforeAmendmentId == null || row.id < beforeAmendmentId)
-      .map((row) => {
-        let changes: string[];
-        try {
-          const parsed = JSON.parse(row.content || '[]');
-          changes = Array.isArray(parsed) ? parsed.map(String) : [String(row.content)];
-        } catch { changes = row.content ? [String(row.content)] : []; }
-        let previousSignedAt = '';
-        try { previousSignedAt = String(JSON.parse(row.original_text || '{}')?.signed_at || ''); } catch { /* no earlier version kept */ }
-        return {
-          id: row.id, note_id: row.note_id, signed_at: row.signed_at || '', signature_typed: row.signature_typed || '',
-          reason: row.reason || '', changes, previous_signed_at: previousSignedAt,
-        };
-      });
+    return listNoteAmendmentsFrom(db, noteId, beforeAmendmentId);
   }
 
   safeHandle('notes:listAmendments', (_event, noteId: number) => listNoteAmendments(noteId));
 
   safeHandle('notes:amend', (_event, id: number, data: any, reason: string) => {
-    const old = db.prepare('SELECT * FROM notes WHERE id = ? AND deleted_at IS NULL').get(id) as any;
-    if (!old) throw new Error('Note not found.');
-    if (!old.signed_at) throw new Error('This note is not signed yet. Edit the draft instead.');
-    if (old.note_type === 'progress_report' || old.note_type === 'discharge') {
-      // Signing those also updates goals, visit counts and the client's status.
-      throw new Error('Progress reports and discharge summaries cannot be amended yet.');
+    const done = amendSignedNote(db, id, data, reason, computeContentHash);
+    auditLog({ actionType: 'note_amended', entityType: 'note', entityId: id, clientId: done.clientId, contentHash: done.hash,
+      detail: { amendment_id: done.amendmentId, reason: String(reason || '').trim(), changes: done.changes,
+        previous_signed_at: done.previousSignedAt, previous_content_hash: done.previousHash,
+        ...(done.goalsFollowed.length ? { goals_changed: done.goalsFollowed } : {}),
+        ...(done.goalsLeftAlone.length ? { goals_left_alone: done.goalsLeftAlone } : {}) } });
+    for (const g of done.goalsFollowed) {
+      auditLog({ actionType: g.to === 'met' ? 'goal_met' : g.to === 'discontinued' ? 'goal_discontinued' : 'goal_modified',
+        entityType: 'goal', entityId: g.goal_id, clientId: done.clientId,
+        detail: { source: 'note_amended', note_id: id, amendment_id: done.amendmentId, from: g.from, to: g.to } });
     }
-    const why = String(reason || '').trim();
-    if (!why) throw new Error('A reason is required to amend a signed note.');
-    if (!data?.signed_at) throw new Error('An amendment has to be signed.');
-    const signer = String(data.signature_typed || '').trim();
-    if (!signer) throw new Error('Type your name to sign the amendment.');
-    const newDate = String(data.date_of_service || '').slice(0, 10);
-    if (!/^2\d{3}-\d{2}-\d{2}$/.test(newDate)) throw new Error('Enter a full date of service.');
-
-    // What an amendment can change, as notes:update would store it. Everything else on the
-    // note (client, kind of note, payer, appointment, claim details) stays as it is.
-    const next = {
-      date_of_service: newDate,
-      time_in: data.time_in || '',
-      time_out: data.time_out || '',
-      units: Number(data.units) || 0,
-      cpt_code: data.cpt_code || '',
-      cpt_codes: data.cpt_codes || '[]',
-      cpt_modifiers: data.cpt_modifiers || '[]',
-      place_of_service: data.place_of_service || '11',
-      charge_amount: Number(data.charge_amount) || 0,
-      subjective: data.subjective || '',
-      objective: data.objective || '',
-      assessment: data.assessment || '',
-      plan: data.plan || '',
-      goals_addressed: data.goals_addressed || '[]',
-      goal_progress: data.goal_progress || '{}',
-      entity_id: data.entity_id || null,
-      rate_override: data.rate_override || null,
-      rate_override_reason: data.rate_override_reason || '',
-      patient_name: data.patient_name || '',
+    return {
+      note: db.prepare('SELECT * FROM notes WHERE id = ?').get(id),
+      amendments: listNoteAmendments(id),
+      goals_changed: done.goalsFollowed,
+      goals_left_alone: done.goalsLeftAlone,
     };
-
-    const format = (db.prepare("SELECT value FROM settings WHERE key = 'note_format'").get() as any)?.value as NoteFormat | undefined;
-    const sectionLabels: Record<string, string> = {};
-    for (const s of NOTE_FORMAT_SECTIONS[format && NOTE_FORMAT_SECTIONS[format] ? format : 'SOAP']) {
-      if (s.label !== '(unused)') sectionLabels[s.field] = s.label;
-    }
-    const changes = describeNoteChanges(old, next, {
-      sectionLabels: sectionLabels as any,
-      goalText: (goalId) => (db.prepare('SELECT goal_text FROM goals WHERE id = ?').get(goalId) as any)?.goal_text || '',
-      agencyName: (entityId) => (db.prepare('SELECT name FROM contracted_entities WHERE id = ?').get(entityId) as any)?.name || 'an agency',
-    });
-    if (changes.length === 0) throw new Error('Nothing was changed, so there is nothing to amend.');
-
-    // Same fingerprint the integrity check recomputes for a signed note.
-    const hash = computeContentHash({ subjective: next.subjective, objective: next.objective, assessment: next.assessment, plan: next.plan });
-    let amendmentId = 0;
-    db.transaction(() => {
-      db.prepare(`
-        UPDATE notes SET date_of_service=?, time_in=?, time_out=?, units=?, cpt_code=?, cpt_codes=?, cpt_modifiers=?,
-          place_of_service=?, charge_amount=?, subjective=?, objective=?, assessment=?, plan=?,
-          goals_addressed=?, goal_progress=?, entity_id=?, rate_override=?, rate_override_reason=?,
-          patient_name=?, signed_at=?, signature_image=?, signature_typed=?, content_hash=?, updated_at=CURRENT_TIMESTAMP
-        WHERE id=?
-      `).run(
-        next.date_of_service, next.time_in, next.time_out, next.units, next.cpt_code, next.cpt_codes, next.cpt_modifiers,
-        next.place_of_service, next.charge_amount, next.subjective, next.objective, next.assessment, next.plan,
-        next.goals_addressed, next.goal_progress, next.entity_id, next.rate_override, next.rate_override_reason,
-        next.patient_name, data.signed_at, data.signature_image || '', signer, hash, id,
-      );
-      const info = db.prepare(`
-        INSERT INTO note_amendments (note_id, amendment_type, content, original_text, reason, signed_at, signature_typed, signature_image, content_hash)
-        VALUES (?, 'amendment', ?, ?, ?, ?, ?, ?, ?)
-      `).run(id, JSON.stringify(changes), JSON.stringify(old), why, data.signed_at, signer, data.signature_image || '', hash);
-      amendmentId = Number(info.lastInsertRowid);
-
-      // A goal result this note no longer reports leaves that goal's trend. (Results it still
-      // reports are written again by the note form, which updates them in place.)
-      let stillReported: number[] = [];
-      try {
-        const results = JSON.parse(next.goal_progress || '{}') || {};
-        stillReported = (JSON.parse(next.goals_addressed || '[]') as any[]).map(Number).filter((goalId) => goalId && results[goalId]?.value);
-      } catch { /* nothing reported */ }
-      const history = db.prepare(`
-        SELECT id, goal_id FROM goal_progress_history
-        WHERE source_document_id = ? AND source_type = 'session' AND deleted_at IS NULL
-      `).all(id) as Array<{ id: number; goal_id: number }>;
-      for (const entry of history) {
-        if (!stillReported.includes(entry.goal_id)) {
-          db.prepare("UPDATE goal_progress_history SET deleted_at = datetime('now') WHERE id = ?").run(entry.id);
-        }
-      }
-    })();
-
-    auditLog({ actionType: 'note_amended', entityType: 'note', entityId: id, clientId: old.client_id, contentHash: hash,
-      detail: { amendment_id: amendmentId, reason: why, changes, previous_signed_at: old.signed_at, previous_content_hash: old.content_hash || null } });
-    return { note: db.prepare('SELECT * FROM notes WHERE id = ?').get(id), amendments: listNoteAmendments(id) };
   });
 
   // The note as it was signed before an amendment, as a PDF (the "View original" link).
@@ -2208,6 +2151,7 @@ function registerIpcHandlers() {
       entity: loaded.entity,
       goals: loaded.goals,
       amendments: loaded.amendments,
+      reportGoals: loaded.reportGoals,
       versionNote: `EARLIER VERSION. This is the note as it was signed before the amendment of ${formatStamp(row.signed_at)}.`,
       logoBase64: getLogoBase64(),
     });
@@ -3167,7 +3111,8 @@ function registerIpcHandlers() {
       e.name as entity_name, e.requires_notes as entity_requires_notes,
       cp.name as contractor_patient_name,
       lt.color_index as location_color,
-      c.insurance_payer as client_insurance_payer
+      c.insurance_payer as client_insurance_payer,
+      (SELECT x.id FROM external_events x WHERE x.appointment_id = a.id AND x.state = 'visit' LIMIT 1) as external_event_id
     FROM appointments a
     LEFT JOIN clients c ON a.client_id = c.id AND c.deleted_at IS NULL
     LEFT JOIN contracted_entities e ON a.entity_id = e.id
@@ -3193,6 +3138,14 @@ function registerIpcHandlers() {
     let pick = 0;
     for (let i = 1; i < counts.length; i++) if (counts[i] < counts[pick]) pick = i;
     db.prepare('INSERT OR IGNORE INTO location_tags (key, color_index) VALUES (?, ?)').run(key, pick);
+  };
+
+  // A video-visit link as typed: trimmed, 'https://' added to a bare address, '' → NULL.
+  const cleanMeetingLink = (v: unknown): string | null => {
+    let s = typeof v === 'string' ? v.trim() : '';
+    if (!s) return null;
+    if (!/^https?:\/\//i.test(s) && /^[\w-]+(\.[\w-]+)+(\/|$)/.test(s)) s = `https://${s}`;
+    return s.slice(0, 500);
   };
 
   // Location suggestions for the visit form: where this person was last seen, plus every
@@ -3243,14 +3196,14 @@ function registerIpcHandlers() {
     ensureLocationTag(cleanLocationNote(data.location_note));
     const pf = payerFields(data);
     const result = db.prepare(`
-      INSERT INTO appointments (client_id, scheduled_date, scheduled_time, duration_minutes, status, entity_id, entity_rate, patient_name, visit_type, session_type, contractor_patient_id, service_modality, location_note, payer_type, abn_on_file, abn_date)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO appointments (client_id, scheduled_date, scheduled_time, duration_minutes, status, entity_id, entity_rate, patient_name, visit_type, session_type, contractor_patient_id, service_modality, location_note, payer_type, abn_on_file, abn_date, meeting_link)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(data.client_id || null, data.scheduled_date, data.scheduled_time,
       data.duration_minutes || 60, data.status || 'scheduled',
       data.entity_id || null, data.entity_rate || null, data.patient_name || '',
       data.visit_type || 'O', data.session_type || 'visit',
       data.contractor_patient_id || null, data.service_modality || '',
-      cleanLocationNote(data.location_note), pf.payer, pf.abn, pf.abnDate);
+      cleanLocationNote(data.location_note), pf.payer, pf.abn, pf.abnDate, cleanMeetingLink(data.meeting_link));
     return db.prepare(apptSelectQuery + ' AND a.id = ?').get(result.lastInsertRowid);
   });
 
@@ -3273,8 +3226,8 @@ function registerIpcHandlers() {
   // Batch create for recurring appointments
   safeHandle('appointments:createBatch', (_event, items: any[]) => {
     const insert = db.prepare(`
-      INSERT INTO appointments (client_id, scheduled_date, scheduled_time, duration_minutes, status, entity_id, entity_rate, patient_name, visit_type, session_type, contractor_patient_id, service_modality, location_note, payer_type, abn_on_file, abn_date)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO appointments (client_id, scheduled_date, scheduled_time, duration_minutes, status, entity_id, entity_rate, patient_name, visit_type, session_type, contractor_patient_id, service_modality, location_note, payer_type, abn_on_file, abn_date, meeting_link)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const created: any[] = [];
     const txn = db.transaction(() => {
@@ -3287,7 +3240,7 @@ function registerIpcHandlers() {
           data.entity_id || null, data.entity_rate || null, data.patient_name || '',
           data.visit_type || 'O', data.session_type || 'visit',
           data.contractor_patient_id || null, data.service_modality || '',
-          cleanLocationNote(data.location_note), pf.payer, pf.abn, pf.abnDate
+          cleanLocationNote(data.location_note), pf.payer, pf.abn, pf.abnDate, cleanMeetingLink(data.meeting_link)
         );
         const row = db.prepare(apptSelectQuery + ' AND a.id = ?').get(result.lastInsertRowid);
         if (row) created.push(row);
@@ -3322,7 +3275,7 @@ function registerIpcHandlers() {
       UPDATE appointments SET client_id=?, scheduled_date=?, scheduled_time=?,
         duration_minutes=?, status=?, note_id=?, entity_id=?, entity_rate=?, patient_name=?,
         visit_type=?, session_type=?, evaluation_id=?, service_modality=?, contractor_patient_id=?,
-        location_note=?, payer_type=?, abn_on_file=?, abn_date=?
+        location_note=?, payer_type=?, abn_on_file=?, abn_date=?, meeting_link=?
       WHERE id=? AND deleted_at IS NULL
     `).run(
       pick('client_id') || null,
@@ -3341,6 +3294,7 @@ function registerIpcHandlers() {
       pick('contractor_patient_id') ?? null,
       cleanLocationNote(pick('location_note', true)),
       pf.payer, pf.abn, pf.abnDate,
+      cleanMeetingLink(pick('meeting_link')),
       id
     );
     return db.prepare(apptSelectQuery + ' AND a.id = ?').get(id);
@@ -5794,12 +5748,14 @@ function registerIpcHandlers() {
     ).all(data.clientId);
   });
 
+  const NOT_OPENABLE = 'This kind of file can\'t be opened from PocketChart.';
   safeHandle('documents:open', (_event, data: { documentId: number }) => {
     const doc = db.prepare('SELECT * FROM client_documents WHERE id = ? AND deleted_at IS NULL').get(data.documentId) as any;
     if (!doc) throw new Error('Document not found');
 
     const dataDir = getDataPath();
-    const filePath = path.join(dataDir, 'documents', String(doc.client_id), doc.filename);
+    const filePath = path.join(dataDir, 'documents', String(doc.client_id), path.basename(String(doc.filename || '')));
+    if (!isDocumentFile(filePath)) throw new Error(NOT_OPENABLE);
     return shell.openPath(filePath);
   });
 
@@ -7511,8 +7467,8 @@ function registerIpcHandlers() {
 
   safeHandle('authorizations:create', (_event, data: any) => {
     const result = db.prepare(`
-      INSERT INTO authorizations (client_id, payer_name, payer_id, auth_number, start_date, end_date, units_approved, units_used, cpt_codes, status, notes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO authorizations (client_id, payer_name, payer_id, auth_number, start_date, end_date, units_approved, units_used, cpt_codes, status, notes, approved_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       data.client_id,
       data.payer_name || '',
@@ -7524,7 +7480,8 @@ function registerIpcHandlers() {
       data.units_used || 0,
       JSON.stringify(data.cpt_codes || []),
       data.status || 'active',
-      data.notes || ''
+      data.notes || '',
+      data.approved_by || ''
     );
     return db.prepare('SELECT * FROM authorizations WHERE id = ?').get(result.lastInsertRowid);
   });
@@ -7542,6 +7499,7 @@ function registerIpcHandlers() {
         cpt_codes = COALESCE(?, cpt_codes),
         status = COALESCE(?, status),
         notes = COALESCE(?, notes),
+        approved_by = COALESCE(?, approved_by),
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ? AND deleted_at IS NULL
     `).run(
@@ -7555,6 +7513,7 @@ function registerIpcHandlers() {
       data.cpt_codes ? JSON.stringify(data.cpt_codes) : null,
       data.status,
       data.notes,
+      data.approved_by,
       id
     );
     return db.prepare('SELECT * FROM authorizations WHERE id = ?').get(id);
@@ -7896,7 +7855,39 @@ function registerIpcHandlers() {
 
   safeHandle('eligibilityChecks:getLatest', (_event, clientId: number) => {
     requireTier('pro');
-    return db.prepare('SELECT * FROM eligibility_checks WHERE client_id = ? ORDER BY check_date DESC LIMIT 1').get(clientId) || null;
+    return db.prepare('SELECT * FROM eligibility_checks WHERE client_id = ? ORDER BY check_date DESC, id DESC LIMIT 1').get(clientId) || null;
+  });
+
+  // Asks the insurance, through the clearinghouse, whether the patient is covered today. Each check
+  // is kept, the plan's refusals too, so the chart shows when coverage was checked and what it said.
+  safeHandle('eligibilityChecks:run', async (_event, clientId: number) => {
+    requireTier('pro');
+    if (!clearinghouseRouter.isConfigured()) throw new Error('Connect Claim.MD in Settings > Electronic Claims to check coverage.');
+    const client = db.prepare('SELECT * FROM clients WHERE id = ? AND deleted_at IS NULL').get(clientId) as any;
+    if (!client) throw new Error('Client not found');
+    const practice = db.prepare('SELECT * FROM practice LIMIT 1').get() as any;
+    const date = localToday();
+    const request = coverageRequest({ client, practice, date });
+    if ('missing' in request) throw new Error(`To check coverage, add ${request.missing.join(', ')}.`);
+    const provider = clearinghouseRouter.getProvider();
+    const answer = await provider.checkCoverage(request.fields);
+    if (!answer.answered && !answer.refused) throw new Error(answer.message);
+    const summary = answer.answered ? readCoverage(answer.root, client.insurance_payer || '') : { ...emptyCoverage(), status: 'refused' as const, message: answer.message };
+    const row = db.prepare(`
+      INSERT INTO eligibility_checks (client_id, payer_name, payer_id, check_date, service_date, status, message, summary, raw_response,
+        plan_name, plan_type, coverage_active, copay_amount, coinsurance_percent, deductible_total, deductible_met,
+        therapy_visits_allowed, therapy_visits_remaining, auth_required, benefit_period_start, benefit_period_end, parsed_benefits)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}')
+    `).run(
+      clientId, client.insurance_payer || '', client.insurance_payer_id || '', new Date().toISOString(), date, summary.status, summary.message,
+      JSON.stringify(summary), answer.answered ? serializeXml(answer.root) : null,
+      summary.otherPlan?.name || summary.planName || null, summary.planKind, summary.status === 'active' ? 1 : 0, summary.copay, summary.coinsurance,
+      summary.deductible?.total ?? null,
+      summary.deductible?.total != null && summary.deductible.left != null ? summary.deductible.total - summary.deductible.left : null,
+      summary.visits?.perYear ?? null, summary.visits?.left ?? null, summary.mentionsAuth ? 1 : 0, summary.planStart || null, summary.planEnd || null,
+    );
+    auditLog({ actionType: 'coverage_checked', entityType: 'client', entityId: clientId, clientId, detail: { status: summary.status, payer: client.insurance_payer || '', testAccount: provider.testAccount } });
+    return db.prepare('SELECT * FROM eligibility_checks WHERE id = ?').get(row.lastInsertRowid);
   });
 
   // ── Denial Codes ──
@@ -8276,12 +8267,12 @@ function registerIpcHandlers() {
   safeHandle('restore:importClients', (_event, filePath: string, passphrase: string, clientIds: number[]) => {
     let tempDir: string | null = null;
     try {
-      const extracted = extractBackupArchive(filePath);
+      const extracted = extractBackupArchive(filePath, true);
       tempDir = extracted.tempDir;
 
       const masterKeyHex = resolveBackupKey(extracted, passphrase);
 
-      const result = importSelectedClients(extracted.dbPath, masterKeyHex, clientIds);
+      const result = importSelectedClients(extracted.dbPath, masterKeyHex, clientIds, extracted.filesDir);
 
       if (result.success) {
         auditLog({
@@ -8315,7 +8306,7 @@ function registerIpcHandlers() {
     let tempDir: string | null = null;
     let closed = false;
     try {
-      const extracted = extractBackupArchive(filePath);
+      const extracted = extractBackupArchive(filePath, true);
       tempDir = extracted.tempDir;
 
       const masterKeyHex = resolveBackupKey(extracted, passphrase);
@@ -8333,6 +8324,7 @@ function registerIpcHandlers() {
       closed = true;
       closeDatabase();
       restoreFullDatabase(extracted.dbPath);
+      const files = restoreBackupFiles(extracted.filesDir);
       if (masterKeyHex) {
         // Store recovery key in a temp file so it can be shown after restart
         const recoveryKey = replaceKeystoreForRestore(masterKeyHex, passphrase);
@@ -8343,7 +8335,7 @@ function registerIpcHandlers() {
       auditLog({
         actionType: 'database_restored_from_settings',
         entityType: 'system',
-        detail: { source: filePath },
+        detail: { source: filePath, filesAdded: files.filesAdded, filesProblem: files.filesProblem },
       });
 
       // Schedule restart
@@ -8896,6 +8888,7 @@ function registerIpcHandlers() {
     requireTier('pro');
     const doc = db.prepare('SELECT * FROM entity_documents WHERE id = ?').get(documentId) as any;
     if (!doc) throw new Error('Document not found');
+    if (!isDocumentFile(doc.file_path)) throw new Error(NOT_OPENABLE);
     shell.openPath(doc.file_path);
     return doc.file_path;
   });
@@ -8982,6 +8975,7 @@ function registerIpcHandlers() {
     requireTier('pro');
     const doc = db.prepare('SELECT * FROM vault_documents WHERE id = ?').get(id) as any;
     if (!doc) throw new Error('Document not found');
+    if (!isDocumentFile(doc.file_path)) throw new Error(NOT_OPENABLE);
     shell.openPath(doc.file_path);
     return doc.file_path;
   });
@@ -9741,12 +9735,13 @@ function registerIpcHandlers() {
   safeHandle('communicationLog:create', (_event, data: any) => {
     requireTier('pro');
     const result = db.prepare(`
-      INSERT INTO communication_log (client_id, entity_id, communication_date, type, direction, contact_name, summary)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO communication_log (client_id, entity_id, communication_date, type, direction, contact_name, summary, reference_number, about)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       data.client_id, data.entity_id || null,
       data.communication_date || new Date().toISOString(),
-      data.type, data.direction, data.contact_name || '', data.summary
+      data.type, data.direction, data.contact_name || '', data.summary,
+      String(data.reference_number || '').trim(), data.about === 'insurance' ? 'insurance' : ''
     );
     return db.prepare('SELECT * FROM communication_log WHERE id = ?').get(result.lastInsertRowid);
   });
@@ -11975,18 +11970,18 @@ function registerIpcHandlers() {
   // ── Calendar Blocks (admin time blocks — non-clinical, no audit) ──
 
   safeHandle('calendarBlocks:list', (_event, filters?: { startDate?: string; endDate?: string }) => {
-    let query = 'SELECT * FROM calendar_blocks WHERE 1=1';
+    let query = "SELECT b.*, (SELECT x.id FROM external_events x WHERE x.block_id = b.id AND x.state = 'event' LIMIT 1) as external_event_id FROM calendar_blocks b WHERE 1=1";
     const params: any[] = [];
-    if (filters?.startDate) { query += ' AND scheduled_date >= ?'; params.push(filters.startDate); }
-    if (filters?.endDate) { query += ' AND scheduled_date <= ?'; params.push(filters.endDate); }
-    query += ' ORDER BY scheduled_date, scheduled_time';
+    if (filters?.startDate) { query += ' AND b.scheduled_date >= ?'; params.push(filters.startDate); }
+    if (filters?.endDate) { query += ' AND b.scheduled_date <= ?'; params.push(filters.endDate); }
+    query += ' ORDER BY b.scheduled_date, b.scheduled_time';
     return db.prepare(query).all(...params);
   });
 
-  safeHandle('calendarBlocks:create', (_event, data: { title: string; scheduled_date: string; scheduled_time?: string; duration_minutes?: number; source_todo_id?: number }) => {
+  safeHandle('calendarBlocks:create', (_event, data: { title: string; scheduled_date: string; scheduled_time?: string; duration_minutes?: number; source_todo_id?: number; meeting_link?: string | null }) => {
     const result = db.prepare(
-      'INSERT INTO calendar_blocks (title, scheduled_date, scheduled_time, duration_minutes, source_todo_id) VALUES (?, ?, ?, ?, ?)'
-    ).run(data.title, data.scheduled_date, data.scheduled_time || '09:00', data.duration_minutes || 30, data.source_todo_id || null);
+      'INSERT INTO calendar_blocks (title, scheduled_date, scheduled_time, duration_minutes, source_todo_id, meeting_link) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(data.title, data.scheduled_date, data.scheduled_time || '09:00', data.duration_minutes || 30, data.source_todo_id || null, cleanMeetingLink(data.meeting_link));
     return db.prepare('SELECT * FROM calendar_blocks WHERE id = ?').get(result.lastInsertRowid);
   });
 
@@ -11995,9 +11990,10 @@ function registerIpcHandlers() {
     return true;
   });
 
-  safeHandle('calendarBlocks:update', (_event, id: number, data: { completed?: number; title?: string; scheduled_date?: string; scheduled_time?: string; duration_minutes?: number }) => {
+  safeHandle('calendarBlocks:update', (_event, id: number, data: { completed?: number; title?: string; scheduled_date?: string; scheduled_time?: string; duration_minutes?: number; meeting_link?: string | null }) => {
     const sets: string[] = [];
     const values: any[] = [];
+    if (data.meeting_link !== undefined) { sets.push('meeting_link = ?'); values.push(cleanMeetingLink(data.meeting_link)); }
     if (data.completed !== undefined) { sets.push('completed = ?'); values.push(data.completed); }
     if (data.title !== undefined) { sets.push('title = ?'); values.push(data.title); }
     if (data.scheduled_date !== undefined) { sets.push('scheduled_date = ?'); values.push(data.scheduled_date); }
@@ -12021,6 +12017,297 @@ function registerIpcHandlers() {
     doIt();
     return true;
   });
+
+  // ── Calendar import (Google Calendar's secret iCal address, other calendar feeds, .ics files) ──
+  // One way only: PocketChart reads the calendar and never writes to it. The address works like a
+  // password (anyone holding it can read the whole calendar), so it is stored encrypted and never
+  // logged or sent back to the screen in full.
+  const CAL_WINDOW_BACK_MS = 14 * 86400000;
+  const CAL_WINDOW_AHEAD_MS = 180 * 86400000;
+  const CAL_SYNC_EVERY_MS = 5 * 60 * 1000;
+  let calSyncInFlight = false;
+
+  const notifyCalendarChanged = () => {
+    for (const w of BrowserWindow.getAllWindows()) w.webContents.send('calendarSync:changed');
+  };
+
+  const normalizeFeedUrl = (raw: string): string => {
+    let u = (raw || '').trim();
+    if (/^webcals?:\/\//i.test(u)) u = u.replace(/^webcals?:\/\//i, 'https://');
+    let parsed: URL;
+    try { parsed = new URL(u); } catch { throw new Error('That doesn\'t look like a web address. Copy the "Secret address in iCal format" from Google Calendar\'s settings.'); }
+    // Plain http only for a feed on this computer while running from source (local testing with made-up calendars).
+    const localTestFeed = !app.isPackaged && parsed.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(parsed.hostname);
+    if (parsed.protocol !== 'https:' && !localTestFeed) throw new Error('The address must start with https:// (or webcal://).');
+    return parsed.toString();
+  };
+
+  const maskFeedUrl = (u: string): string => {
+    try {
+      const p = new URL(u);
+      return `${p.host}/…${p.pathname.slice(-12)}`.replace(/\/[^/]*private-[^/]*/, '/private-••••');
+    } catch { return '••••'; }
+  };
+
+  const fetchFeed = async (url: string): Promise<string> => {
+    let res: Response;
+    try {
+      res = await net.fetch(url, { signal: AbortSignal.timeout(30000), headers: { Accept: 'text/calendar, */*' } });
+    } catch {
+      throw new Error('Couldn\'t reach the calendar. Check the internet connection and try again.');
+    }
+    if (res.status === 404 || res.status === 410) throw new Error('The calendar says this address doesn\'t exist. It may have been reset: copy the secret address again.');
+    if (res.status === 401 || res.status === 403) throw new Error('The calendar refused this address. On a work account, your Google Workspace admin may not allow sharing it.');
+    if (!res.ok) throw new Error(`The calendar answered with an error (${res.status}). Try again later.`);
+    const len = Number(res.headers.get('content-length') || 0);
+    if (len > 25 * 1024 * 1024) throw new Error('This calendar is too large to read.');
+    const text = await res.text();
+    if (text.length > 25 * 1024 * 1024) throw new Error('This calendar is too large to read.');
+    return text;
+  };
+
+  const activeFeed = () => db.prepare("SELECT * FROM external_calendars WHERE kind = 'ical_url' AND deleted_at IS NULL ORDER BY id DESC LIMIT 1").get() as any;
+
+  const showCalendarNotification = (summary: { newPending: number; newOverlaps: number }) => {
+    if (getSetting('calendar_sync_notify') === '0') return;
+    const n = summary.newPending + summary.newOverlaps;
+    if (n <= 0 || !Notification.isSupported()) return;
+    // No names or times: Windows can show this on the lock screen.
+    const body = summary.newOverlaps > 0
+      ? `${n} calendar ${n === 1 ? 'booking needs' : 'bookings need'} a look (${summary.newOverlaps} ${summary.newOverlaps === 1 ? 'overlaps' : 'overlap'} another visit).`
+      : `${n} new calendar ${n === 1 ? 'booking' : 'bookings'} to look at.`;
+    const note = new Notification({ title: 'PocketChart', body, silent: false });
+    note.on('click', () => { showMainWindow(); mainWindow?.webContents.send('calendarSync:openReview'); });
+    note.show();
+  };
+
+  /** Read the connected calendar address and bring changes in. */
+  const syncCalendarFeed = async (opts: { quiet?: boolean } = {}) => {
+    const feed = activeFeed();
+    if (!feed?.url_enc) return { connected: false };
+    if (calSyncInFlight) return { connected: true, busy: true };
+    calSyncInFlight = true;
+    const nowMs = Date.now();
+    try {
+      db.prepare('UPDATE external_calendars SET last_sync_at = ? WHERE id = ?').run(new Date(nowMs).toISOString(), feed.id);
+      const feedUrl = decryptSecure(feed.url_enc);
+      const text = await fetchFeed(feedUrl);
+      const windowStartMs = nowMs - CAL_WINDOW_BACK_MS;
+      const windowEndMs = nowMs + CAL_WINDOW_AHEAD_MS;
+      const parsed = readIcs(text, { windowStartMs, windowEndMs });
+      // A feed that suddenly comes back empty while we have upcoming events from it is more
+      // likely a hiccup than a wiped calendar: don't treat everything as deleted.
+      const upcoming = (db.prepare("SELECT COUNT(*) FROM external_events WHERE calendar_id = ? AND state IN ('visit','event','pending') AND cancelled = 0 AND start_ms >= ?").pluck().get(feed.id, nowMs) as number) || 0;
+      const complete = !(parsed.instances.length === 0 && upcoming >= 3);
+      const summary = applyInstances(db, feed.id, parsed.instances, { windowStartMs, windowEndMs, complete, nowMs, ownerEmail: calendarOwner(parsed.calendarName, feedUrl) });
+      db.prepare('UPDATE external_calendars SET last_success_at = ?, last_error = NULL, name = ? WHERE id = ?')
+        .run(new Date().toISOString(), parsed.calendarName || feed.name || '', feed.id);
+      if (!opts.quiet) showCalendarNotification(summary);
+      notifyCalendarChanged();
+      return { connected: true, ok: true, summary };
+    } catch (err: any) {
+      const msg = err?.message || 'The calendar couldn\'t be read.';
+      db.prepare('UPDATE external_calendars SET last_error = ? WHERE id = ?').run(msg, feed.id);
+      notifyCalendarChanged();
+      return { connected: true, ok: false, error: msg };
+    } finally {
+      calSyncInFlight = false;
+    }
+  };
+
+  const calendarStatus = () => {
+    const feed = activeFeed();
+    let urlMasked = '';
+    if (feed?.url_enc) { try { urlMasked = maskFeedUrl(decryptSecure(feed.url_enc)); } catch { urlMasked = '••••'; } }
+    return {
+      connected: !!feed?.url_enc,
+      calendarName: feed?.name || '',
+      urlMasked,
+      lastSyncAt: feed?.last_sync_at || null,
+      lastSuccessAt: feed?.last_success_at || null,
+      lastError: feed?.last_error || null,
+      notify: getSetting('calendar_sync_notify') !== '0',
+      reviewCount: reviewCount(db),
+    };
+  };
+
+  safeHandle('calendarSync:status', () => calendarStatus());
+
+  safeHandle('calendarSync:connect', async (_event, rawUrl: string) => {
+    const url = normalizeFeedUrl(rawUrl);
+    // Read it once before saving, so a wrong address fails here with a clear message.
+    const text = await fetchFeed(url);
+    const parsed = readIcs(text, { windowStartMs: Date.now() - CAL_WINDOW_BACK_MS, windowEndMs: Date.now() + CAL_WINDOW_AHEAD_MS });
+    const existing = activeFeed();
+    if (existing) {
+      db.prepare('UPDATE external_calendars SET url_enc = ?, name = ?, last_error = NULL WHERE id = ?').run(encryptSecure(url), parsed.calendarName || '', existing.id);
+    } else {
+      db.prepare("INSERT INTO external_calendars (kind, name, url_enc) VALUES ('ical_url', ?, ?)").run(parsed.calendarName || '', encryptSecure(url));
+    }
+    auditLog({ actionType: 'settings_changed', entityType: 'settings', detail: { setting: 'calendar_import', change: 'connected' } });
+    const result = await syncCalendarFeed({ quiet: true });
+    return { ...calendarStatus(), summary: (result as any).summary || null, eventsFound: parsed.instances.filter((i) => !i.allDay).length };
+  });
+
+  safeHandle('calendarSync:disconnect', () => {
+    const feed = activeFeed();
+    if (!feed) return calendarStatus();
+    db.transaction(() => {
+      // Visits and events already made stay; what was still waiting goes away.
+      db.prepare("DELETE FROM external_events WHERE calendar_id = ? AND state NOT IN ('visit', 'event')").run(feed.id);
+      db.prepare('UPDATE external_calendars SET url_enc = NULL, deleted_at = CURRENT_TIMESTAMP WHERE id = ?').run(feed.id);
+    })();
+    auditLog({ actionType: 'settings_changed', entityType: 'settings', detail: { setting: 'calendar_import', change: 'disconnected' } });
+    notifyCalendarChanged();
+    return calendarStatus();
+  });
+
+  safeHandle('calendarSync:syncNow', async () => {
+    const r = await syncCalendarFeed({ quiet: true });
+    return { ...calendarStatus(), result: r };
+  });
+
+  safeHandle('calendarSync:setNotify', (_event, on: boolean) => {
+    db.prepare("INSERT INTO settings (key, value) VALUES ('calendar_sync_notify', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(on ? '1' : '0');
+    return calendarStatus();
+  });
+
+  /** One-off import of a .ics file (an export from Google, Outlook, Apple…). */
+  safeHandle('calendarSync:importFile', async () => {
+    const pick = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Import a calendar file',
+      filters: [{ name: 'Calendar files', extensions: ['ics', 'ical', 'ifb', 'icalendar'] }],
+      properties: ['openFile'],
+    });
+    if (pick.canceled || !pick.filePaths[0]) return { canceled: true };
+    const filePath = pick.filePaths[0];
+    if (fs.statSync(filePath).size > 25 * 1024 * 1024) throw new Error('This file is too large to import.');
+    const text = fs.readFileSync(filePath, 'utf8');
+    const nowMs = Date.now();
+    const windowStartMs = nowMs - CAL_WINDOW_BACK_MS;
+    const windowEndMs = nowMs + 365 * 86400000;
+    const parsed = readIcs(text, { windowStartMs, windowEndMs });
+    let cal = db.prepare("SELECT id FROM external_calendars WHERE kind = 'ics_file' AND deleted_at IS NULL LIMIT 1").get() as any;
+    if (!cal) {
+      const r = db.prepare("INSERT INTO external_calendars (kind, name) VALUES ('ics_file', 'Imported calendar files')").run();
+      cal = { id: Number(r.lastInsertRowid) };
+    }
+    const summary = applyInstances(db, cal.id, parsed.instances, { windowStartMs, windowEndMs, complete: false, nowMs, ownerEmail: calendarOwner(parsed.calendarName) });
+    db.prepare('UPDATE external_calendars SET last_sync_at = ?, last_success_at = ? WHERE id = ?').run(new Date().toISOString(), new Date().toISOString(), cal.id);
+    notifyCalendarChanged();
+    return { canceled: false, fileName: path.basename(filePath), eventsFound: parsed.instances.filter((i) => !i.allDay).length, summary };
+  });
+
+  // What still needs a look (waiting events, and visits that overlap another visit).
+  safeHandle('calendarSync:review', () => reviewRows(db));
+  safeHandle('calendarSync:reviewCount', () => reviewCount(db));
+
+  // Waiting calendar events between two dates, drawn on the calendar as dashed "from your calendar" cards.
+  safeHandle('calendarSync:pendingInRange', (_event, range: { startDate: string; endDate: string }) => {
+    return (db.prepare(`
+      SELECT id, start_date, start_time, duration_minutes, title, location, meeting_link, guests, overlap, suggested_appointment_id
+      FROM external_events
+      WHERE state = 'pending' AND cancelled = 0 AND start_date >= ? AND start_date <= ?
+      ORDER BY start_date, start_time
+    `).all(range.startDate, range.endDate) as any[]).map((r) => ({
+      ...r,
+      guests: (() => { try { return JSON.parse(r.guests || '[]'); } catch { return []; } })(),
+    }));
+  });
+
+  // Details for the "From your calendar" window: the event plus likely clients.
+  safeHandle('calendarSync:get', (_event, id: number) => {
+    const r = db.prepare('SELECT * FROM external_events WHERE id = ?').get(id) as any;
+    if (!r) return null;
+    const guests = (() => { try { return JSON.parse(r.guests || '[]'); } catch { return []; } })() as Array<{ email: string; name: string }>;
+    // Likely clients: same email, or a guest name / the event title containing the client's full name.
+    // Active clients only: the visit form lists active clients.
+    const clients = db.prepare("SELECT id, first_name, last_name, email, status FROM clients WHERE deleted_at IS NULL AND status = 'active'").all() as any[];
+    const hay = [r.title || '', ...guests.map((g) => g.name || '')].join(' | ').toLowerCase();
+    const emails = new Set(guests.map((g) => (g.email || '').toLowerCase()));
+    const suggestions = clients
+      .map((c) => {
+        const full = `${c.first_name} ${c.last_name}`.trim().toLowerCase();
+        const byEmail = !!c.email && emails.has(String(c.email).trim().toLowerCase());
+        const byName = full.length > 3 && (hay.includes(full) || hay.includes(`${c.last_name}, ${c.first_name}`.toLowerCase()));
+        return byEmail || byName ? { id: c.id, name: `${c.first_name} ${c.last_name}`, why: byEmail ? 'email' : 'name', status: c.status } : null;
+      })
+      .filter(Boolean)
+      .slice(0, 5);
+    const sameTime = r.suggested_appointment_id
+      ? db.prepare(apptSelectQuery + ' AND a.id = ?').get(r.suggested_appointment_id)
+      : null;
+    const overlapIds = r.state === 'pending' ? overlappingVisits(db, r.start_date, r.start_time, r.duration_minutes, null) : [];
+    const overlaps = overlapIds.map((oid) => db.prepare(apptSelectQuery + ' AND a.id = ?').get(oid)).filter(Boolean);
+    return { ...r, guests, suggestions, sameTime, overlaps };
+  });
+
+  // The user made a visit for this event (in the visit window) or picked an existing one.
+  safeHandle('calendarSync:linkVisit', (_event, id: number, appointmentId: number) => {
+    const r = db.prepare('SELECT * FROM external_events WHERE id = ?').get(id) as any;
+    const a = db.prepare('SELECT id, meeting_link FROM appointments WHERE id = ? AND deleted_at IS NULL').get(appointmentId) as any;
+    if (!r || !a) throw new Error('That visit or calendar event no longer exists.');
+    db.transaction(() => {
+      if (r.state === 'event' && r.block_id) db.prepare('DELETE FROM calendar_blocks WHERE id = ?').run(r.block_id);
+      // Another calendar event already pointing at this visit lets go of it.
+      db.prepare("UPDATE external_events SET state = 'pending', appointment_id = NULL WHERE appointment_id = ? AND id != ? AND state = 'visit'").run(appointmentId, id);
+      if (!a.meeting_link && r.meeting_link) db.prepare('UPDATE appointments SET meeting_link = ? WHERE id = ?').run(r.meeting_link, appointmentId);
+      db.prepare("UPDATE external_events SET state = 'visit', appointment_id = ?, block_id = NULL, applied_hash = content_hash, overlap_ok = 0 WHERE id = ?").run(appointmentId, id);
+      refreshOverlap(db, id);
+    })();
+    notifyCalendarChanged();
+    return true;
+  });
+
+  // Not a client visit: lunch, a staff meeting, an errand. Becomes a plain calendar event.
+  safeHandle('calendarSync:makeEvent', (_event, id: number, title?: string) => {
+    const r = db.prepare('SELECT * FROM external_events WHERE id = ?').get(id) as any;
+    if (!r) throw new Error('That calendar event no longer exists.');
+    db.transaction(() => {
+      const res = db.prepare('INSERT INTO calendar_blocks (title, scheduled_date, scheduled_time, duration_minutes, meeting_link) VALUES (?, ?, ?, ?, ?)')
+        .run((title || r.title || 'Event').trim().slice(0, 200), r.start_date, r.start_time, r.duration_minutes, r.meeting_link || null);
+      db.prepare("UPDATE external_events SET state = 'event', block_id = ?, appointment_id = NULL, applied_hash = content_hash, overlap = 0 WHERE id = ?").run(Number(res.lastInsertRowid), id);
+    })();
+    notifyCalendarChanged();
+    return true;
+  });
+
+  // A calendar visit that isn't a client visit after all: turn it into a plain event.
+  // Only for a visit with no note or evaluation yet.
+  safeHandle('calendarSync:visitToEvent', (_event, appointmentId: number) => {
+    const a = db.prepare('SELECT * FROM appointments WHERE id = ? AND deleted_at IS NULL').get(appointmentId) as any;
+    if (!a) throw new Error('That visit no longer exists.');
+    if (a.note_id || a.evaluation_id) throw new Error('This visit has a note or evaluation, so it can\'t become a plain event.');
+    const r = db.prepare("SELECT * FROM external_events WHERE appointment_id = ? AND state = 'visit' LIMIT 1").get(appointmentId) as any;
+    db.transaction(() => {
+      const title = (r?.title || 'Event').trim().slice(0, 200);
+      const res = db.prepare('INSERT INTO calendar_blocks (title, scheduled_date, scheduled_time, duration_minutes, meeting_link) VALUES (?, ?, ?, ?, ?)')
+        .run(title, a.scheduled_date, a.scheduled_time, a.duration_minutes, a.meeting_link || null);
+      db.prepare('UPDATE appointments SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?').run(appointmentId);
+      if (r) db.prepare("UPDATE external_events SET state = 'event', block_id = ?, appointment_id = NULL, overlap = 0 WHERE id = ?").run(Number(res.lastInsertRowid), r.id);
+    })();
+    auditLog({ actionType: 'appointment_deleted', entityType: 'appointment', entityId: appointmentId, clientId: a.client_id, detail: { reason: 'changed to a calendar event' } });
+    notifyCalendarChanged();
+    return true;
+  });
+
+  safeHandle('calendarSync:ignore', (_event, id: number) => {
+    db.prepare("UPDATE external_events SET state = 'ignored' WHERE id = ? AND state = 'pending'").run(id);
+    notifyCalendarChanged();
+    return true;
+  });
+
+  safeHandle('calendarSync:okOverlap', (_event, id: number) => {
+    db.prepare('UPDATE external_events SET overlap_ok = 1 WHERE id = ?').run(id);
+    notifyCalendarChanged();
+    return true;
+  });
+
+  // Check the connected calendar shortly after unlock, then every few minutes while PocketChart is open.
+  setTimeout(() => { syncCalendarFeed().catch(() => {}); }, 8000);
+  const calendarSyncIntervalId = setInterval(() => { syncCalendarFeed().catch(() => {}); }, CAL_SYNC_EVERY_MS);
+  app.on('before-quit', () => clearInterval(calendarSyncIntervalId));
+  powerMonitor.on('resume', () => { setTimeout(() => { syncCalendarFeed().catch(() => {}); }, 15000); });
 
   // ── Quick Links ──
 
@@ -14158,6 +14445,18 @@ function buildSingleNotePdf(client: any, note: any, pdfSections: any[]): Buffer 
   }
 
   h.addSignatureBlock(note.signature_typed, note.signature_image, note.signed_at);
+
+  // Amendments made after signing stay with the note (this is the copy that is faxed and exported).
+  const noteAmendments = db.prepare('SELECT content, reason, signed_at, signature_typed FROM note_amendments WHERE note_id = ? ORDER BY id').all(note.id) as any[];
+  for (const am of noteAmendments) {
+    let changed: string[];
+    try { const parsed = JSON.parse(am.content || '[]'); changed = Array.isArray(parsed) ? parsed.map(String) : [String(am.content)]; }
+    catch { changed = am.content ? [String(am.content)] : []; }
+    h.y += 6;
+    h.addEmphasisField('Amended', `${formatStamp(am.signed_at)}${am.signature_typed ? ` by ${am.signature_typed}` : ''}`);
+    h.addField('Reason', am.reason || '');
+    for (const line of changed) h.addWrappedText(`- ${line}`, 10);
+  }
 
   // MD / Physician Signature line for progress reports (recertification orders)
   if (isProgressReport) {

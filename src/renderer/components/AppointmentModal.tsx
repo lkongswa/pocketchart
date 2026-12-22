@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { X, Calendar, Clock, User, Building2, Repeat, UserPlus, MapPin } from 'lucide-react';
+import { X, Calendar, Clock, User, Building2, Repeat, UserPlus, MapPin, Video, ExternalLink } from 'lucide-react';
 import { addDays, addWeeks, addMonths, format } from 'date-fns';
 import type { Appointment, AppointmentStatus, Client, ContractedEntity, ContractorPatient, EntityFeeSchedule, VisitType, SessionType } from '../../shared/types';
 import { VISIT_TYPE_LABELS, SESSION_TYPE_LABELS, APPOINTMENT_SERVICE_MODALITIES } from '../../shared/types';
@@ -27,6 +27,12 @@ interface AppointmentModalProps {
   /** Name to start the client search with on a NEW appointment (typed in the quick-create popover). */
   defaultSearch?: string;
   prefillEntityPatient?: { entity_id: number; contractor_patient_id: number; contractor_patient_name: string } | null;
+  /** New visit made from a calendar booking: its length, video link and (when we can tell) the client. */
+  defaultDuration?: number;
+  defaultMeetingLink?: string | null;
+  defaultClientId?: number | null;
+  /** Shown above the form when the visit comes from a connected calendar. */
+  fromCalendarTitle?: string | null;
 }
 
 const DURATION_OPTIONS = [
@@ -82,6 +88,10 @@ export default function AppointmentModal({
   defaultTime,
   defaultSearch,
   prefillEntityPatient,
+  defaultDuration,
+  defaultMeetingLink,
+  defaultClientId,
+  fromCalendarTitle,
 }: AppointmentModalProps) {
   const [clients, setClients] = useState<Client[]>([]);
   const [entities, setEntities] = useState<ContractedEntity[]>([]);
@@ -135,6 +145,8 @@ export default function AppointmentModal({
   // "Add a private-pay session right after this one": 0 = no, otherwise its length in minutes.
   const [privateAfterMinutes, setPrivateAfterMinutes] = useState(0);
   const [locationNote, setLocationNote] = useState('');
+  // Video-visit link (Google Meet, Zoom, …). Reminders use it, and the calendar shows a Join button.
+  const [meetingLink, setMeetingLink] = useState('');
   const [locationOptions, setLocationOptions] = useState<string[]>([]);
   const locationTouched = useRef(false);
 
@@ -155,13 +167,16 @@ export default function AppointmentModal({
     async function initModal() {
       locationTouched.current = false;
       setLocationNote(appointment ? ((appointment as any).location_note || '') : '');
+      setMeetingLink(appointment ? (appointment.meeting_link || '') : (defaultMeetingLink || ''));
       setLoading(true);
+      let loadedClients: Client[] = [];
       try {
         const [clientsData, entitiesData] = await Promise.all([
           window.api.clients.list({ status: 'active' }),
           window.api.contractedEntities.list().catch(() => [] as ContractedEntity[]),
         ]);
         setClients(clientsData);
+        loadedClients = clientsData;
         setEntities(entitiesData);
       } catch (err) {
         console.error('Failed to load data:', err);
@@ -240,9 +255,10 @@ export default function AppointmentModal({
           client_id: 0,
           scheduled_date: defaultDate || new Date().toISOString().split('T')[0],
           scheduled_time: defaultTime || '09:00',
-          duration_minutes: duration,
+          duration_minutes: defaultDuration || duration,
           status: 'scheduled',
-          visit_type: 'O' as VisitType,
+          // A booking with a video link (from the connected calendar) is a telehealth visit.
+          visit_type: (defaultMeetingLink ? 'T' : 'O') as VisitType,
           session_type: 'visit' as SessionType,
         });
         // Don't clobber selection if we're being opened with a prefill payload —
@@ -258,6 +274,15 @@ export default function AppointmentModal({
           setContractorPatients([]);
           setModalityChoice('');
           setModalityCustom('');
+        }
+        // A visit made from a calendar booking whose guest or title points at one client: pick them.
+        if (defaultClientId) {
+          const client = loadedClients.find((c) => c.id === defaultClientId);
+          if (client) {
+            setSelectedItem({ type: 'client', id: client.id, name: `${client.first_name} ${client.last_name}`, discipline: client.discipline, data: client });
+            setSearchQuery(`${client.first_name} ${client.last_name}`);
+            setQueryTouched(false);
+          }
         }
       }
     }
@@ -615,6 +640,7 @@ export default function AppointmentModal({
         contractor_patient_id: item?.type === 'contract' ? (resolvedPatient?.id ?? null) : null,
         service_modality: resolvedModality,
         location_note: locationNote.trim(),
+        meeting_link: meetingLink.trim() || null,
       };
       // Who pays is only sent for a client with insurance on file; otherwise the saved value is left alone.
       const itemClient = item?.type === 'client' ? (item.data as Client) : null;
@@ -687,9 +713,16 @@ export default function AppointmentModal({
       >
         {/* Header */}
         <div className="card-head modal-head flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)]">
-          <h2 className="text-lg font-semibold text-[var(--color-text)]">
-            {appointment ? 'Edit Appointment' : 'Add Appointment'}
-          </h2>
+          <div className="min-w-0">
+            <h2 className="text-lg font-semibold text-[var(--color-text)]">
+              {appointment ? 'Edit Appointment' : 'Add Appointment'}
+            </h2>
+            {fromCalendarTitle != null && !appointment && (
+              <p className="text-xs text-[var(--color-text-secondary)] truncate">
+                From your calendar: {fromCalendarTitle || '(no title)'}
+              </p>
+            )}
+          </div>
           <button
             onClick={onClose}
             className="p-1 rounded-lg hover:bg-gray-100 transition-colors text-[var(--color-text-secondary)]"
@@ -1110,6 +1143,36 @@ export default function AppointmentModal({
             ) : (
               <p className="mt-1 text-xs text-[var(--color-text-secondary)]">Shows on the calendar so nearby visits are easy to group.</p>
             )}
+          </div>
+
+          {/* Video link — reminders include it and the calendar shows a Join button */}
+          <div>
+            <label className="label" htmlFor="appt-meeting-link">
+              <Video className="w-3.5 h-3.5 inline mr-1" />
+              Video link <span className="font-normal text-[var(--color-text-secondary)]">(optional)</span>
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="appt-meeting-link"
+                type="text"
+                className="input flex-1"
+                maxLength={500}
+                autoComplete="off"
+                placeholder="Google Meet, Zoom or other video visit link"
+                value={meetingLink}
+                onChange={(e) => setMeetingLink(e.target.value)}
+              />
+              {/^https?:\/\//i.test(meetingLink.trim()) && (
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm inline-flex items-center gap-1 whitespace-nowrap"
+                  onClick={() => window.api.shell.openExternal(meetingLink.trim())}
+                  title="Open the video visit in your browser"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" /> Join
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Session Type (client appointments + chartless consults) */}
