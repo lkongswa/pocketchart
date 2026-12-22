@@ -17,7 +17,8 @@ import { addBackupFiles, extractBackupFiles, isDocumentFile, putBackFiles, store
 import { autoUpdater } from 'electron-updater';
 import Stripe from 'stripe';
 import { requiresReferral as checkDirectAccess, getAllRules as getDirectAccessRules } from '../shared/directAccessRules';
-import { detectCloudStorage } from './cloudDetection';
+import { detectCloudStorageOnDisk as detectCloudStorage } from './cloudDetection';
+import { isMac, installMacAppMenu, installICloudSaveGuard, isICloudPath, defaultSaveFolder, pickFolderWithICloudCheck } from './macSupport';
 import { generateCMS1500, assembleCMS1500Data, renderCMS1500Pages, generateAlignmentTestPage } from './cms1500Generator';
 import type { CMS1500Options, CMS1500PrintMode } from './cms1500Generator';
 import { parseCSVFile, autoDetectColumns as autoDetectCSVColumns, matchClients as matchCSVClients, prepareImportRows, executeImport as executeCSVImport } from './csvPaymentImport';
@@ -127,6 +128,8 @@ interface UiPrefs {
   windowBounds?: { x: number; y: number; width: number; height: number };
   windowMaximized?: boolean;
   openAtLogin?: boolean;
+  /** Mac: the data folder the user chose to keep in iCloud after the warning, so it isn't asked every launch. */
+  icloudAcknowledgedDataPath?: string;
 }
 function readUiPrefs(): UiPrefs {
   try {
@@ -493,6 +496,8 @@ function showMainWindow() {
 }
 
 function createTray() {
+  // Mac: no menu-bar extra. The Dock icon does this job (click it to bring the window back).
+  if (isMac) return;
   const iconPath = app.isPackaged
     ? path.join(path.dirname(app.getPath('exe')), 'icon.ico')
     : path.join(__dirname, '../../build/icon.ico');
@@ -608,7 +613,20 @@ ipcMain.handle('appWindows:open', (_event, route: string) => {
   return true;
 });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  // Mac only (all three do nothing on Windows): the menu bar, the iCloud check on every
+  // "Save as" window, and the iCloud check on the data folder before anything is opened.
+  installMacAppMenu({
+    isDev,
+    showMainWindow,
+    goTo: goToRoute,
+    lock: () => { showMainWindow(); mainWindow?.webContents.send('system:lock'); },
+    checkForUpdates: () => { void checkForUpdatesFromMenu(); },
+    zoom: nudgeZoomFromMenu,
+  });
+  installICloudSaveGuard();
+  if (isMac) await checkDataFolderForICloud();
+
   createSplashWindow();
 
   // Phase 1: Register encryption IPC handlers BEFORE the DB is open.
@@ -634,7 +652,11 @@ app.whenReady().then(() => {
   }
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
+    // Mac: clicking the Dock icon. Bring the main window back if it was closed, even when a
+    // pop-out note window is still open. (This event never fires on Windows.)
+    if (isMac) {
+      showMainWindow();
+    } else if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();
     }
   });
@@ -956,6 +978,13 @@ autoUpdater.on('update-downloaded', (info) => {
 autoUpdater.on('error', (err) => {
   const message = err?.message || String(err) || 'Unknown updater error';
   console.error('Auto-updater error:', message);
+  // Mac: a release that has no Mac files (yet) is not an error the user can do anything about.
+  // The Mac files are added a few minutes after the Windows ones, or not at all if the Mac build
+  // failed. Either way this Mac is simply on the newest version available to it.
+  if (isMac && /latest-mac\.yml/i.test(message)) {
+    mainWindow?.webContents.send('update:not-available');
+    return;
+  }
   // Forward to renderer so the UI can show a real diagnosis instead of a generic spinner.
   mainWindow?.webContents.send('update:error', { message });
 });
@@ -966,6 +995,133 @@ app.on('window-all-closed', () => {
     app.quit();
   }
 });
+
+// Mac: closing the window leaves the app in the Dock, so the database is closed when the app
+// really quits (Cmd+Q, the menu, shutdown, or an update restarting it).
+if (isMac) {
+  app.on('will-quit', () => {
+    closeDatabase();
+  });
+}
+
+// ── Mac menu actions ──
+
+/** Go to a page of the app from the menu bar, opening the main window first if it was closed. */
+function goToRoute(route: string): void {
+  showMainWindow();
+  const wc = mainWindow?.webContents;
+  if (!wc) return;
+  const go = () => { void wc.executeJavaScript(`window.location.hash = ${JSON.stringify('#' + route)}`).catch(() => {}); };
+  if (wc.isLoading()) wc.once('did-finish-load', go); else go();
+}
+
+function nudgeZoomFromMenu(direction: 1 | -1 | 0): void {
+  const wc = mainWindow?.webContents;
+  if (!wc) return;
+  const next = direction === 0 ? DEFAULT_ZOOM_LEVEL : Math.max(-3, Math.min(4, wc.getZoomLevel() + direction * 0.5));
+  wc.setZoomLevel(next);
+  writeUiPrefs({ ...readUiPrefs(), zoomLevel: next });
+  wc.send('zoom:changed', next);
+}
+
+/** "Check for Updates…" in the Mac menu. An update, if there is one, shows in the app's usual pop-up. */
+async function checkForUpdatesFromMenu(): Promise<void> {
+  showMainWindow();
+  if (isDev) {
+    await dialog.showMessageBox({ type: 'info', message: 'Updates are not checked in the development copy.' });
+    return;
+  }
+  try {
+    const result = await autoUpdater.checkForUpdates();
+    if (!result?.isUpdateAvailable) {
+      await dialog.showMessageBox({ type: 'info', message: 'PocketChart is up to date', detail: `You have version ${app.getVersion()}.` });
+    }
+  } catch {
+    await dialog.showMessageBox({
+      type: 'info',
+      message: "Couldn't check for updates",
+      detail: 'Check your internet connection and try again. Your records are not affected.',
+    });
+  }
+}
+
+/** Copy the practice's files (database, logo, documents) from the current data folder into another. */
+function copyDataFolderTo(newDir: string): void {
+  const currentDir = getDataPath();
+  const currentDbPath = path.join(currentDir, 'pocketchart.db');
+  if (fs.existsSync(currentDbPath)) {
+    snapshotDatabase(path.join(newDir, 'pocketchart.db'));
+  }
+  const logoFiles = fs.readdirSync(currentDir).filter(f => f.startsWith('practice_logo.'));
+  for (const logoFile of logoFiles) {
+    fs.copyFileSync(path.join(currentDir, logoFile), path.join(newDir, logoFile));
+  }
+  const docsDir = path.join(currentDir, 'documents');
+  if (fs.existsSync(docsDir)) {
+    copyDirSync(docsDir, path.join(newDir, 'documents'));
+  }
+}
+
+/**
+ * Mac, at every launch, before the database is opened: if the folder holding the records uploads
+ * to iCloud, stop and say so. The main button moves the records somewhere else. Keeping them
+ * where they are needs a tick in the box, and is remembered for that folder so it isn't asked again.
+ */
+async function checkDataFolderForICloud(): Promise<void> {
+  try {
+    const dataPath = getDataPath();
+    if (!isICloudPath(dataPath)) return;
+    if (readUiPrefs().icloudAcknowledgedDataPath === dataPath) return;
+    for (;;) {
+      const first = await dialog.showMessageBox({
+        type: 'warning',
+        message: 'Your PocketChart records are in a folder that syncs to iCloud',
+        detail:
+          `Folder: ${dataPath}\n\n` +
+          "Everything in it is copied to Apple's iCloud servers. Apple does not sign the agreement (a BAA) " +
+          'that HIPAA requires, so patient information should not be stored in iCloud.\n\n' +
+          'PocketChart can move your records to a folder that stays on this Mac.',
+        buttons: ['Choose Different Location', 'Keep Them Here', 'Quit'],
+        defaultId: 0,
+        cancelId: 2,
+        checkboxLabel: 'I understand my patient records are being copied to iCloud',
+        checkboxChecked: false,
+      });
+      if (first.response === 2) { app.exit(0); return; }
+      if (first.response === 1) {
+        if (!first.checkboxChecked) continue; // needs the tick
+        writeUiPrefs({ ...readUiPrefs(), icloudAcknowledgedDataPath: dataPath });
+        return;
+      }
+      const newDir = await pickFolderWithICloudCheck(null, 'Choose where to keep your PocketChart records', {
+        allowAnyway: false,
+        what: 'Patient records',
+      });
+      if (!newDir) continue;
+      try {
+        copyDataFolderTo(newDir);
+        setDataPath(newDir);
+        await dialog.showMessageBox({
+          type: 'info',
+          message: 'Your records were copied',
+          detail:
+            `PocketChart will now use:\n${newDir}\n\n` +
+            `The old copy is still in the iCloud folder:\n${dataPath}\n\n` +
+            'Once you have checked that everything is here, delete the old folder so it stops syncing.',
+        });
+        return;
+      } catch (err: any) {
+        await dialog.showMessageBox({
+          type: 'error',
+          message: "The records couldn't be copied there",
+          detail: `${err?.message || 'Unknown problem'}\n\nNothing was changed. Choose another folder.`,
+        });
+      }
+    }
+  } catch (err) {
+    console.error('[icloud] startup check failed:', err);
+  }
+}
 
 // ── Session & Audit ──
 const sessionId = crypto.randomUUID();
@@ -1219,7 +1375,7 @@ function registerIpcHandlers() {
   safeHandle('help:getDiagnostics', (): ProblemDiagnostics => {
     return {
       appVersion: app.getVersion(),
-      os: `${os.type() === 'Windows_NT' ? 'Windows' : os.type()} ${os.release()}`,
+      os: `${os.type() === 'Windows_NT' ? 'Windows' : os.type() === 'Darwin' ? 'macOS (Darwin)' : os.type()} ${os.release()}`,
       recentErrors: recentProblemErrors.slice(-5),
     };
   });
@@ -4573,12 +4729,20 @@ function registerIpcHandlers() {
   }
 
   safeHandle('backup:pickBackupFolder', async () => {
-    const { canceled, filePaths } = await dialog.showOpenDialog({
-      title: 'Choose Backup Folder',
-      properties: ['openDirectory'],
-    });
-    if (canceled || !filePaths?.[0]) return null;
-    const folderPath = filePaths[0];
+    let folderPath: string;
+    if (isMac) {
+      // Mac: an iCloud folder brings up the blocking warning before anything is saved.
+      const picked = await pickFolderWithICloudCheck(mainWindow, 'Choose Backup Folder', { allowAnyway: true, what: 'Backups' });
+      if (!picked) return null;
+      folderPath = picked;
+    } else {
+      const { canceled, filePaths } = await dialog.showOpenDialog({
+        title: 'Choose Backup Folder',
+        properties: ['openDirectory'],
+      });
+      if (canceled || !filePaths?.[0]) return null;
+      folderPath = filePaths[0];
+    }
     db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('backup_folder', ?)").run(folderPath);
     const cloud = detectCloudStorage(folderPath);
     return { folderPath, cloud };
@@ -5578,24 +5742,13 @@ function registerIpcHandlers() {
 
     const newDir = filePaths[0];
     const cloud = detectCloudStorage(newDir);
-    const currentDir = getDataPath();
-    const currentDbPath = path.join(currentDir, 'pocketchart.db');
-
-    if (fs.existsSync(currentDbPath)) {
-      const newDbPath = path.join(newDir, 'pocketchart.db');
-      snapshotDatabase(newDbPath);
+    // iCloud can't hold patient records at all (the screen that follows only offers "Choose
+    // Different Location"), so nothing is copied there and the data folder stays where it is.
+    if (cloud.provider === 'icloud') {
+      return { newPath: newDir, cloud };
     }
 
-    const logoFiles = fs.readdirSync(currentDir).filter(f => f.startsWith('practice_logo.'));
-    for (const logoFile of logoFiles) {
-      fs.copyFileSync(path.join(currentDir, logoFile), path.join(newDir, logoFile));
-    }
-
-    const docsDir = path.join(currentDir, 'documents');
-    if (fs.existsSync(docsDir)) {
-      copyDirSync(docsDir, path.join(newDir, 'documents'));
-    }
-
+    copyDataFolderTo(newDir);
     setDataPath(newDir);
     return { newPath: newDir, cloud };
   });
@@ -5972,7 +6125,7 @@ function registerIpcHandlers() {
     const safeName = String(args.name || 'document.pdf').replace(/[^\w. ()-]+/g, '_');
     const { canceled, filePath } = await dialog.showSaveDialog({
       title: 'Save a copy',
-      defaultPath: path.join(app.getPath('documents'), /\.pdf$/i.test(safeName) ? safeName : `${safeName}.pdf`),
+      defaultPath: path.join(defaultSaveFolder(), /\.pdf$/i.test(safeName) ? safeName : `${safeName}.pdf`),
       filters: [{ name: 'PDF', extensions: ['pdf'] }],
     });
     if (canceled || !filePath) return null;

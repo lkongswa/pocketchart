@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createHashRouter, RouterProvider, Outlet, NavLink, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { isMac, shortcut } from './utils/platform';
 import { getSectionForPath } from './hooks/useSectionColor';
 import { useLocalPreference } from './hooks/useLocalPreference';
 import { useAccessibilityPrefs } from './hooks/useAccessibilityPrefs';
@@ -221,7 +222,7 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed, onToggle }) => {
           onClick={handleLockClick}
           onMouseEnter={() => setLogoHover(true)}
           onMouseLeave={() => setLogoHover(false)}
-          title="Click to lock (Ctrl+L)"
+          title={`Click to lock (${shortcut('L')})`}
         >
           <div className="relative flex items-center justify-center w-9 h-9 rounded-lg bg-[var(--color-primary)] text-white">
             {logoHover ? <Lock size={18} /> : <ClipboardList size={20} />}
@@ -324,7 +325,7 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed, onToggle }) => {
           onClick={handleLockClick}
           onMouseEnter={() => setLogoHover(true)}
           onMouseLeave={() => setLogoHover(false)}
-          title="Click to lock (Ctrl+L)"
+          title={`Click to lock (${shortcut('L')})`}
         >
           <div className="relative flex items-center justify-center w-9 h-9 rounded-lg bg-[var(--color-primary)] text-white">
             {logoHover ? <Lock size={18} /> : <ClipboardList size={20} />}
@@ -773,10 +774,10 @@ const App: React.FC = () => {
     return cleanup;
   }, [pinEnabled]);
 
-  // Ctrl+L keyboard shortcut to lock
+  // Ctrl+L keyboard shortcut to lock (Cmd+L on a Mac)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.key === 'l') {
+      if ((e.ctrlKey || (isMac && e.metaKey)) && e.key === 'l') {
         e.preventDefault();
         if (pinEnabled && !isLocked) {
           setIsLocked(true);

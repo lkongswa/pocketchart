@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { isMac } from '../utils/platform';
 import { CalendarClock, CheckCircle, CheckCircle2, AlertTriangle, RefreshCw, Upload, Loader2, ChevronDown, ChevronRight } from 'lucide-react';
 import type { CalendarSyncStatus, CalendarSyncSummary } from '../../shared/types';
 import { syncToast } from '../utils/calendarSyncMessage';
@@ -230,7 +231,7 @@ export default function CalendarImportSettings() {
           checked={status?.notify ?? true}
           onChange={async (e) => setStatus(await window.api.calendarSync.setNotify(e.target.checked))}
         />
-        Show a Windows notification when a booking needs a look (no names or times are shown)
+        Show a {isMac ? 'Mac' : 'Windows'} notification when a booking needs a look (no names or times are shown)
       </label>
 
       <div className="pt-2 border-t border-[var(--color-border)]">

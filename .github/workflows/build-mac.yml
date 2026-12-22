@@ -1,0 +1,327 @@
+name: Build Mac
+
+# The Mac version, kept completely apart from the Windows build (build-windows.yml).
+# Nothing here can stop or change a Windows release: it is a different workflow, on different
+# machines, and it only ever ADDS Mac files to a release the Windows workflow already made.
+#
+# What it does:
+#   - Builds one Mac app that runs on both Apple-chip and Intel Macs.
+#   - Signs and notarizes it with Apple WHEN the five Apple secrets exist (see docs/mac/APPLE-SETUP.md).
+#     Without them it makes an unsigned test build, which is never published.
+#   - Opens the app on an Apple-chip Mac and an Intel Mac, clicks through the main screens with
+#     made-up patients, and saves screenshots.
+#   - Test runs also pass a backup from Windows to Mac and from Mac to Windows.
+#   - On a version tag (v*), and only if the build is signed and the tests pass, adds the Mac
+#     download and its auto-update file to that version's GitHub release.
+
+on:
+  push:
+    tags:
+      - 'v*'
+    branches:
+      - 'worktree-mac-build'   # test runs while the Mac version is being built; remove after merge
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: build-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PLAYWRIGHT_VERSION: '1.66.1'   # the tool that clicks through the app; test machines only, never shipped
+
+jobs:
+  build-mac:
+    name: Build (one app for Apple chip + Intel)
+    runs-on: macos-latest
+    outputs:
+      signed: ${{ steps.mode.outputs.signed }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Rebuild trusted native deps
+        # Same policy as Windows (see SECURITY.md): install scripts are off, and only the
+        # database driver and Electron itself are set up by hand.
+        run: npm run deps:setup:mac
+
+      - name: Build app
+        run: npm run build
+
+      - name: Signed or unsigned?
+        id: mode
+        env:
+          MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+        run: |
+          if [ -n "$MAC_CERT_P12_BASE64" ] && [ -n "$APPLE_API_KEY_BASE64" ]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "### Signed + notarized build" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "### Unsigned TEST build (Apple secrets not set yet). Not for volunteers or customers." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Build Mac app (signed + notarized)
+        if: steps.mode.outputs.signed == 'true'
+        env:
+          CSC_LINK: ${{ secrets.MAC_CERT_P12_BASE64 }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          echo "$APPLE_API_KEY_BASE64" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+          export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
+          npx electron-builder --mac --publish never
+          rm -f "$RUNNER_TEMP/AuthKey.p8"
+
+      - name: Build Mac app (unsigned test build)
+        if: steps.mode.outputs.signed != 'true'
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        # "identity=-" is a local, throwaway signature. Apple-chip Macs refuse to run an app with
+        # no signature at all, so test builds get this one. It does not pass Apple's checks.
+        run: npx electron-builder --mac --publish never -c.mac.identity=- -c.mac.notarize=false
+
+      - name: Check the app really is for both chips
+        run: |
+          set -e
+          APP="release/mac-universal/PocketChart.app"
+          ls -la release
+          test -d "$APP"
+          echo "Main program:"; lipo -archs "$APP/Contents/MacOS/PocketChart"
+          lipo -archs "$APP/Contents/MacOS/PocketChart" | grep -q x86_64
+          lipo -archs "$APP/Contents/MacOS/PocketChart" | grep -q arm64
+          SQLITE=$(find "$APP" -name "better_sqlite3.node" | head -1)
+          echo "Database driver: $SQLITE"; lipo -archs "$SQLITE"
+          lipo -archs "$SQLITE" | grep -q x86_64
+          lipo -archs "$SQLITE" | grep -q arm64
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -dv "$APP" 2>&1 | grep -E "Identifier|TeamIdentifier|Signature|flags" || true
+          test -f release/latest-mac.yml && cat release/latest-mac.yml
+
+      - name: Check Apple accepts it (signed builds only)
+        if: steps.mode.outputs.signed == 'true'
+        run: |
+          set -e
+          APP="release/mac-universal/PocketChart.app"
+          spctl --assess --type execute --verbose=4 "$APP"
+          xcrun stapler validate "$APP"
+          DMG=$(ls release/*.dmg | head -1)
+          spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG" || echo "::warning::The disk image itself is not accepted by Gatekeeper (the app inside is)."
+
+      - name: Upload build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: PocketChart-Mac
+          if-no-files-found: error
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.blockmap
+            release/latest-mac.yml
+
+  windows-backup:
+    name: Windows makes a backup (test runs only)
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run deps:setup
+      - run: npm run build
+      - name: Existing checks
+        shell: bash
+        run: |
+          set -e
+          for f in test/*.check.js; do echo "== $f"; node "$f"; done
+      - name: Build the database driver for Electron (needed to run from source; see CLAUDE.md)
+        run: npm run rebuild
+      - name: Install the click-through tool
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
+          npm init -y > /dev/null
+          npm install --ignore-scripts "playwright-core@$PLAYWRIGHT_VERSION"
+      - name: Open the app on Windows, click through, make a backup
+        shell: bash
+        env:
+          OUT_DIR: smoke-out
+          BACKUP_OUT: backups/from-windows.pcbackup
+        run: PW_DIR="$RUNNER_TEMP/pw" node test/mac-smoke/run.mjs tour
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-tour
+          path: |
+            smoke-out
+            backups
+
+  test-mac:
+    name: Open and click through (${{ matrix.chip }})
+    needs: [build-mac, windows-backup]
+    if: ${{ !cancelled() && needs.build-mac.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - chip: Apple chip
+            runner: macos-latest
+            id: apple
+          - chip: Intel
+            runner: macos-15-intel
+            id: intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Which Mac is this?
+        run: |
+          uname -m
+          sw_vers
+      - name: Download the build (and the Windows backup)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "${{ github.run_id }}" -n PocketChart-Mac -D mac-build
+          gh run download "${{ github.run_id }}" -n windows-tour -D windows-tour || echo "No Windows backup in this run"
+          ls -la mac-build
+      - name: Install it the way a person would (open the disk image, drag to a folder)
+        run: |
+          set -e
+          DMG=$(ls mac-build/*.dmg | head -1)
+          hdiutil attach "$DMG" -nobrowse -mountpoint /Volumes/PocketChartTest
+          ls -la /Volumes/PocketChartTest
+          mkdir -p "$RUNNER_TEMP/Applications"
+          cp -R /Volumes/PocketChartTest/PocketChart.app "$RUNNER_TEMP/Applications/"
+          hdiutil detach /Volumes/PocketChartTest
+          echo "APP_EXE=$RUNNER_TEMP/Applications/PocketChart.app/Contents/MacOS/PocketChart" >> "$GITHUB_ENV"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$RUNNER_TEMP/Applications/PocketChart.app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$RUNNER_TEMP/Applications/PocketChart.app/Contents/Info.plist"
+          ls "$RUNNER_TEMP/Applications/PocketChart.app/Contents/Resources" | grep -i icns
+      - name: Install the click-through tool
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
+          npm init -y > /dev/null
+          npm install --ignore-scripts "playwright-core@$PLAYWRIGHT_VERSION"
+      - name: Open the app, click through the main screens, make a backup
+        env:
+          OUT_DIR: smoke-out/tour
+          BACKUP_OUT: backups/from-mac-${{ matrix.id }}.pcbackup
+        run: PW_DIR="$RUNNER_TEMP/pw" node test/mac-smoke/run.mjs tour
+      - name: Restore the Windows backup on this Mac
+        if: ${{ !cancelled() && hashFiles('windows-tour/backups/from-windows.pcbackup') != '' }}
+        env:
+          OUT_DIR: smoke-out/restore-from-windows
+          BACKUP_IN: windows-tour/backups/from-windows.pcbackup
+        run: PW_DIR="$RUNNER_TEMP/pw" node test/mac-smoke/run.mjs restore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: mac-${{ matrix.id }}-tour
+          path: |
+            smoke-out
+            backups
+
+  windows-restore:
+    name: Windows restores the Mac backups (test runs only)
+    needs: [test-mac]
+    if: ${{ !cancelled() && !startsWith(github.ref, 'refs/tags/') && needs.test-mac.result == 'success' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run deps:setup
+      - name: Build the database driver for Electron (needed to run from source; see CLAUDE.md)
+        run: npm run rebuild
+      - run: npm run build
+      - name: Download the Mac backups
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "${{ github.run_id }}" -n mac-apple-tour -D mac-apple
+          gh run download "${{ github.run_id }}" -n mac-intel-tour -D mac-intel
+      - name: Install the click-through tool
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
+          npm init -y > /dev/null
+          npm install --ignore-scripts "playwright-core@$PLAYWRIGHT_VERSION"
+      - name: Restore the Apple-chip Mac backup on Windows
+        shell: bash
+        env:
+          OUT_DIR: smoke-out/restore-from-mac-apple
+          BACKUP_IN: mac-apple/backups/from-mac-apple.pcbackup
+        run: PW_DIR="$RUNNER_TEMP/pw" node test/mac-smoke/run.mjs restore
+      - name: Restore the Intel Mac backup on Windows
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          OUT_DIR: smoke-out/restore-from-mac-intel
+          BACKUP_IN: mac-intel/backups/from-mac-intel.pcbackup
+        run: PW_DIR="$RUNNER_TEMP/pw" node test/mac-smoke/run.mjs restore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-restore
+          path: smoke-out
+
+  publish-mac:
+    name: Add the Mac download to the release
+    needs: [build-mac, test-mac]
+    # Only for a version tag, only when Apple signed it, only when both Macs passed.
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && needs.build-mac.outputs.signed == 'true' && needs.test-mac.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download the build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -n PocketChart-Mac -D mac-build
+      - name: Wait for the Windows workflow to create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 90); do
+            if gh release view "${{ github.ref_name }}" -R "${{ github.repository }}" > /dev/null 2>&1; then
+              echo "Release exists."; exit 0
+            fi
+            echo "No release yet (try $i of 90)…"; sleep 30
+          done
+          echo "::error::The release for ${{ github.ref_name }} never appeared. The Mac files were NOT published. Nothing else is affected."
+          exit 1
+      - name: Add the Mac files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd mac-build
+          ls -la
+          # Mac files only. latest.yml and the .exe belong to the Windows workflow and are never touched.
+          gh release upload "${{ github.ref_name }}" -R "${{ github.repository }}" --clobber \
+            ./*.dmg ./*.zip ./*.blockmap ./latest-mac.yml

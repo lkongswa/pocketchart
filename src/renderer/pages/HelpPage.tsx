@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useMemo } from 'react';
+import { isMac, shortcut } from '../utils/platform';
 import { useNavigate } from 'react-router-dom';
 import { useSectionColor } from '../hooks/useSectionColor';
 import {
@@ -259,7 +260,7 @@ const allSections: HelpSectionData[] = [
           </li>
           <li>
             <B>Quick Lock</B> — Click the <B>PocketChart logo</B> in the sidebar (or press{' '}
-            <B>Ctrl+L</B>) to instantly lock the app. The logo shows a lock icon on hover as
+            <B>{shortcut('L')}</B>) to instantly lock the app. The logo shows a lock icon on hover as
             a visual cue.
           </li>
           <li>
@@ -452,8 +453,8 @@ const allSections: HelpSectionData[] = [
         <p className="font-medium text-[var(--color-text)] mt-3">Where is my data?</p>
         <ul className="list-disc list-inside space-y-1.5 ml-1">
           <li>
-            By default, your data is stored in your system's app-data folder (on Windows, typically{' '}
-            <B>C:\Users\YourName\AppData\Roaming\PocketChart</B>).
+            By default, your data is stored in your system's app-data folder ({isMac ? 'on a Mac' : 'on Windows'}, typically{' '}
+            <B>{isMac ? '~/Library/Application Support/PocketChart' : 'C:\\Users\\YourName\\AppData\\Roaming\\PocketChart'}</B>).{isMac ? ' iCloud does not sync this folder.' : ''}
           </li>
           <li>
             You can see (and change) the exact location anytime in <B>Settings &gt; Data Storage</B>.

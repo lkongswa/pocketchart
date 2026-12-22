@@ -16,6 +16,8 @@
     "deps:setup": "npm rebuild better-sqlite3 electron-winstaller --foreground-scripts --ignore-scripts=false && install-electron",
     "dist": "npm run build && electron-builder --win",
     "dist:dir": "npm run build && electron-builder --win --dir",
+    "dist:mac": "npm run build && electron-builder --mac --publish never",
+    "deps:setup:mac": "npm rebuild better-sqlite3 --foreground-scripts --ignore-scripts=false && install-electron",
     "deploy": "npm run dist:dir && xcopy /E /Y /I release\\win-unpacked\\* C:\\PocketChart\\ && copy /Y build\\icon.ico C:\\PocketChart\\icon.ico"
   },
   "keywords": [
@@ -71,6 +73,33 @@
       "include": "build/uninstaller.nsh",
       "uninstallDisplayName": "PocketChart (your data will be kept safe)",
       "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "mac": {
+      "category": "public.app-category.medical",
+      "icon": "build/icon-mac.png",
+      "minimumSystemVersion": "12.0",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "artifactName": "${productName}-${version}-mac.${ext}"
+    },
+    "dmg": {
+      "title": "PocketChart ${version}"
     },
     "publish": [
       {

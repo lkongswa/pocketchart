@@ -7,6 +7,7 @@
  * "Save to chart" stores the result as a NEW document beside the original; the original is never changed.
  */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { shortcut } from '../../utils/platform';
 import {
   X, ZoomIn, ZoomOut, Printer, Download, ExternalLink, Type, Check, PenLine, CalendarDays,
   RotateCw, Trash2, FilePlus2, Undo2, Loader2, AlertTriangle,
@@ -479,7 +480,7 @@ export default function PdfViewer({ source: initialSource, onClose }: { source: 
               <button type="button" className="btn-secondary btn-sm gap-1.5" onClick={deletePage} title={`Delete page ${current + 1}`} data-testid="pdf-delete-page"><Trash2 size={14} />Delete page</button>
               <button type="button" className="btn-secondary btn-sm gap-1.5" onClick={addPages} title="Add the pages of another PDF at the end" data-testid="pdf-add-pages"><FilePlus2 size={14} />Add pages…</button>
               <span className="w-px h-5 bg-[var(--color-border)] mx-1" />
-              <button type="button" className="btn-ghost btn-sm gap-1.5" onClick={undo} disabled={!dirty} title="Undo (Ctrl+Z)"><Undo2 size={14} />Undo</button>
+              <button type="button" className="btn-ghost btn-sm gap-1.5" onClick={undo} disabled={!dirty} title={`Undo (${shortcut('Z')})`}><Undo2 size={14} />Undo</button>
               {selected?.kind === 'text' && (
                 <span className="flex items-center gap-1 text-sm ml-2 text-[var(--color-text-secondary)]">
                   Size

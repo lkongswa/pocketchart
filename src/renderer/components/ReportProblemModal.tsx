@@ -5,6 +5,7 @@
 // it is sent. See shared/problemReport.ts for what the technical part holds.
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { isMac } from '../utils/platform';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { X, LifeBuoy, RefreshCw, Copy, Check, Mail, ChevronDown, ChevronRight, AlertTriangle, BookOpen } from 'lucide-react';
 import { scrubRoute, type ProblemDiagnostics } from '../../shared/problemReport';
@@ -285,7 +286,7 @@ export default function ReportProblemModal({ onClose }: Props) {
                   <span>
                     Include technical details
                     <span className="block text-xs text-[var(--color-text-secondary)]">
-                      PocketChart version, Windows version, which page you're on
+                      PocketChart version, {isMac ? 'macOS' : 'Windows'} version, which page you're on
                       {errCount > 0 ? `, and ${errCount} recent error${errCount > 1 ? 's' : ''}` : ''}.
                       Names, dates and numbers are taken out. No patient data.
                     </span>
