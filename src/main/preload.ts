@@ -453,6 +453,7 @@ const api = {
   eligibilityChecks: {
     listByClient: (clientId: number) => ipcRenderer.invoke('eligibilityChecks:listByClient', clientId),
     getLatest: (clientId: number) => ipcRenderer.invoke('eligibilityChecks:getLatest', clientId),
+    run: (clientId: number) => ipcRenderer.invoke('eligibilityChecks:run', clientId),
   },
 
   // V3 Insurance - Denial Codes

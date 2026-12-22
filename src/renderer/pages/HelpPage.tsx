@@ -77,7 +77,7 @@ const START_STEPS: Array<{ done: keyof StartStatus; title: string; text: string;
   { done: 'pinSet', title: 'Set a PIN', text: 'It locks PocketChart when you step away from your computer.', button: 'Set a PIN', to: '/settings?section=security' },
   { done: 'hasClient', title: 'Add your first client', text: 'Then book their visit on the Calendar.', button: 'Add a client', to: '/clients', state: { openNewClient: true } },
   { done: 'hasSignedNote', title: 'Write and sign a note', text: 'Press New Note next to a client. Signing locks the note.', button: 'Open Clients', to: '/clients' },
-  { done: 'hasBackup', title: 'Make a backup', text: 'It saves your charts, notes and billing in one file. Uploaded PDFs and faxes are kept separately.', button: 'Back up', to: '/settings?section=backup-export' },
+  { done: 'hasBackup', title: 'Make a backup', text: 'It saves your charts, notes, billing and uploaded documents in one file.', button: 'Back up', to: '/settings?section=backup-export' },
 ];
 
 const PLACES: Array<{ title: string; color: string; items: Array<[string, string]> }> = [
@@ -548,10 +548,9 @@ const allSections: HelpSectionData[] = [
         <ul className="list-disc list-inside space-y-1.5 ml-1">
           <li>
             <B>Back up regularly</B> — at least weekly, or after every session day. Use{' '}
-            <B>Export Database</B> in Settings. The .pcbackup file holds your whole database and
-            is not encrypted, so keep it somewhere secure. It does not include uploaded files
-            (attached PDFs, filed faxes) — also keep a copy of the <B>documents</B> folder inside
-            your PocketChart data folder.
+            <B>Export Database</B> in Settings. The .pcbackup file holds your whole database, the
+            documents uploaded to charts (attached PDFs, filed faxes), agencies and My Vault, and
+            your logo. It is not encrypted, so keep it somewhere secure.
           </li>
           <li>
             Store backup copies in a <B>separate location</B> from your computer (external drive,

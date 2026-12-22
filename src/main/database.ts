@@ -3037,6 +3037,24 @@ function runMigrations(): void {
         ensureCalendarImportTables();
       },
     },
+    {
+      // 93, not 92: the Google Calendar import took 92. Every step checks first, so this is safe to run
+      // on a database that already got these columns from an early build that numbered it 92.
+      version: 93,
+      description: 'Coverage checks through the clearinghouse, calls to the plan, and who approved an authorization',
+      up: () => {
+        // status: active | inactive | unknown | refused. summary: JSON CoverageSummary (src/shared/coverage.ts).
+        // service_date: the date asked about. message: what the plan or Claim.MD said when it refused.
+        if (!columnExists('eligibility_checks', 'status')) db.exec("ALTER TABLE eligibility_checks ADD COLUMN status TEXT DEFAULT ''");
+        if (!columnExists('eligibility_checks', 'summary')) db.exec('ALTER TABLE eligibility_checks ADD COLUMN summary TEXT DEFAULT NULL');
+        if (!columnExists('eligibility_checks', 'service_date')) db.exec('ALTER TABLE eligibility_checks ADD COLUMN service_date TEXT DEFAULT NULL');
+        if (!columnExists('eligibility_checks', 'message')) db.exec("ALTER TABLE eligibility_checks ADD COLUMN message TEXT DEFAULT ''");
+        // A call to the insurance: its reference number, and about = 'insurance' so Coverage lists it.
+        if (!columnExists('communication_log', 'reference_number')) db.exec("ALTER TABLE communication_log ADD COLUMN reference_number TEXT DEFAULT ''");
+        if (!columnExists('communication_log', 'about')) db.exec("ALTER TABLE communication_log ADD COLUMN about TEXT DEFAULT ''");
+        if (!columnExists('authorizations', 'approved_by')) db.exec("ALTER TABLE authorizations ADD COLUMN approved_by TEXT DEFAULT ''");
+      },
+    },
   ];
 
   const pendingMigrations = migrations.filter((m) => m.version > currentVersion);
@@ -3299,7 +3317,7 @@ function createTables(): void {
 // Must equal the highest migration version above: bump it with every new migration. If it lags,
 // the restore check refuses backups made by this same version of the app.
 // test/schema-version.check.js fails when the two disagree.
-const LATEST_SCHEMA_VERSION = 92;
+const LATEST_SCHEMA_VERSION = 93;
 
 /**
  * Run PRAGMA quick_check — a fast consistency check on every launch.
@@ -3620,7 +3638,9 @@ export function restoreFullDatabase(backupDbPath: string): void {
 export function importSelectedClients(
   backupPath: string,
   masterKeyHex: string,
-  clientIds: number[]
+  clientIds: number[],
+  /** The backup's documents, laid out as in the data folder (null: the backup has none). */
+  backupFilesDir: string | null = null,
 ): {
   success: boolean;
   clients: number;
@@ -4092,9 +4112,19 @@ export function importSelectedClients(
           }
         }
 
-        // Client documents (DB records only — physical file copying deferred)
+        // Client documents: the record, and the file itself when the backup has it.
         const docs = backupDb.prepare("SELECT * FROM client_documents WHERE client_id = ?").all(oldClientId) as any[];
+        let missing = 0;
         for (const doc of docs) {
+          const name = path.basename(String(doc.filename || ''));
+          const from = backupFilesDir && name && name === doc.filename ? path.join(backupFilesDir, 'documents', String(oldClientId), name) : '';
+          if (from && fs.existsSync(from)) {
+            const dir = path.join(getDataPath(), 'documents', String(newClientId));
+            fs.mkdirSync(dir, { recursive: true });
+            if (!fs.existsSync(path.join(dir, name))) fs.copyFileSync(from, path.join(dir, name));
+          } else {
+            missing++;
+          }
           db.prepare(`
             INSERT INTO client_documents (client_id, filename, original_name, file_type, file_size, category, notes, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -4104,9 +4134,10 @@ export function importSelectedClients(
           );
           counts.documents++;
         }
-        if (docs.length > 0) {
+        if (missing > 0) {
+          counts.documentFilesMissing += missing;
           const docClient = backupDb.prepare("SELECT first_name, last_name FROM clients WHERE id = ?").get(oldClientId) as any;
-          warnings.push(`${docs.length} document records imported for ${docClient?.first_name || 'client'} — physical files may need to be re-uploaded.`);
+          warnings.push(`${missing} of ${docClient?.first_name || 'this client'}’s documents aren’t in this backup, so they’re listed but won’t open. Upload them again.`);
         }
 
         // Staged goals

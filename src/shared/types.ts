@@ -1391,6 +1391,10 @@ export interface CommunicationLogEntry {
   deleted_at: string | null;
   /** Set when the entry is a physician-signature follow-up for a specific evaluation. */
   eval_id?: number | null;
+  /** The plan's reference number for a call to the insurance. */
+  reference_number?: string;
+  /** 'insurance' for calls to the plan (listed under Coverage too). */
+  about?: string;
 }
 
 // ── Physician signature tracking (per evaluation) ──
@@ -1962,6 +1966,8 @@ export interface Authorization {
   cpt_codes: string; // JSON array
   status: AuthorizationStatus;
   notes: string;
+  /** Who at the plan approved it. */
+  approved_by?: string;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
@@ -2052,6 +2058,12 @@ export interface EligibilityCheck {
   parsed_benefits: string; // JSON
   notes: string | null;
   created_at: string;
+  /** Since v92: active | inactive | unknown | refused ('' on older rows). */
+  status?: string;
+  /** JSON CoverageSummary (src/shared/coverage.ts). */
+  summary?: string | null;
+  service_date?: string | null;
+  message?: string;
 }
 
 // V3 Insurance: Denial Code reference
@@ -2682,6 +2694,7 @@ export interface PocketChartAPI {
   eligibilityChecks: {
     listByClient: (clientId: number) => Promise<EligibilityCheck[]>;
     getLatest: (clientId: number) => Promise<EligibilityCheck | null>;
+    run: (clientId: number) => Promise<EligibilityCheck>;
   };
   denialCodes: {
     lookup: (code: string) => Promise<DenialCode | null>;

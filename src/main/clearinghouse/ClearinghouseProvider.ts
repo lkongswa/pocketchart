@@ -4,6 +4,7 @@
  */
 import type { Claim837Envelope } from '../edi837Generator';
 import type { ClearinghousePayer } from '../../shared/types';
+import type { XmlNode } from './xml';
 
 export type ClearinghouseProviderType = 'claimmd';
 
@@ -30,6 +31,9 @@ export interface ClaimAnswerNews {
   }>;
 }
 
+/** A coverage check: the answer, or why there is none. refused: the plan or clearinghouse said no (worth keeping in the log). */
+export type CoverageAnswer = { answered: true; root: XmlNode } | { answered: false; refused: boolean; message: string };
+
 export interface ClearinghouseProvider {
   /** The sender and receiver its claim files must carry. */
   readonly envelope: Claim837Envelope;
@@ -39,4 +43,5 @@ export interface ClearinghouseProvider {
   findPayers(name: string): Promise<PayerInfo[]>;
   submitClaim(file: string, claimNumber: string): Promise<ClaimSubmissionResult>;
   getAnswers(after: string): Promise<ClaimAnswerNews>;
+  checkCoverage(fields: Record<string, string>): Promise<CoverageAnswer>;
 }

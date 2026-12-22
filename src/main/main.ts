@@ -13,6 +13,7 @@ import { PDFDocument as PDFLibDocument } from 'pdf-lib';
 import { v4 as uuidv4 } from 'uuid';
 import archiver from 'archiver';
 import AdmZip from 'adm-zip';
+import { addBackupFiles, extractBackupFiles, putBackFiles } from './backupFiles';
 import { autoUpdater } from 'electron-updater';
 import Stripe from 'stripe';
 import { requiresReferral as checkDirectAccess, getAllRules as getDirectAccessRules } from '../shared/directAccessRules';
@@ -52,6 +53,9 @@ import { MessagingRouter, sendDueReminders, sendReminderForAppointment, DEFAULT_
 import { NOTE_FORMAT_SECTIONS, DISCHARGE_REASON_LABELS, DISCHARGE_GOAL_STATUS_LABELS, DISCHARGE_RECOMMENDATION_LABELS, INVOICE_COLUMNS, ENTITY_INVOICE_DEFAULT_COLUMNS, CLIENT_INVOICE_DEFAULT_COLUMNS, parseInvoiceColumns, entityInvoiceColumns, clientCcList, LOCATION_TAG_COLOR_COUNT } from '../shared/types';
 import type { InvoiceColumnKey } from '../shared/types';
 import { ClearinghouseRouter } from './clearinghouse';
+import { serializeXml } from './clearinghouse/xml';
+import { coverageRequest, readCoverage } from './coverage';
+import { emptyCoverage } from '../shared/coverage';
 import { interpretLicenseValidation, isInconclusiveLicenseCheck, type LicenseValidationResult } from './licenseValidation';
 import { activatePolarLicense, deactivatePolarLicense, getPolarActivationLimit, licenseProviderForKey, validatePolarLicense } from './polarLicense';
 import { buildClaim837, claim837Problems } from './edi837Generator';
@@ -881,7 +885,7 @@ function registerEncryptionIpcHandlers() {
   ipcMain.handle('restore:execute', (_event, filePath: string, passphrase: string) => {
     let tempDir: string | null = null;
     try {
-      const extracted = extractBackupArchive(filePath);
+      const extracted = extractBackupArchive(filePath, true);
       tempDir = extracted.tempDir;
 
       const masterKeyHex = resolveBackupKey(extracted, passphrase);
@@ -900,6 +904,7 @@ function registerEncryptionIpcHandlers() {
 
       // Copy backup over current
       restoreFullDatabase(extracted.dbPath);
+      const files = restoreBackupFiles(extracted.filesDir);
 
       // Encrypted backup: re-wrap the master key with the passphrase and a new recovery key
       const recoveryKey = masterKeyHex ? replaceKeystoreForRestore(masterKeyHex, passphrase) : undefined;
@@ -908,7 +913,7 @@ function registerEncryptionIpcHandlers() {
       initDatabase(masterKeyHex);
       completeDbStartup();
 
-      return { success: true, recoveryKey };
+      return { success: true, recoveryKey, ...files };
     } catch (err: any) {
       return { success: false, error: err.message || 'Restore failed' };
     } finally {
@@ -974,10 +979,12 @@ const deviceIdentifier = os.hostname();
  *
  * @returns { dbPath, keystoreData, tempDir } — tempDir should be cleaned up by the caller
  */
-function extractBackupArchive(filePath: string): {
+function extractBackupArchive(filePath: string, withFiles = false): {
   dbPath: string;
   keystoreData: KeystoreData | null;
   tempDir: string | null;
+  /** With withFiles: a folder holding the backup's documents and logo, or null when it has none. */
+  filesDir: string | null;
 } {
   // Try to detect zip format by reading first bytes
   let isZip = false;
@@ -1016,14 +1023,20 @@ function extractBackupArchive(filePath: string): {
       }
     }
 
-    return { dbPath: extractedDbPath, keystoreData, tempDir };
+    // Documents and the logo (backups made since v1.13). Only names that stay inside the folder are written.
+    const filesDir = withFiles ? extractBackupFiles(zip, path.join(tempDir, 'files')) : null;
+
+    return { dbPath: extractedDbPath, keystoreData, tempDir, filesDir };
   }
 
   // Legacy .db file — no keystore bundled
-  return { dbPath: filePath, keystoreData: null, tempDir: null };
+  return { dbPath: filePath, keystoreData: null, tempDir: null, filesDir: null };
 }
 
-/** Write a .pcbackup: a zip with a complete copy of the database, plus the keystore if there is one. */
+/**
+ * Write a .pcbackup: a zip with a complete copy of the database, the documents uploaded to charts,
+ * agencies and My Vault, the practice logo, and the keystore if there is one.
+ */
 async function writeBackupArchive(filePath: string): Promise<void> {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pocketchart-backup-'));
   try {
@@ -1037,6 +1050,7 @@ async function writeBackupArchive(filePath: string): Promise<void> {
       archive.on('error', (err: Error) => reject(err));
       archive.pipe(output);
       archive.file(snapshotPath, { name: 'pocketchart.db' });
+      addBackupFiles(archive, getDataPath());
       const keystoreData = loadKeystore();
       if (keystoreData) {
         archive.append(JSON.stringify(keystoreData, null, 2), { name: 'keystore.json' });
@@ -1074,6 +1088,20 @@ function cleanupTempDir(tempDir: string | null): void {
   try {
     fs.rmSync(tempDir, { recursive: true, force: true });
   } catch {}
+}
+
+/**
+ * After a full restore: puts the backup's documents and logo into the data folder. The database is
+ * already restored by then, so a problem here is reported, not thrown.
+ */
+function restoreBackupFiles(filesDir: string | null): { filesAdded: number; filesProblem?: string } {
+  if (!filesDir) return { filesAdded: 0 };
+  try {
+    return { filesAdded: putBackFiles(filesDir, getDataPath()).added };
+  } catch (err: any) {
+    console.error('[Restore] Documents could not all be put back:', err?.message);
+    return { filesAdded: 0, filesProblem: 'Your records were restored, but some documents could not be copied back. Restore again, or copy them from the backup by hand.' };
+  }
 }
 
 /** A saved timestamp as the local date and time it happened ("Dec 19, 2026, 3:10 PM"). */
@@ -7437,8 +7465,8 @@ function registerIpcHandlers() {
 
   safeHandle('authorizations:create', (_event, data: any) => {
     const result = db.prepare(`
-      INSERT INTO authorizations (client_id, payer_name, payer_id, auth_number, start_date, end_date, units_approved, units_used, cpt_codes, status, notes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO authorizations (client_id, payer_name, payer_id, auth_number, start_date, end_date, units_approved, units_used, cpt_codes, status, notes, approved_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       data.client_id,
       data.payer_name || '',
@@ -7450,7 +7478,8 @@ function registerIpcHandlers() {
       data.units_used || 0,
       JSON.stringify(data.cpt_codes || []),
       data.status || 'active',
-      data.notes || ''
+      data.notes || '',
+      data.approved_by || ''
     );
     return db.prepare('SELECT * FROM authorizations WHERE id = ?').get(result.lastInsertRowid);
   });
@@ -7468,6 +7497,7 @@ function registerIpcHandlers() {
         cpt_codes = COALESCE(?, cpt_codes),
         status = COALESCE(?, status),
         notes = COALESCE(?, notes),
+        approved_by = COALESCE(?, approved_by),
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ? AND deleted_at IS NULL
     `).run(
@@ -7481,6 +7511,7 @@ function registerIpcHandlers() {
       data.cpt_codes ? JSON.stringify(data.cpt_codes) : null,
       data.status,
       data.notes,
+      data.approved_by,
       id
     );
     return db.prepare('SELECT * FROM authorizations WHERE id = ?').get(id);
@@ -7822,7 +7853,39 @@ function registerIpcHandlers() {
 
   safeHandle('eligibilityChecks:getLatest', (_event, clientId: number) => {
     requireTier('pro');
-    return db.prepare('SELECT * FROM eligibility_checks WHERE client_id = ? ORDER BY check_date DESC LIMIT 1').get(clientId) || null;
+    return db.prepare('SELECT * FROM eligibility_checks WHERE client_id = ? ORDER BY check_date DESC, id DESC LIMIT 1').get(clientId) || null;
+  });
+
+  // Asks the insurance, through the clearinghouse, whether the patient is covered today. Each check
+  // is kept, the plan's refusals too, so the chart shows when coverage was checked and what it said.
+  safeHandle('eligibilityChecks:run', async (_event, clientId: number) => {
+    requireTier('pro');
+    if (!clearinghouseRouter.isConfigured()) throw new Error('Connect Claim.MD in Settings > Electronic Claims to check coverage.');
+    const client = db.prepare('SELECT * FROM clients WHERE id = ? AND deleted_at IS NULL').get(clientId) as any;
+    if (!client) throw new Error('Client not found');
+    const practice = db.prepare('SELECT * FROM practice LIMIT 1').get() as any;
+    const date = localToday();
+    const request = coverageRequest({ client, practice, date });
+    if ('missing' in request) throw new Error(`To check coverage, add ${request.missing.join(', ')}.`);
+    const provider = clearinghouseRouter.getProvider();
+    const answer = await provider.checkCoverage(request.fields);
+    if (!answer.answered && !answer.refused) throw new Error(answer.message);
+    const summary = answer.answered ? readCoverage(answer.root, client.insurance_payer || '') : { ...emptyCoverage(), status: 'refused' as const, message: answer.message };
+    const row = db.prepare(`
+      INSERT INTO eligibility_checks (client_id, payer_name, payer_id, check_date, service_date, status, message, summary, raw_response,
+        plan_name, plan_type, coverage_active, copay_amount, coinsurance_percent, deductible_total, deductible_met,
+        therapy_visits_allowed, therapy_visits_remaining, auth_required, benefit_period_start, benefit_period_end, parsed_benefits)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}')
+    `).run(
+      clientId, client.insurance_payer || '', client.insurance_payer_id || '', new Date().toISOString(), date, summary.status, summary.message,
+      JSON.stringify(summary), answer.answered ? serializeXml(answer.root) : null,
+      summary.otherPlan?.name || summary.planName || null, summary.planKind, summary.status === 'active' ? 1 : 0, summary.copay, summary.coinsurance,
+      summary.deductible?.total ?? null,
+      summary.deductible?.total != null && summary.deductible.left != null ? summary.deductible.total - summary.deductible.left : null,
+      summary.visits?.perYear ?? null, summary.visits?.left ?? null, summary.mentionsAuth ? 1 : 0, summary.planStart || null, summary.planEnd || null,
+    );
+    auditLog({ actionType: 'coverage_checked', entityType: 'client', entityId: clientId, clientId, detail: { status: summary.status, payer: client.insurance_payer || '', testAccount: provider.testAccount } });
+    return db.prepare('SELECT * FROM eligibility_checks WHERE id = ?').get(row.lastInsertRowid);
   });
 
   // ── Denial Codes ──
@@ -8202,12 +8265,12 @@ function registerIpcHandlers() {
   safeHandle('restore:importClients', (_event, filePath: string, passphrase: string, clientIds: number[]) => {
     let tempDir: string | null = null;
     try {
-      const extracted = extractBackupArchive(filePath);
+      const extracted = extractBackupArchive(filePath, true);
       tempDir = extracted.tempDir;
 
       const masterKeyHex = resolveBackupKey(extracted, passphrase);
 
-      const result = importSelectedClients(extracted.dbPath, masterKeyHex, clientIds);
+      const result = importSelectedClients(extracted.dbPath, masterKeyHex, clientIds, extracted.filesDir);
 
       if (result.success) {
         auditLog({
@@ -8241,7 +8304,7 @@ function registerIpcHandlers() {
     let tempDir: string | null = null;
     let closed = false;
     try {
-      const extracted = extractBackupArchive(filePath);
+      const extracted = extractBackupArchive(filePath, true);
       tempDir = extracted.tempDir;
 
       const masterKeyHex = resolveBackupKey(extracted, passphrase);
@@ -8259,6 +8322,7 @@ function registerIpcHandlers() {
       closed = true;
       closeDatabase();
       restoreFullDatabase(extracted.dbPath);
+      const files = restoreBackupFiles(extracted.filesDir);
       if (masterKeyHex) {
         // Store recovery key in a temp file so it can be shown after restart
         const recoveryKey = replaceKeystoreForRestore(masterKeyHex, passphrase);
@@ -8269,7 +8333,7 @@ function registerIpcHandlers() {
       auditLog({
         actionType: 'database_restored_from_settings',
         entityType: 'system',
-        detail: { source: filePath },
+        detail: { source: filePath, filesAdded: files.filesAdded, filesProblem: files.filesProblem },
       });
 
       // Schedule restart
@@ -9667,12 +9731,13 @@ function registerIpcHandlers() {
   safeHandle('communicationLog:create', (_event, data: any) => {
     requireTier('pro');
     const result = db.prepare(`
-      INSERT INTO communication_log (client_id, entity_id, communication_date, type, direction, contact_name, summary)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO communication_log (client_id, entity_id, communication_date, type, direction, contact_name, summary, reference_number, about)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       data.client_id, data.entity_id || null,
       data.communication_date || new Date().toISOString(),
-      data.type, data.direction, data.contact_name || '', data.summary
+      data.type, data.direction, data.contact_name || '', data.summary,
+      String(data.reference_number || '').trim(), data.about === 'insurance' ? 'insurance' : ''
     );
     return db.prepare('SELECT * FROM communication_log WHERE id = ?').get(result.lastInsertRowid);
   });
