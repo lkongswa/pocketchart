@@ -36,7 +36,9 @@ env:
 jobs:
   build-mac:
     name: Build (one app for Apple chip + Intel)
-    runs-on: macos-latest
+    # Built on an Intel Mac machine: GitHub's Apple-chip machines are often all busy, and either
+    # kind can build the app for both chips. The result is then tested on both kinds below.
+    runs-on: macos-15-intel
     outputs:
       signed: ${{ steps.mode.outputs.signed }}
     steps:
@@ -183,7 +185,7 @@ jobs:
       matrix:
         include:
           - chip: Apple chip
-            runner: macos-latest
+            runner: macos-15
             id: apple
           - chip: Intel
             runner: macos-15-intel
