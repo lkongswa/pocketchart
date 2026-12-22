@@ -59,20 +59,42 @@ export function fileTarget(entryName: string, target: string): string | null {
  * Copies the files in `fromDir` (as laid out in a backup) into `dataDir`. Only files that aren't
  * there yet are added. The logo comes back only when there is no logo now.
  */
-export function putBackFiles(fromDir: string, dataDir: string): { added: number; kept: number } {
+export function putBackFiles(fromDir: string, dataDir: string): { added: number; kept: number; failed: number } {
   let added = 0;
   let kept = 0;
+  let failed = 0;
   const hasLogo = listBackupFiles(dataDir).some((f) => !f.includes('/'));
   for (const rel of listBackupFiles(fromDir)) {
     const dest = fileTarget(rel, dataDir);
     if (!dest) continue;
     if (!rel.includes('/') && hasLogo) { kept++; continue; }
     if (fs.existsSync(dest)) { kept++; continue; }
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.copyFileSync(path.join(fromDir, ...rel.split('/')), dest, fs.constants.COPYFILE_EXCL);
-    added++;
+    // One file that can't be written must not keep the rest from coming back.
+    try {
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(path.join(fromDir, ...rel.split('/')), dest, fs.constants.COPYFILE_EXCL);
+      added++;
+    } catch (err: any) {
+      failed++;
+      console.error('[Restore] A document could not be put back:', err?.code || err?.message);
+    }
   }
-  return { added, kept };
+  return { added, kept, failed };
+}
+
+/**
+ * Where an agency or My Vault document is on this computer. Its record also holds the full path from
+ * the day it was added (file_path), which is wrong after a restore onto a computer with another
+ * Windows user name, so the data folder comes first. The old path is used only when the file is
+ * still there under the same name, in a folder of the same kind.
+ */
+export function storedFilePath(dataDir: string, folder: 'entity_documents' | 'vault_documents', row: { filename?: string | null; file_path?: string | null }): string {
+  const name = path.basename(String(row.filename || row.file_path || ''));
+  const here = path.join(dataDir, folder, name);
+  if (fs.existsSync(here)) return here;
+  const old = String(row.file_path || '');
+  const sameFile = path.basename(old) === name && path.basename(path.dirname(old)) === folder;
+  return sameFile && fs.existsSync(old) ? old : here;
 }
 
 /** Adds the data folder's documents and logo to a backup being written (an archiver zip). */

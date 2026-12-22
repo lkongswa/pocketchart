@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 const api = {
   // App Info
@@ -278,6 +278,8 @@ const api = {
       filePath: string;
       category?: string;
     }) => ipcRenderer.invoke('documents:uploadFromPath', data),
+    /** Where a dropped file is on this computer ('' if it isn't on it). Electron no longer puts it on File.path. */
+    pathForFile: (file: Parameters<typeof webUtils.getPathForFile>[0]) => webUtils.getPathForFile(file),
     updateMeta: (data: {
       documentId: number;
       certification_period_start?: string;
@@ -478,7 +480,7 @@ const api = {
   // Auto-Update
   update: {
     check: () => ipcRenderer.invoke('update:check'),
-    download: () => ipcRenderer.invoke('update:download'),
+    download: (opts?: { backup?: 'made' | 'declined' }) => ipcRenderer.invoke('update:download', opts),
     install: () => ipcRenderer.invoke('update:install'),
     onAvailable: (callback: (info: any) => void) => {
       const handler = (_event: any, info: any) => callback(info);

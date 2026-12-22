@@ -2472,6 +2472,7 @@ export interface PocketChartAPI {
       filePath: string;
       category?: string;
     }) => Promise<ClientDocument>;
+    pathForFile: (file: File) => string;
     list: (data: { clientId: number }) => Promise<ClientDocument[]>;
     open: (data: { documentId: number }) => Promise<string>;
     delete: (data: { documentId: number }) => Promise<boolean>;
@@ -2738,13 +2739,14 @@ export interface PocketChartAPI {
   };
   update: {
     check: () => Promise<{ updateAvailable: boolean }>;
-    download: () => Promise<boolean>;
+    /** Backs up, then downloads. needsBackup: no backup could be made and nothing was downloaded, so ask. */
+    download: (opts?: { backup?: 'made' | 'declined' }) => Promise<{ needsBackup?: 'no-folder' | 'unreachable' | 'failed' }>;
     install: () => void;
     onAvailable: (callback: (info: { version: string; releaseNotes?: string; releaseDate?: string }) => void) => () => void;
     onNotAvailable: (callback: () => void) => () => void;
     onProgress: (callback: (progress: { percent: number; transferred: number; total: number }) => void) => () => void;
     onDownloaded: (callback: (info: { version: string }) => void) => () => void;
-    onBackupComplete?: (callback: (info: { backupPath: string }) => void) => () => void;
+    onBackupComplete?: (callback: () => void) => () => void;
     onBackupFailed?: (callback: (info?: { message: string }) => void) => () => void;
     onDownloadFailed?: (callback: (info: { message: string }) => void) => () => void;
     onError?: (callback: (info: { message: string }) => void) => () => void;
