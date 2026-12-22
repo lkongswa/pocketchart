@@ -759,7 +759,15 @@ const allSections: HelpSectionData[] = [
           at the bottom, on screen and in the PDF, says the note was amended, when, by whom, why
           and what changed. The version signed before is kept: click <B>View original</B> in
           that note to open it. An invoice or claim form already made for the visit is not
-          changed. Progress reports and discharge summaries cannot be amended yet.
+          changed.
+        </li>
+        <li>
+          Progress reports and discharge summaries are amended the same way. If you change a
+          goal’s result in one, that goal changes on the chart too, unless it was changed after
+          the report was signed or a later report covers it; PocketChart tells you which goals
+          changed. Amending a discharge summary does not change the client’s status by itself:
+          afterwards you are asked whether the client should be active or discharged. Visit
+          counts and progress report due dates are not reset by an amendment.
         </li>
         <li>
           Click <B>Save Draft</B> to keep a note unfinished and return to it later before signing.

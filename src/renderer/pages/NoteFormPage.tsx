@@ -44,7 +44,7 @@ import SignConfirmDialog from '../components/SignConfirmDialog';
 import AmendmentList from '../components/AmendmentList';
 import { EvalAmendStart } from '../components/EvalDateCorrection';
 import { openPdf } from '../components/pdf/openPdf';
-import type { NoteAmendment } from '../../shared/types';
+import type { NoteAmendment, NoteAmendResult, ClientStatus } from '../../shared/types';
 import { starterDxOptions } from '../../shared/icd10Data';
 import { checkDxCode, dxProblemText } from '../../shared/dxCheck';
 import FaxPrompt from '../components/FaxPrompt';
@@ -132,7 +132,8 @@ export default function NoteFormPage() {
     standalone?: boolean;
   }) || {};
 
-  const isStandaloneDischarge = apptState.standalone === true && apptState.noteMode === 'discharge';
+  // Started from "Discharge Client": a discharge with no visit. (A saved one says so in its discharge_data.)
+  const startedStandalone = apptState.standalone === true && apptState.noteMode === 'discharge';
   const [searchParams] = useSearchParams();
   const queryType = searchParams.get('type'); // 'progress_report' | 'discharge' | null
 
@@ -190,6 +191,8 @@ export default function NoteFormPage() {
   const [placeOfService, setPlaceOfService] = useState<PlaceOfService>('11');
   const [cptModifiers, setCptModifiers] = useState<string[]>([]);
   const [chargeAmount, setChargeAmount] = useState<number>(0);
+  // The billing codes a signed note was opened with. Its saved charge stays unless they change.
+  const signedCptKeyRef = useRef<string | null>(null);
   // Who pays for this visit (only asked when the patient has insurance on file).
   // null = not chosen: the visit follows the patient, i.e. insurance.
   const [payerChoice, setPayerChoice] = useState<PayerChoice | null>(null);
@@ -306,7 +309,7 @@ export default function NoteFormPage() {
 
   // Note mode state (replaces isProgressReport boolean)
   // Priority: standalone discharge > query param > default soap
-  const initialNoteMode: NoteMode = isStandaloneDischarge ? 'discharge'
+  const initialNoteMode: NoteMode = startedStandalone ? 'discharge'
     : (queryType === 'progress_report' || queryType === 'discharge') ? queryType
     : 'soap';
   const [noteMode, setNoteMode] = useState<NoteMode>(initialNoteMode);
@@ -315,9 +318,15 @@ export default function NoteFormPage() {
   const lookBackRange = { onOrBefore: dateOfService };
   const lastFreq = isProgressReport ? lastFrequency(priorDocs, lookBackRange) : null;
   const isDischarge = noteMode === 'discharge';
-  // Signing a progress report or a discharge summary also updates goals, visit counts and the
-  // client's status, so those two are not opened for amending here.
-  const canAmend = Boolean(existingSignedAt) && savedNoteId != null && !isProgressReport && !isDischarge;
+  // Any signed note on this page can be amended: a visit note, a progress report or a discharge
+  // summary. (What an amendment of the last two does with goals and the client is in noteAmend.ts.)
+  const canAmend = Boolean(existingSignedAt) && savedNoteId != null;
+  /** What this note is called in the amendment wording. */
+  const noteWord = isProgressReport ? 'progress report' : isDischarge ? 'discharge summary' : 'note';
+  // After an amendment is signed: what happened to the goals on the chart, and (discharge
+  // summaries) the question whether the client should be active or discharged.
+  const [amendGoalNotice, setAmendGoalNotice] = useState<string[]>([]);
+  const [askClientStatus, setAskClientStatus] = useState(false);
 
   // The amendments already signed for this note.
   useEffect(() => {
@@ -407,8 +416,9 @@ export default function NoteFormPage() {
     return_to_therapy_if: '',
     equipment_details: '',
     additional_recommendations: '',
-    is_standalone: isStandaloneDischarge,
+    is_standalone: startedStandalone,
   });
+  const isStandaloneDischarge = startedStandalone || (isDischarge && dischargeData.is_standalone === true);
   const [dischargeGoals, setDischargeGoals] = useState<{
     goal_id: number;
     goal_text_snapshot: string;
@@ -601,6 +611,7 @@ export default function NoteFormPage() {
           loadedCptLines = [{ code: note.cpt_code, units: note.units || 1 }];
         }
         if (loadedCptLines.length > 0) setCptLines(loadedCptLines);
+        signedCptKeyRef.current = note.signed_at && loadedCptLines.length > 0 ? JSON.stringify(loadedCptLines) : null;
         setSubjective(note.subjective || '');
         setObjective(note.objective || '');
         setAssessment(note.assessment || '');
@@ -766,6 +777,9 @@ export default function NoteFormPage() {
   useEffect(() => {
     const validLines = cptLines.filter(l => l.code?.trim() && l.code.trim().length >= 4);
     if (validLines.length === 0) return;
+    // A signed note keeps the charge it was signed with, so amending it does not
+    // quietly re-price it from today's fee schedule.
+    if (signedCptKeyRef.current !== null && JSON.stringify(cptLines) === signedCptKeyRef.current) return;
 
     (async () => {
       try {
@@ -875,15 +889,25 @@ export default function NoteFormPage() {
   const amendBillingSnapshot = () => JSON.stringify({
     cptLines: cptLines.filter((l) => l.code.trim()), cptModifiers, placeOfService, chargeAmount, entityId, rateOverride,
   });
+  /** A report's goal rows: only what an amendment can change in them. */
+  const reportGoalsPayload = (rows: Array<{ goal_id: number; status_at_report: string; performance_data: string; clinical_notes: string; current_value?: string; current_numeric?: number }>) =>
+    rows.map((g) => ({
+      goal_id: g.goal_id, status_at_report: g.status_at_report, performance_data: g.performance_data,
+      clinical_notes: g.clinical_notes, current_value: g.current_value || '', current_numeric: g.current_numeric ?? 0,
+    }));
   const amendSnapshot = () => JSON.stringify({
     subjective, objective, assessment, plan, dateOfService, timeIn, timeOut, goalsAddressed, sessionProgress,
     rateOverrideReason, patientName, billing: amendBillingSnapshot(),
+    report: isProgressReport
+      ? { clinicalSummary, continuedTreatmentJustification, planOfCareUpdate, prFrequencyPerWeek, prDurationWeeks, goals: reportGoalsPayload(progressReportGoals) }
+      : isDischarge ? { dischargeData, goals: reportGoalsPayload(dischargeGoals) } : null,
   });
   const amendDirty = amending && amendStart.current !== null && amendSnapshot() !== amendStart.current.all;
   const startAmending = (reason: string) => {
     amendStart.current = { all: amendSnapshot(), billing: amendBillingSnapshot(), date: dateOfService };
     setAskAmendReason(false);
     setJustSigned(false);
+    setAmendGoalNotice([]);
     setAmendReason(reason);
   };
 
@@ -1131,7 +1155,7 @@ export default function NoteFormPage() {
     }
 
     // ── Discharged client check ──
-    if (client?.status === 'discharged') {
+    if (client?.status === 'discharged' && !(amending && isDischarge)) {
       issues.push({
         id: 'note_discharged_client', message: 'This client has been discharged', severity: 'warning', fixable: false,
         fieldType: 'none', target: 'document',
@@ -1477,7 +1501,7 @@ export default function NoteFormPage() {
       if (!amendDirty) { setToast('Nothing has been changed yet.'); return; }
       // Changes that should never happen quietly: asked about before the amendment is signed.
       if (dateOfService !== amendStart.current.date && !window.confirm(
-        'You changed the date of service on a signed note.\n\n'
+        `You changed the date of service on a signed ${noteWord}.\n\n`
         + 'The amendment note will show the old and the new date. An appointment, invoice or claim form made for the old date is not changed.\n\n'
         + 'Change the date?'
       )) return;
@@ -1788,19 +1812,34 @@ export default function NoteFormPage() {
       // Amending a signed note: the old version is kept, the note is updated and signed again,
       // and what changed is written under it. None of the first-signing steps below run again.
       const amendingNow = sign && amending && noteIdRef.current != null;
-      let amended: { note: Note; amendments: NoteAmendment[] } | null = null;
+      let amended: NoteAmendResult | null = null;
       // Updates the draft autosave already created (if any) instead of making a second note;
       // also links the appointment on first create.
       let resultNoteId: number | null;
       if (amendingNow) {
-        amended = await window.api.notes.amend(noteIdRef.current!, noteData, amendReason || '');
+        // A report's goal rows go with it; the backend replaces the report's rows and moves
+        // the goals on the chart where that is safe.
+        const reportGoals = isProgressReport
+          ? progressReportGoals.map((g) => {
+              const fix = goalFixes?.[g.goal_id];
+              return fix ? {
+                ...g,
+                ...(fix.status_at_report ? { status_at_report: fix.status_at_report } : {}),
+                ...(fix.performance_data !== undefined ? { performance_data: fix.performance_data } : {}),
+              } : g;
+            })
+          : isDischarge ? dischargeGoals : [];
+        amended = await window.api.notes.amend(noteIdRef.current!, {
+          ...noteData,
+          ...(isProgressReport || isDischarge ? { report_goals: reportGoalsPayload(reportGoals as any) } : {}),
+        }, amendReason || '');
         resultNoteId = noteIdRef.current;
       } else {
         resultNoteId = await persistNote(noteData);
       }
 
       // Save progress report goals and update goal statuses
-      if (sign && isProgressReport) {
+      if (sign && isProgressReport && !amendingNow) {
         const noteIdForPR = resultNoteId;
         if (noteIdForPR) {
           // Merge any goal fixes from the sign dialog directly (avoids stale state)
@@ -1848,7 +1887,7 @@ export default function NoteFormPage() {
       }
 
       // Save discharge goals and update goal statuses
-      if (sign && isDischarge) {
+      if (sign && isDischarge && !amendingNow) {
         const noteIdForDC = resultNoteId;
         if (noteIdForDC) {
           await window.api.progressReportGoals.upsert(noteIdForDC, dischargeGoals as any);
@@ -1912,7 +1951,25 @@ export default function NoteFormPage() {
         amendStart.current = null;
         setAmendReason(null);
         setToast('Amendment signed and saved');
-        if (returnTo) setTimeout(() => toBilling({ noteId: resultNoteId }), 500);
+        // Say what happened to the goals on the chart, in plain words.
+        const statusWord = (st: string) => (st === 'active' ? 'active' : st === 'met' ? 'met' : st === 'discontinued' ? 'discontinued' : st === 'modified' ? 'modified' : st);
+        const goalName = (t: string) => `“${t.length > 60 ? `${t.slice(0, 57)}...` : t}”`;
+        setAmendGoalNotice([
+          ...(amended.goals_changed || []).map((g) => `Goal ${goalName(g.goal_text)} is now ${statusWord(g.to)} on the chart (was ${statusWord(g.from)}).`),
+          ...(amended.goals_left_alone || []).map((g) => `Goal ${goalName(g.goal_text)} was left ${statusWord(g.status_now)} on the chart, because ${g.why === 'later_report' ? 'a later report covers it' : 'it was changed after this report was signed'}. Change it on the chart if needed.`),
+        ]);
+        if ((amended.goals_changed || []).length > 0 && clientId) {
+          try { setGoals(await window.api.goals.listByClient(parseInt(clientId, 10))); } catch { /* the chart shows it next time */ }
+        }
+        if (isDischarge) {
+          // Lyda's call (2026-12-21): an amended discharge never changes the client's status by
+          // itself; she is asked each time.
+          try { if (clientId) setClient(await window.api.clients.get(parseInt(clientId, 10))); } catch { /* keep the one on screen */ }
+          setAskClientStatus(true);
+        } else if (isProgressReport && client?.referring_fax?.trim()) {
+          // The doctor may already have the earlier version: offer to fax the amended one.
+          setShowFaxPrompt(true);
+        } else if (returnTo) setTimeout(() => toBilling({ noteId: resultNoteId }), 500);
       } else if (sign && resultNoteId) {
         if (isDischarge) {
           if (isStandaloneDischarge) {
@@ -2345,17 +2402,15 @@ export default function NoteFormPage() {
         {/* Signed: locked until it is amended */}
         {existingSignedAt && (amending ? (
           <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 mb-4 text-sm text-amber-800" data-amending>
-            <div className="font-semibold">You are amending this signed note.</div>
+            <div className="font-semibold">You are amending this signed {noteWord}.</div>
             <div>Nothing is saved until you click “Sign amendment” at the bottom. Reason: {amendReason}</div>
           </div>
         ) : (
           <div className="flex items-center gap-3 flex-wrap rounded-lg border border-[var(--color-border)] bg-gray-50 px-4 py-3 mb-4 text-sm text-[var(--color-text-secondary)]" data-signed-lock>
             <span>
               {canAmend
-                ? 'This note is signed, so it is locked. To fix something in it, click Amend.'
-                : isProgressReport || isDischarge
-                  ? `This ${isProgressReport ? 'progress report' : 'discharge summary'} is signed, so it is locked. Progress reports and discharge summaries cannot be amended yet.`
-                  : 'This note is signed, so it is locked.'}
+                ? `This ${noteWord} is signed, so it is locked. To fix something in it, click Amend.`
+                : `This ${noteWord} is signed, so it is locked.`}
             </span>
             {canAmend && (
               <button type="button" className="btn-primary btn-sm" onClick={() => setAskAmendReason(true)}>
@@ -2364,6 +2419,16 @@ export default function NoteFormPage() {
             )}
           </div>
         ))}
+
+        {/* After an amendment: what happened to the goals on the chart */}
+        {amendGoalNotice.length > 0 && !amending && (
+          <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 mb-4 text-sm text-amber-900" data-amend-goals>
+            <div className="font-semibold mb-1">Goals on the chart</div>
+            <ul className="list-disc pl-5 space-y-0.5">
+              {amendGoalNotice.map((line, i) => <li key={i}>{line}</li>)}
+            </ul>
+          </div>
+        )}
 
         {/* Standalone Discharge Header */}
         {isStandaloneDischarge && (
@@ -4240,15 +4305,38 @@ export default function NoteFormPage() {
         <EvalAmendStart
           isRecert={false}
           isNote
+          noteKind={isProgressReport ? 'progress_report' : isDischarge ? 'discharge' : undefined}
           signedAt={existingSignedAt}
           onStart={startAmending}
           onClose={() => setAskAmendReason(false)}
         />
       )}
 
+      {/* After a discharge summary is amended: should the client be active or discharged? */}
+      {askClientStatus && client && (
+        <ClientStatusAfterAmend
+          clientName={`${client.first_name} ${client.last_name}`.trim()}
+          status={client.status}
+          onChoose={async (status) => {
+            setAskClientStatus(false);
+            if (status !== client.status) {
+              try {
+                const updated = await window.api.clients.update(client.id, { ...client, status });
+                setClient(updated);
+                setToast(status === 'discharged' ? 'Client marked discharged' : 'Client is active again');
+              } catch (err) {
+                console.error('Failed to change client status:', err);
+                setToast('The client’s status could not be changed. Change it on the chart.');
+              }
+            }
+            if (returnTo) setTimeout(() => toBilling({ noteId: savedNoteId }), 500);
+          }}
+        />
+      )}
+
       <FaxPrompt
         isOpen={showFaxPrompt}
-        onClose={() => { setShowFaxPrompt(false); if (returnTo && justSigned) toBilling({ noteId: savedNoteId }); }}
+        onClose={() => { setShowFaxPrompt(false); if (returnTo && (justSigned || amendments.length > 0)) toBilling({ noteId: savedNoteId }); }}
         clientId={parseInt(clientId!, 10)}
         clientName={client ? `${client.first_name} ${client.last_name}`.trim() : ''}
         physicianName={client?.referring_physician || ''}
@@ -4427,6 +4515,44 @@ function SOAPSectionCard({
         section={sectionCode}
         disabled={disabled}
       />
+    </div>
+  );
+}
+
+// ── After amending a discharge summary ──
+
+/**
+ * Asked after an amended discharge summary is signed: should the client be active or
+ * discharged? The amendment itself never changes it (Lyda's call, 2026-12-21).
+ */
+function ClientStatusAfterAmend({ clientName, status, onChoose }: {
+  clientName: string;
+  status: ClientStatus;
+  onChoose: (status: ClientStatus) => void;
+}) {
+  const discharged = status === 'discharged';
+  const now = discharged ? 'discharged' : status === 'hold' ? 'on hold' : 'active';
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" data-client-status-after-amend>
+      <div className="bg-[var(--color-surface)] rounded-xl shadow-xl max-w-md w-full mx-4">
+        <div className="px-6 pt-5 pb-2">
+          <h2 className="text-lg font-semibold text-[var(--color-text)]">Amendment signed</h2>
+        </div>
+        <div className="px-6 py-2 space-y-2 text-sm text-[var(--color-text)]">
+          <p>{clientName || 'This client'} is <b>{now}</b> right now. Should that stay as it is?</p>
+          <p className="text-xs text-[var(--color-text-secondary)]">
+            Amending the discharge summary did not change it. Nothing else on the chart changes here.
+          </p>
+        </div>
+        <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-[var(--color-border)]">
+          <button className="btn-secondary" onClick={() => onChoose(discharged ? 'active' : 'discharged')}>
+            {discharged ? 'Make active again' : 'Mark discharged'}
+          </button>
+          <button className="btn-primary" autoFocus onClick={() => onChoose(status)}>
+            Keep {now}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

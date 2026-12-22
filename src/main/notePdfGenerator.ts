@@ -12,8 +12,8 @@
  */
 
 import { jsPDF } from 'jspdf';
-import { DISCHARGE_REASON_LABELS, DISCHARGE_GOAL_STATUS_LABELS, DISCHARGE_RECOMMENDATION_LABELS } from '../shared/types';
-import type { ContractDischargeData, DischargeReason, DischargeGoalStatus, DischargeRecommendation, SignatureLog } from '../shared/types';
+import { DISCHARGE_REASON_LABELS, DISCHARGE_GOAL_STATUS_LABELS, DISCHARGE_RECOMMENDATION_LABELS, PROGRESS_REPORT_GOAL_STATUS_LABELS } from '../shared/types';
+import type { ContractDischargeData, DischargeData, DischargeReason, DischargeGoalStatus, DischargeRecommendation, ProgressReportGoalStatus, SignatureLog } from '../shared/types';
 import { allTimeSegments, totalSegmentMinutes } from '../shared/timeSegments';
 import { parseSessionGoals, formatSessionGoalsForPdf, fmtPct } from '../shared/contractGoals';
 
@@ -65,7 +65,21 @@ export interface NoteRow {
   patient_name?: string;
   entity_name?: string;
   note_type?: string;
-  discharge_data?: string; // JSON ContractDischargeData (contractor discharge notes)
+  /** JSON: ContractDischargeData on a contract discharge note, DischargeData on a client's. */
+  discharge_data?: string;
+  progress_report_data?: string; // JSON ProgressReportData (client progress reports)
+  contractor_patient_id?: number | null;
+}
+
+/** One goal's row in a client's progress report or discharge summary (progress_report_goals). */
+export interface ReportGoalPdfRow {
+  goal_id?: number;
+  goal_text_snapshot?: string;
+  status_at_report?: string;
+  current_value?: string;
+  measurement_type?: string;
+  performance_data?: string;
+  clinical_notes?: string;
 }
 
 export interface EvalRow {
@@ -754,8 +768,68 @@ function renderDischargeBody(L: Layout, note: NoteRow): void {
   if (recs.length > 0) drawSection(L, 'Recommendations', recs.join('\n'));
 }
 
-function renderNoteBody(L: Layout, note: NoteRow, goals: GoalInfo[] | undefined): void {
-  if (note.note_type === 'discharge') {
+/** A client's progress report or discharge summary: its goals and summary, after the note sections. */
+function renderClientReport(L: Layout, note: NoteRow, reportGoals: ReportGoalPdfRow[] | undefined): void {
+  const isDischarge = note.note_type === 'discharge';
+  const goalLines = (reportGoals || []).map((g) => {
+    const status = isDischarge
+      ? DISCHARGE_GOAL_STATUS_LABELS[g.status_at_report as DischargeGoalStatus]
+      : PROGRESS_REPORT_GOAL_STATUS_LABELS[g.status_at_report as ProgressReportGoalStatus];
+    const detail = [
+      g.current_value ? `${isDischarge ? 'Final level' : 'Current level'}: ${formatGoalValue(g.current_value, g.measurement_type)}` : '',
+      g.performance_data ? `${isDischarge ? 'Final performance' : 'Performance'}: ${g.performance_data}` : '',
+      g.clinical_notes ? `${isDischarge ? 'Summary' : 'Clinical notes'}: ${g.clinical_notes}` : '',
+    ].filter(Boolean).map((t) => `   ${t}`);
+    return [`[${status || g.status_at_report || 'No status'}] ${g.goal_text_snapshot || ''}`, ...detail].join('\n');
+  });
+
+  if (!isDischarge) {
+    if (goalLines.length > 0) drawSection(L, 'Goal Progress', goalLines.join('\n\n'));
+    let pr: Record<string, any> = {};
+    try { pr = note.progress_report_data ? JSON.parse(note.progress_report_data) || {} : {}; } catch { pr = {}; }
+    drawSection(L, 'Clinical Summary', pr.clinical_summary || '');
+    drawSection(L, 'Justification for Continued Treatment', pr.continued_treatment_justification || '');
+    drawSection(L, 'Plan of Care Update', pr.plan_of_care_update || '');
+    const period: string[] = [];
+    const freq = [pr.frequency_per_week ? `${pr.frequency_per_week}x/week` : '', pr.duration_weeks ? `for ${pr.duration_weeks} weeks` : ''].filter(Boolean).join(' ');
+    if (freq) period.push(`Frequency / duration: ${freq}`);
+    if (pr.report_period_start || pr.report_period_end) {
+      period.push(`Report period: ${[pr.report_period_start, pr.report_period_end].filter(Boolean).map((d: string) => formatDate(d)).join(' to ')}`);
+    }
+    if (pr.visits_in_period) period.push(`Visits in period: ${pr.visits_in_period}`);
+    drawSection(L, 'Report Period', period.join('\n'));
+    return;
+  }
+
+  let dc: Partial<DischargeData> = {};
+  try { dc = note.discharge_data ? JSON.parse(note.discharge_data) || {} : {}; } catch { dc = {}; }
+  const details: string[] = [];
+  if (dc.discharge_reason) {
+    details.push(`Reason: ${DISCHARGE_REASON_LABELS[dc.discharge_reason as DischargeReason] || dc.discharge_reason}${dc.discharge_reason_detail ? ` — ${dc.discharge_reason_detail}` : ''}`);
+  }
+  if (dc.start_of_care) details.push(`Start of care: ${formatDate(dc.start_of_care)}`);
+  details.push(`Discharge date: ${formatDate(dc.discharge_date || note.date_of_service)}`);
+  if (dc.total_visits) details.push(`Total visits: ${dc.total_visits}`);
+  const freq = [dc.frequency_per_week ? `${dc.frequency_per_week}x/week` : '', dc.duration_weeks ? `${dc.duration_weeks} weeks` : ''].filter(Boolean).join(' × ');
+  if (freq) details.push(`Frequency: ${freq}`);
+  if (dc.primary_dx) details.push(`Primary diagnosis: ${dc.primary_dx}`);
+  drawSection(L, 'Discharge Details', details.join('\n'));
+  if (goalLines.length > 0) drawSection(L, 'Final Goal Status', goalLines.join('\n\n'));
+  drawSection(L, 'Prior Level of Function', dc.prior_level_of_function || '');
+  drawSection(L, 'Current Level of Function', dc.current_level_of_function || '');
+  const recs: string[] = [];
+  for (const r of dc.recommendations || []) recs.push(`• ${DISCHARGE_RECOMMENDATION_LABELS[r as DischargeRecommendation] || r}`);
+  if (dc.referral_to) recs.push(`Referred to: ${dc.referral_to}`);
+  if (dc.return_to_therapy_if) recs.push(`Return to therapy if: ${dc.return_to_therapy_if}`);
+  if (dc.equipment_details) recs.push(`Equipment: ${dc.equipment_details}`);
+  if (dc.additional_recommendations) recs.push(dc.additional_recommendations);
+  drawSection(L, 'Recommendations', recs.join('\n'));
+}
+
+function renderNoteBody(L: Layout, note: NoteRow, goals: GoalInfo[] | undefined, reportGoals?: ReportGoalPdfRow[]): void {
+  // A client's progress report or discharge summary (not a contract visit's discharge).
+  const clientReport = !note.contractor_patient_id && (note.note_type === 'progress_report' || note.note_type === 'discharge');
+  if (note.note_type === 'discharge' && !clientReport) {
     renderDischargeBody(L, note);
   } else {
     // Eval-only extras (when this note is a contractor eval)
@@ -790,6 +864,8 @@ function renderNoteBody(L: Layout, note: NoteRow, goals: GoalInfo[] | undefined)
     const goalsBody = goals.map((g, i) => `${i + 1}. ${g.text || `Goal #${g.id}`}`).join('\n');
     drawSection(L, 'Goals Addressed', goalsBody);
   }
+
+  if (clientReport) renderClientReport(L, note, reportGoals);
 }
 
 /** Extract visit-extras (time, units, CPT) into label/value pairs for the patient block. */
@@ -836,13 +912,15 @@ export interface BuildNotePdfArgs {
   goals?: GoalInfo[];
   /** Amendments signed after the note was first signed. */
   amendments?: NoteAmendmentRow[];
+  /** A client's progress report or discharge summary: its goal rows. */
+  reportGoals?: ReportGoalPdfRow[];
   /** Set when this PDF shows an earlier signed version: printed in a box under the header. */
   versionNote?: string | null;
   logoBase64?: string | null;
 }
 
 export function buildNotePdf(args: BuildNotePdfArgs): { base64Pdf: string; filename: string } {
-  const { note, patient, practice, entity, goals, amendments, versionNote, logoBase64 } = args;
+  const { note, patient, practice, entity, goals, amendments, reportGoals, versionNote, logoBase64 } = args;
   const L = createLayout();
 
   const isContractor = Boolean(entity?.name);
@@ -870,7 +948,7 @@ export function buildNotePdf(args: BuildNotePdfArgs): { base64Pdf: string; filen
     visitExtras(note),
     isContractor,
   );
-  renderNoteBody(L, note, goals);
+  renderNoteBody(L, note, goals, reportGoals);
   drawSignatureBlock(L, note.signed_at, note.signature_typed, practice);
   drawNoteAmendments(L, amendments);
   addFooters(L);
@@ -885,7 +963,7 @@ function buildNoteFilename(note: NoteRow, patient: PatientInfo | null): string {
   const last = sanitizeFilename(patient?.last_name || (note.contractor_patient_name || note.patient_name || '').split(' ').slice(-1)[0] || 'Patient');
   const first = sanitizeFilename(patient?.first_name || (note.contractor_patient_name || note.patient_name || '').split(' ')[0] || '');
   const date = note.date_of_service || new Date().toISOString().slice(0, 10);
-  const kind = note.note_type === 'evaluation' ? 'Eval' : note.note_type === 'discharge' ? 'Discharge' : 'Note';
+  const kind = note.note_type === 'evaluation' ? 'Eval' : note.note_type === 'discharge' ? 'Discharge' : note.note_type === 'progress_report' ? 'Progress_Report' : 'Note';
   return `${kind}_${last}${first ? '_' + first : ''}_${date}.pdf`;
 }
 
@@ -1237,11 +1315,13 @@ export interface BuildBulkPdfArgs {
   goalsByNoteId?: Record<number, GoalInfo[]>;
   /** Map of noteId -> amendments added after that note was signed. */
   amendmentsByNoteId?: Record<number, NoteAmendmentRow[]>;
+  /** Map of noteId -> goal rows of a client's progress report or discharge summary. */
+  reportGoalsByNoteId?: Record<number, ReportGoalPdfRow[]>;
   logoBase64?: string | null;
 }
 
 export function buildBulkNotesPdf(args: BuildBulkPdfArgs): { base64Pdf: string; filename: string } {
-  const { notes, patient, practice, entity, goalsByNoteId, amendmentsByNoteId, logoBase64 } = args;
+  const { notes, patient, practice, entity, goalsByNoteId, amendmentsByNoteId, reportGoalsByNoteId, logoBase64 } = args;
   if (notes.length === 0) {
     throw new Error('No notes provided for bulk PDF');
   }
@@ -1311,7 +1391,7 @@ export function buildBulkNotesPdf(args: BuildBulkPdfArgs): { base64Pdf: string; 
   L.doc.setTextColor(...COLORS.body);
   sorted.forEach((n, i) => {
     checkPageBreak(L, 14);
-    const kind = n.note_type === 'evaluation' ? 'Evaluation' : n.note_type === 'discharge' ? 'Discharge summary' : 'Session note';
+    const kind = n.note_type === 'evaluation' ? 'Evaluation' : n.note_type === 'discharge' ? 'Discharge summary' : n.note_type === 'progress_report' ? 'Progress report' : 'Session note';
     const status = n.signed_at ? '✓' : '(draft)';
     L.doc.text(`${i + 1}.  ${formatDate(n.date_of_service)}  —  ${kind}  ${status}`, L.marginLeft + 10, L.y);
     L.y += 12;
@@ -1339,7 +1419,7 @@ export function buildBulkNotesPdf(args: BuildBulkPdfArgs): { base64Pdf: string; 
       visitExtras(n),
       isContractor,
     );
-    renderNoteBody(L, n, goalsByNoteId?.[n.id]);
+    renderNoteBody(L, n, goalsByNoteId?.[n.id], reportGoalsByNoteId?.[n.id]);
     drawSignatureBlock(L, n.signed_at, n.signature_typed, practice);
     drawNoteAmendments(L, amendmentsByNoteId?.[n.id]);
   }
