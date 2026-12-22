@@ -849,6 +849,35 @@ const api = {
     deleteAndRestore: (id: number) => ipcRenderer.invoke('calendarBlocks:deleteAndRestore', id),
   },
 
+  // ── Calendar import (read-only: Google Calendar's secret iCal address, other feeds, .ics files) ──
+  calendarSync: {
+    status: () => ipcRenderer.invoke('calendarSync:status'),
+    connect: (url: string) => ipcRenderer.invoke('calendarSync:connect', url),
+    disconnect: () => ipcRenderer.invoke('calendarSync:disconnect'),
+    syncNow: () => ipcRenderer.invoke('calendarSync:syncNow'),
+    setNotify: (on: boolean) => ipcRenderer.invoke('calendarSync:setNotify', on),
+    importFile: () => ipcRenderer.invoke('calendarSync:importFile'),
+    review: () => ipcRenderer.invoke('calendarSync:review'),
+    reviewCount: () => ipcRenderer.invoke('calendarSync:reviewCount'),
+    pendingInRange: (range: { startDate: string; endDate: string }) => ipcRenderer.invoke('calendarSync:pendingInRange', range),
+    get: (id: number) => ipcRenderer.invoke('calendarSync:get', id),
+    linkVisit: (id: number, appointmentId: number) => ipcRenderer.invoke('calendarSync:linkVisit', id, appointmentId),
+    makeEvent: (id: number, title?: string) => ipcRenderer.invoke('calendarSync:makeEvent', id, title),
+    visitToEvent: (appointmentId: number) => ipcRenderer.invoke('calendarSync:visitToEvent', appointmentId),
+    ignore: (id: number) => ipcRenderer.invoke('calendarSync:ignore', id),
+    okOverlap: (id: number) => ipcRenderer.invoke('calendarSync:okOverlap', id),
+    onChanged: (callback: () => void) => {
+      const handler = () => callback();
+      ipcRenderer.on('calendarSync:changed', handler);
+      return () => { ipcRenderer.removeListener('calendarSync:changed', handler); };
+    },
+    onOpenReview: (callback: () => void) => {
+      const handler = () => callback();
+      ipcRenderer.on('calendarSync:openReview', handler);
+      return () => { ipcRenderer.removeListener('calendarSync:openReview', handler); };
+    },
+  },
+
   // ── Quick Links ──
   quickLinks: {
     list: () => ipcRenderer.invoke('quickLinks:list'),

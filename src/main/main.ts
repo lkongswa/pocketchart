@@ -1,5 +1,5 @@
 import './bootstrap'; // MUST be first — sets userData path before any DB / electron-store import
-import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, powerMonitor, Tray, Menu, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, powerMonitor, Tray, Menu, screen, net, Notification } from 'electron';
 import path from 'path';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -31,6 +31,8 @@ import { buildNotePdf, buildEvalPdf, buildBulkNotesPdf, buildSignatureLogPdf } f
 import { allTimeSegments, totalSegmentMinutes } from '../shared/timeSegments';
 import { listUnbilledSessions } from './unbilledSessions';
 import { buildBillingOverview } from './billingOverview';
+import { readIcs } from './calendarFeed/icsParse';
+import { applyInstances, refreshOverlap, reviewRows, reviewCount, overlappingVisits } from './calendarFeed/calendarSync';
 import { loadPricingContext, priceVisits, restoreDiscountUse } from './invoicePricing';
 import { applyClaimNews,
   SQL_NOTE_CLAIM_COLUMNS, SQL_NOTE_ON_CLAIM_FORM, SQL_NOTE_ON_LIVE_CLAIM, SQL_NOTE_SIGNED, answerClaim, claimNoteIds, createClaim, fixDeniedClaim, invoicePatientShare, markClaimSent, refreshClaim, trackClaimForm, undoClaim,
@@ -3167,7 +3169,8 @@ function registerIpcHandlers() {
       e.name as entity_name, e.requires_notes as entity_requires_notes,
       cp.name as contractor_patient_name,
       lt.color_index as location_color,
-      c.insurance_payer as client_insurance_payer
+      c.insurance_payer as client_insurance_payer,
+      (SELECT x.id FROM external_events x WHERE x.appointment_id = a.id AND x.state = 'visit' LIMIT 1) as external_event_id
     FROM appointments a
     LEFT JOIN clients c ON a.client_id = c.id AND c.deleted_at IS NULL
     LEFT JOIN contracted_entities e ON a.entity_id = e.id
@@ -3193,6 +3196,14 @@ function registerIpcHandlers() {
     let pick = 0;
     for (let i = 1; i < counts.length; i++) if (counts[i] < counts[pick]) pick = i;
     db.prepare('INSERT OR IGNORE INTO location_tags (key, color_index) VALUES (?, ?)').run(key, pick);
+  };
+
+  // A video-visit link as typed: trimmed, 'https://' added to a bare address, '' → NULL.
+  const cleanMeetingLink = (v: unknown): string | null => {
+    let s = typeof v === 'string' ? v.trim() : '';
+    if (!s) return null;
+    if (!/^https?:\/\//i.test(s) && /^[\w-]+(\.[\w-]+)+(\/|$)/.test(s)) s = `https://${s}`;
+    return s.slice(0, 500);
   };
 
   // Location suggestions for the visit form: where this person was last seen, plus every
@@ -3243,14 +3254,14 @@ function registerIpcHandlers() {
     ensureLocationTag(cleanLocationNote(data.location_note));
     const pf = payerFields(data);
     const result = db.prepare(`
-      INSERT INTO appointments (client_id, scheduled_date, scheduled_time, duration_minutes, status, entity_id, entity_rate, patient_name, visit_type, session_type, contractor_patient_id, service_modality, location_note, payer_type, abn_on_file, abn_date)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO appointments (client_id, scheduled_date, scheduled_time, duration_minutes, status, entity_id, entity_rate, patient_name, visit_type, session_type, contractor_patient_id, service_modality, location_note, payer_type, abn_on_file, abn_date, meeting_link)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(data.client_id || null, data.scheduled_date, data.scheduled_time,
       data.duration_minutes || 60, data.status || 'scheduled',
       data.entity_id || null, data.entity_rate || null, data.patient_name || '',
       data.visit_type || 'O', data.session_type || 'visit',
       data.contractor_patient_id || null, data.service_modality || '',
-      cleanLocationNote(data.location_note), pf.payer, pf.abn, pf.abnDate);
+      cleanLocationNote(data.location_note), pf.payer, pf.abn, pf.abnDate, cleanMeetingLink(data.meeting_link));
     return db.prepare(apptSelectQuery + ' AND a.id = ?').get(result.lastInsertRowid);
   });
 
@@ -3273,8 +3284,8 @@ function registerIpcHandlers() {
   // Batch create for recurring appointments
   safeHandle('appointments:createBatch', (_event, items: any[]) => {
     const insert = db.prepare(`
-      INSERT INTO appointments (client_id, scheduled_date, scheduled_time, duration_minutes, status, entity_id, entity_rate, patient_name, visit_type, session_type, contractor_patient_id, service_modality, location_note, payer_type, abn_on_file, abn_date)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO appointments (client_id, scheduled_date, scheduled_time, duration_minutes, status, entity_id, entity_rate, patient_name, visit_type, session_type, contractor_patient_id, service_modality, location_note, payer_type, abn_on_file, abn_date, meeting_link)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const created: any[] = [];
     const txn = db.transaction(() => {
@@ -3287,7 +3298,7 @@ function registerIpcHandlers() {
           data.entity_id || null, data.entity_rate || null, data.patient_name || '',
           data.visit_type || 'O', data.session_type || 'visit',
           data.contractor_patient_id || null, data.service_modality || '',
-          cleanLocationNote(data.location_note), pf.payer, pf.abn, pf.abnDate
+          cleanLocationNote(data.location_note), pf.payer, pf.abn, pf.abnDate, cleanMeetingLink(data.meeting_link)
         );
         const row = db.prepare(apptSelectQuery + ' AND a.id = ?').get(result.lastInsertRowid);
         if (row) created.push(row);
@@ -3322,7 +3333,7 @@ function registerIpcHandlers() {
       UPDATE appointments SET client_id=?, scheduled_date=?, scheduled_time=?,
         duration_minutes=?, status=?, note_id=?, entity_id=?, entity_rate=?, patient_name=?,
         visit_type=?, session_type=?, evaluation_id=?, service_modality=?, contractor_patient_id=?,
-        location_note=?, payer_type=?, abn_on_file=?, abn_date=?
+        location_note=?, payer_type=?, abn_on_file=?, abn_date=?, meeting_link=?
       WHERE id=? AND deleted_at IS NULL
     `).run(
       pick('client_id') || null,
@@ -3341,6 +3352,7 @@ function registerIpcHandlers() {
       pick('contractor_patient_id') ?? null,
       cleanLocationNote(pick('location_note', true)),
       pf.payer, pf.abn, pf.abnDate,
+      cleanMeetingLink(pick('meeting_link')),
       id
     );
     return db.prepare(apptSelectQuery + ' AND a.id = ?').get(id);
@@ -11975,18 +11987,18 @@ function registerIpcHandlers() {
   // ── Calendar Blocks (admin time blocks — non-clinical, no audit) ──
 
   safeHandle('calendarBlocks:list', (_event, filters?: { startDate?: string; endDate?: string }) => {
-    let query = 'SELECT * FROM calendar_blocks WHERE 1=1';
+    let query = "SELECT b.*, (SELECT x.id FROM external_events x WHERE x.block_id = b.id AND x.state = 'event' LIMIT 1) as external_event_id FROM calendar_blocks b WHERE 1=1";
     const params: any[] = [];
-    if (filters?.startDate) { query += ' AND scheduled_date >= ?'; params.push(filters.startDate); }
-    if (filters?.endDate) { query += ' AND scheduled_date <= ?'; params.push(filters.endDate); }
-    query += ' ORDER BY scheduled_date, scheduled_time';
+    if (filters?.startDate) { query += ' AND b.scheduled_date >= ?'; params.push(filters.startDate); }
+    if (filters?.endDate) { query += ' AND b.scheduled_date <= ?'; params.push(filters.endDate); }
+    query += ' ORDER BY b.scheduled_date, b.scheduled_time';
     return db.prepare(query).all(...params);
   });
 
-  safeHandle('calendarBlocks:create', (_event, data: { title: string; scheduled_date: string; scheduled_time?: string; duration_minutes?: number; source_todo_id?: number }) => {
+  safeHandle('calendarBlocks:create', (_event, data: { title: string; scheduled_date: string; scheduled_time?: string; duration_minutes?: number; source_todo_id?: number; meeting_link?: string | null }) => {
     const result = db.prepare(
-      'INSERT INTO calendar_blocks (title, scheduled_date, scheduled_time, duration_minutes, source_todo_id) VALUES (?, ?, ?, ?, ?)'
-    ).run(data.title, data.scheduled_date, data.scheduled_time || '09:00', data.duration_minutes || 30, data.source_todo_id || null);
+      'INSERT INTO calendar_blocks (title, scheduled_date, scheduled_time, duration_minutes, source_todo_id, meeting_link) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(data.title, data.scheduled_date, data.scheduled_time || '09:00', data.duration_minutes || 30, data.source_todo_id || null, cleanMeetingLink(data.meeting_link));
     return db.prepare('SELECT * FROM calendar_blocks WHERE id = ?').get(result.lastInsertRowid);
   });
 
@@ -11995,9 +12007,10 @@ function registerIpcHandlers() {
     return true;
   });
 
-  safeHandle('calendarBlocks:update', (_event, id: number, data: { completed?: number; title?: string; scheduled_date?: string; scheduled_time?: string; duration_minutes?: number }) => {
+  safeHandle('calendarBlocks:update', (_event, id: number, data: { completed?: number; title?: string; scheduled_date?: string; scheduled_time?: string; duration_minutes?: number; meeting_link?: string | null }) => {
     const sets: string[] = [];
     const values: any[] = [];
+    if (data.meeting_link !== undefined) { sets.push('meeting_link = ?'); values.push(cleanMeetingLink(data.meeting_link)); }
     if (data.completed !== undefined) { sets.push('completed = ?'); values.push(data.completed); }
     if (data.title !== undefined) { sets.push('title = ?'); values.push(data.title); }
     if (data.scheduled_date !== undefined) { sets.push('scheduled_date = ?'); values.push(data.scheduled_date); }
@@ -12021,6 +12034,296 @@ function registerIpcHandlers() {
     doIt();
     return true;
   });
+
+  // ── Calendar import (Google Calendar's secret iCal address, other calendar feeds, .ics files) ──
+  // One way only: PocketChart reads the calendar and never writes to it. The address works like a
+  // password (anyone holding it can read the whole calendar), so it is stored encrypted and never
+  // logged or sent back to the screen in full.
+  const CAL_WINDOW_BACK_MS = 14 * 86400000;
+  const CAL_WINDOW_AHEAD_MS = 180 * 86400000;
+  const CAL_SYNC_EVERY_MS = 5 * 60 * 1000;
+  let calSyncInFlight = false;
+
+  const notifyCalendarChanged = () => {
+    for (const w of BrowserWindow.getAllWindows()) w.webContents.send('calendarSync:changed');
+  };
+
+  const normalizeFeedUrl = (raw: string): string => {
+    let u = (raw || '').trim();
+    if (/^webcals?:\/\//i.test(u)) u = u.replace(/^webcals?:\/\//i, 'https://');
+    let parsed: URL;
+    try { parsed = new URL(u); } catch { throw new Error('That doesn\'t look like a web address. Copy the "Secret address in iCal format" from Google Calendar\'s settings.'); }
+    // Plain http only for a feed on this computer while running from source (local testing with made-up calendars).
+    const localTestFeed = !app.isPackaged && parsed.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(parsed.hostname);
+    if (parsed.protocol !== 'https:' && !localTestFeed) throw new Error('The address must start with https:// (or webcal://).');
+    return parsed.toString();
+  };
+
+  const maskFeedUrl = (u: string): string => {
+    try {
+      const p = new URL(u);
+      return `${p.host}/…${p.pathname.slice(-12)}`.replace(/\/[^/]*private-[^/]*/, '/private-••••');
+    } catch { return '••••'; }
+  };
+
+  const fetchFeed = async (url: string): Promise<string> => {
+    let res: Response;
+    try {
+      res = await net.fetch(url, { signal: AbortSignal.timeout(30000), headers: { Accept: 'text/calendar, */*' } });
+    } catch {
+      throw new Error('Couldn\'t reach the calendar. Check the internet connection and try again.');
+    }
+    if (res.status === 404 || res.status === 410) throw new Error('The calendar says this address doesn\'t exist. It may have been reset: copy the secret address again.');
+    if (res.status === 401 || res.status === 403) throw new Error('The calendar refused this address. On a work account, your Google Workspace admin may not allow sharing it.');
+    if (!res.ok) throw new Error(`The calendar answered with an error (${res.status}). Try again later.`);
+    const len = Number(res.headers.get('content-length') || 0);
+    if (len > 25 * 1024 * 1024) throw new Error('This calendar is too large to read.');
+    const text = await res.text();
+    if (text.length > 25 * 1024 * 1024) throw new Error('This calendar is too large to read.');
+    return text;
+  };
+
+  const activeFeed = () => db.prepare("SELECT * FROM external_calendars WHERE kind = 'ical_url' AND deleted_at IS NULL ORDER BY id DESC LIMIT 1").get() as any;
+
+  const showCalendarNotification = (summary: { newPending: number; newOverlaps: number }) => {
+    if (getSetting('calendar_sync_notify') === '0') return;
+    const n = summary.newPending + summary.newOverlaps;
+    if (n <= 0 || !Notification.isSupported()) return;
+    // No names or times: Windows can show this on the lock screen.
+    const body = summary.newOverlaps > 0
+      ? `${n} calendar ${n === 1 ? 'booking needs' : 'bookings need'} a look (${summary.newOverlaps} ${summary.newOverlaps === 1 ? 'overlaps' : 'overlap'} another visit).`
+      : `${n} new calendar ${n === 1 ? 'booking' : 'bookings'} to look at.`;
+    const note = new Notification({ title: 'PocketChart', body, silent: false });
+    note.on('click', () => { showMainWindow(); mainWindow?.webContents.send('calendarSync:openReview'); });
+    note.show();
+  };
+
+  /** Read the connected calendar address and bring changes in. */
+  const syncCalendarFeed = async (opts: { quiet?: boolean } = {}) => {
+    const feed = activeFeed();
+    if (!feed?.url_enc) return { connected: false };
+    if (calSyncInFlight) return { connected: true, busy: true };
+    calSyncInFlight = true;
+    const nowMs = Date.now();
+    try {
+      db.prepare('UPDATE external_calendars SET last_sync_at = ? WHERE id = ?').run(new Date(nowMs).toISOString(), feed.id);
+      const text = await fetchFeed(decryptSecure(feed.url_enc));
+      const windowStartMs = nowMs - CAL_WINDOW_BACK_MS;
+      const windowEndMs = nowMs + CAL_WINDOW_AHEAD_MS;
+      const parsed = readIcs(text, { windowStartMs, windowEndMs });
+      // A feed that suddenly comes back empty while we have upcoming events from it is more
+      // likely a hiccup than a wiped calendar: don't treat everything as deleted.
+      const upcoming = (db.prepare("SELECT COUNT(*) FROM external_events WHERE calendar_id = ? AND state IN ('visit','event','pending') AND cancelled = 0 AND start_ms >= ?").pluck().get(feed.id, nowMs) as number) || 0;
+      const complete = !(parsed.instances.length === 0 && upcoming >= 3);
+      const summary = applyInstances(db, feed.id, parsed.instances, { windowStartMs, windowEndMs, complete, nowMs });
+      db.prepare('UPDATE external_calendars SET last_success_at = ?, last_error = NULL, name = ? WHERE id = ?')
+        .run(new Date().toISOString(), parsed.calendarName || feed.name || '', feed.id);
+      if (!opts.quiet) showCalendarNotification(summary);
+      notifyCalendarChanged();
+      return { connected: true, ok: true, summary };
+    } catch (err: any) {
+      const msg = err?.message || 'The calendar couldn\'t be read.';
+      db.prepare('UPDATE external_calendars SET last_error = ? WHERE id = ?').run(msg, feed.id);
+      notifyCalendarChanged();
+      return { connected: true, ok: false, error: msg };
+    } finally {
+      calSyncInFlight = false;
+    }
+  };
+
+  const calendarStatus = () => {
+    const feed = activeFeed();
+    let urlMasked = '';
+    if (feed?.url_enc) { try { urlMasked = maskFeedUrl(decryptSecure(feed.url_enc)); } catch { urlMasked = '••••'; } }
+    return {
+      connected: !!feed?.url_enc,
+      calendarName: feed?.name || '',
+      urlMasked,
+      lastSyncAt: feed?.last_sync_at || null,
+      lastSuccessAt: feed?.last_success_at || null,
+      lastError: feed?.last_error || null,
+      notify: getSetting('calendar_sync_notify') !== '0',
+      reviewCount: reviewCount(db),
+    };
+  };
+
+  safeHandle('calendarSync:status', () => calendarStatus());
+
+  safeHandle('calendarSync:connect', async (_event, rawUrl: string) => {
+    const url = normalizeFeedUrl(rawUrl);
+    // Read it once before saving, so a wrong address fails here with a clear message.
+    const text = await fetchFeed(url);
+    const parsed = readIcs(text, { windowStartMs: Date.now() - CAL_WINDOW_BACK_MS, windowEndMs: Date.now() + CAL_WINDOW_AHEAD_MS });
+    const existing = activeFeed();
+    if (existing) {
+      db.prepare('UPDATE external_calendars SET url_enc = ?, name = ?, last_error = NULL WHERE id = ?').run(encryptSecure(url), parsed.calendarName || '', existing.id);
+    } else {
+      db.prepare("INSERT INTO external_calendars (kind, name, url_enc) VALUES ('ical_url', ?, ?)").run(parsed.calendarName || '', encryptSecure(url));
+    }
+    auditLog({ actionType: 'settings_changed', entityType: 'settings', detail: { setting: 'calendar_import', change: 'connected' } });
+    const result = await syncCalendarFeed({ quiet: true });
+    return { ...calendarStatus(), summary: (result as any).summary || null, eventsFound: parsed.instances.filter((i) => !i.allDay).length };
+  });
+
+  safeHandle('calendarSync:disconnect', () => {
+    const feed = activeFeed();
+    if (!feed) return calendarStatus();
+    db.transaction(() => {
+      // Visits and events already made stay; what was still waiting goes away.
+      db.prepare("DELETE FROM external_events WHERE calendar_id = ? AND state NOT IN ('visit', 'event')").run(feed.id);
+      db.prepare('UPDATE external_calendars SET url_enc = NULL, deleted_at = CURRENT_TIMESTAMP WHERE id = ?').run(feed.id);
+    })();
+    auditLog({ actionType: 'settings_changed', entityType: 'settings', detail: { setting: 'calendar_import', change: 'disconnected' } });
+    notifyCalendarChanged();
+    return calendarStatus();
+  });
+
+  safeHandle('calendarSync:syncNow', async () => {
+    const r = await syncCalendarFeed({ quiet: true });
+    return { ...calendarStatus(), result: r };
+  });
+
+  safeHandle('calendarSync:setNotify', (_event, on: boolean) => {
+    db.prepare("INSERT INTO settings (key, value) VALUES ('calendar_sync_notify', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(on ? '1' : '0');
+    return calendarStatus();
+  });
+
+  /** One-off import of a .ics file (an export from Google, Outlook, Apple…). */
+  safeHandle('calendarSync:importFile', async () => {
+    const pick = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Import a calendar file',
+      filters: [{ name: 'Calendar files', extensions: ['ics', 'ical', 'ifb', 'icalendar'] }],
+      properties: ['openFile'],
+    });
+    if (pick.canceled || !pick.filePaths[0]) return { canceled: true };
+    const filePath = pick.filePaths[0];
+    if (fs.statSync(filePath).size > 25 * 1024 * 1024) throw new Error('This file is too large to import.');
+    const text = fs.readFileSync(filePath, 'utf8');
+    const nowMs = Date.now();
+    const windowStartMs = nowMs - CAL_WINDOW_BACK_MS;
+    const windowEndMs = nowMs + 365 * 86400000;
+    const parsed = readIcs(text, { windowStartMs, windowEndMs });
+    let cal = db.prepare("SELECT id FROM external_calendars WHERE kind = 'ics_file' AND deleted_at IS NULL LIMIT 1").get() as any;
+    if (!cal) {
+      const r = db.prepare("INSERT INTO external_calendars (kind, name) VALUES ('ics_file', 'Imported calendar files')").run();
+      cal = { id: Number(r.lastInsertRowid) };
+    }
+    const summary = applyInstances(db, cal.id, parsed.instances, { windowStartMs, windowEndMs, complete: false, nowMs });
+    db.prepare('UPDATE external_calendars SET last_sync_at = ?, last_success_at = ? WHERE id = ?').run(new Date().toISOString(), new Date().toISOString(), cal.id);
+    notifyCalendarChanged();
+    return { canceled: false, fileName: path.basename(filePath), eventsFound: parsed.instances.filter((i) => !i.allDay).length, summary };
+  });
+
+  // What still needs a look (waiting events, and visits that overlap another visit).
+  safeHandle('calendarSync:review', () => reviewRows(db));
+  safeHandle('calendarSync:reviewCount', () => reviewCount(db));
+
+  // Waiting calendar events between two dates, drawn on the calendar as dashed "from your calendar" cards.
+  safeHandle('calendarSync:pendingInRange', (_event, range: { startDate: string; endDate: string }) => {
+    return (db.prepare(`
+      SELECT id, start_date, start_time, duration_minutes, title, location, meeting_link, guests, overlap, suggested_appointment_id
+      FROM external_events
+      WHERE state = 'pending' AND cancelled = 0 AND start_date >= ? AND start_date <= ?
+      ORDER BY start_date, start_time
+    `).all(range.startDate, range.endDate) as any[]).map((r) => ({
+      ...r,
+      guests: (() => { try { return JSON.parse(r.guests || '[]'); } catch { return []; } })(),
+    }));
+  });
+
+  // Details for the "From your calendar" window: the event plus likely clients.
+  safeHandle('calendarSync:get', (_event, id: number) => {
+    const r = db.prepare('SELECT * FROM external_events WHERE id = ?').get(id) as any;
+    if (!r) return null;
+    const guests = (() => { try { return JSON.parse(r.guests || '[]'); } catch { return []; } })() as Array<{ email: string; name: string }>;
+    // Likely clients: same email, or a guest name / the event title containing the client's full name.
+    // Active clients only: the visit form lists active clients.
+    const clients = db.prepare("SELECT id, first_name, last_name, email, status FROM clients WHERE deleted_at IS NULL AND status = 'active'").all() as any[];
+    const hay = [r.title || '', ...guests.map((g) => g.name || '')].join(' | ').toLowerCase();
+    const emails = new Set(guests.map((g) => (g.email || '').toLowerCase()));
+    const suggestions = clients
+      .map((c) => {
+        const full = `${c.first_name} ${c.last_name}`.trim().toLowerCase();
+        const byEmail = !!c.email && emails.has(String(c.email).trim().toLowerCase());
+        const byName = full.length > 3 && (hay.includes(full) || hay.includes(`${c.last_name}, ${c.first_name}`.toLowerCase()));
+        return byEmail || byName ? { id: c.id, name: `${c.first_name} ${c.last_name}`, why: byEmail ? 'email' : 'name', status: c.status } : null;
+      })
+      .filter(Boolean)
+      .slice(0, 5);
+    const sameTime = r.suggested_appointment_id
+      ? db.prepare(apptSelectQuery + ' AND a.id = ?').get(r.suggested_appointment_id)
+      : null;
+    const overlapIds = r.state === 'pending' ? overlappingVisits(db, r.start_date, r.start_time, r.duration_minutes, null) : [];
+    const overlaps = overlapIds.map((oid) => db.prepare(apptSelectQuery + ' AND a.id = ?').get(oid)).filter(Boolean);
+    return { ...r, guests, suggestions, sameTime, overlaps };
+  });
+
+  // The user made a visit for this event (in the visit window) or picked an existing one.
+  safeHandle('calendarSync:linkVisit', (_event, id: number, appointmentId: number) => {
+    const r = db.prepare('SELECT * FROM external_events WHERE id = ?').get(id) as any;
+    const a = db.prepare('SELECT id, meeting_link FROM appointments WHERE id = ? AND deleted_at IS NULL').get(appointmentId) as any;
+    if (!r || !a) throw new Error('That visit or calendar event no longer exists.');
+    db.transaction(() => {
+      if (r.state === 'event' && r.block_id) db.prepare('DELETE FROM calendar_blocks WHERE id = ?').run(r.block_id);
+      // Another calendar event already pointing at this visit lets go of it.
+      db.prepare("UPDATE external_events SET state = 'pending', appointment_id = NULL WHERE appointment_id = ? AND id != ? AND state = 'visit'").run(appointmentId, id);
+      if (!a.meeting_link && r.meeting_link) db.prepare('UPDATE appointments SET meeting_link = ? WHERE id = ?').run(r.meeting_link, appointmentId);
+      db.prepare("UPDATE external_events SET state = 'visit', appointment_id = ?, block_id = NULL, applied_hash = content_hash, overlap_ok = 0 WHERE id = ?").run(appointmentId, id);
+      refreshOverlap(db, id);
+    })();
+    notifyCalendarChanged();
+    return true;
+  });
+
+  // Not a client visit: lunch, a staff meeting, an errand. Becomes a plain calendar event.
+  safeHandle('calendarSync:makeEvent', (_event, id: number, title?: string) => {
+    const r = db.prepare('SELECT * FROM external_events WHERE id = ?').get(id) as any;
+    if (!r) throw new Error('That calendar event no longer exists.');
+    db.transaction(() => {
+      const res = db.prepare('INSERT INTO calendar_blocks (title, scheduled_date, scheduled_time, duration_minutes, meeting_link) VALUES (?, ?, ?, ?, ?)')
+        .run((title || r.title || 'Event').trim().slice(0, 200), r.start_date, r.start_time, r.duration_minutes, r.meeting_link || null);
+      db.prepare("UPDATE external_events SET state = 'event', block_id = ?, appointment_id = NULL, applied_hash = content_hash, overlap = 0 WHERE id = ?").run(Number(res.lastInsertRowid), id);
+    })();
+    notifyCalendarChanged();
+    return true;
+  });
+
+  // A calendar visit that isn't a client visit after all: turn it into a plain event.
+  // Only for a visit with no note or evaluation yet.
+  safeHandle('calendarSync:visitToEvent', (_event, appointmentId: number) => {
+    const a = db.prepare('SELECT * FROM appointments WHERE id = ? AND deleted_at IS NULL').get(appointmentId) as any;
+    if (!a) throw new Error('That visit no longer exists.');
+    if (a.note_id || a.evaluation_id) throw new Error('This visit has a note or evaluation, so it can\'t become a plain event.');
+    const r = db.prepare("SELECT * FROM external_events WHERE appointment_id = ? AND state = 'visit' LIMIT 1").get(appointmentId) as any;
+    db.transaction(() => {
+      const title = (r?.title || 'Event').trim().slice(0, 200);
+      const res = db.prepare('INSERT INTO calendar_blocks (title, scheduled_date, scheduled_time, duration_minutes, meeting_link) VALUES (?, ?, ?, ?, ?)')
+        .run(title, a.scheduled_date, a.scheduled_time, a.duration_minutes, a.meeting_link || null);
+      db.prepare('UPDATE appointments SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?').run(appointmentId);
+      if (r) db.prepare("UPDATE external_events SET state = 'event', block_id = ?, appointment_id = NULL, overlap = 0 WHERE id = ?").run(Number(res.lastInsertRowid), r.id);
+    })();
+    auditLog({ actionType: 'appointment_deleted', entityType: 'appointment', entityId: appointmentId, clientId: a.client_id, detail: { reason: 'changed to a calendar event' } });
+    notifyCalendarChanged();
+    return true;
+  });
+
+  safeHandle('calendarSync:ignore', (_event, id: number) => {
+    db.prepare("UPDATE external_events SET state = 'ignored' WHERE id = ? AND state = 'pending'").run(id);
+    notifyCalendarChanged();
+    return true;
+  });
+
+  safeHandle('calendarSync:okOverlap', (_event, id: number) => {
+    db.prepare('UPDATE external_events SET overlap_ok = 1 WHERE id = ?').run(id);
+    notifyCalendarChanged();
+    return true;
+  });
+
+  // Check the connected calendar shortly after unlock, then every few minutes while PocketChart is open.
+  setTimeout(() => { syncCalendarFeed().catch(() => {}); }, 8000);
+  const calendarSyncIntervalId = setInterval(() => { syncCalendarFeed().catch(() => {}); }, CAL_SYNC_EVERY_MS);
+  app.on('before-quit', () => clearInterval(calendarSyncIntervalId));
+  powerMonitor.on('resume', () => { setTimeout(() => { syncCalendarFeed().catch(() => {}); }, 15000); });
 
   // ── Quick Links ──
 

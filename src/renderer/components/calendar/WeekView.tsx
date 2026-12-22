@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { format, addDays, isSameDay } from 'date-fns';
-import type { Appointment, CalendarBlock } from '../../../shared/types';
+import type { Appointment, CalendarBlock, CalendarPendingEvent } from '../../../shared/types';
 import TimeGrid from './TimeGrid';
 import type { TimeGridColumn } from './TimeGrid';
 import type { PaymentIndicator } from './AppointmentBlock';
@@ -23,6 +23,8 @@ interface WeekViewProps {
   onBlockResize?: (blockId: number, durationMinutes: number) => void;
   onBlockToggleDone?: (block: CalendarBlock) => void;
   onBlockRemove?: (block: CalendarBlock) => void;
+  pendingCalendarEvents?: CalendarPendingEvent[];
+  onPendingCalendarEventClick?: (ev: CalendarPendingEvent) => void;
   onCreateAtSlot?: (date: string, time: string, duration: number, anchorX: number, anchorY: number) => void;
   paymentStatusMap?: Record<number, PaymentIndicator>;
 }
@@ -45,6 +47,8 @@ export default function WeekView({
   onBlockResize,
   onBlockToggleDone,
   onBlockRemove,
+  pendingCalendarEvents = [],
+  onPendingCalendarEventClick,
   onCreateAtSlot,
   paymentStatusMap = {},
 }: WeekViewProps) {
@@ -110,6 +114,8 @@ export default function WeekView({
         onBlockResize={onBlockResize}
         onBlockToggleDone={onBlockToggleDone}
         onBlockRemove={onBlockRemove}
+        pendingCalendarEvents={pendingCalendarEvents}
+        onPendingCalendarEventClick={onPendingCalendarEventClick}
         onCreateAtSlot={onCreateAtSlot}
         paymentStatusMap={paymentStatusMap}
       />

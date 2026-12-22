@@ -553,6 +553,8 @@ export interface Appointment {
   reminder_message_sid: string | null;       // provider message id (status polling + reply correlation)
   reminder_responded_at: string | null;      // ISO timestamp when the client replied
   meeting_link: string | null;               // Optional telehealth / video-visit link for this appointment
+  /** Set when this visit came from a connected calendar (external_events.id). */
+  external_event_id?: number | null;
   // Contractor module fields
   entity_id: number | null;
   entity_rate: number | null;
@@ -721,6 +723,73 @@ export interface CalendarBlock {
   source_todo_id: number | null;
   completed: number; // 0 or 1
   created_at: string;
+  /** Optional video link (a staff meeting on Meet). */
+  meeting_link?: string | null;
+  /** Set when this event came from a connected calendar (external_events.id). */
+  external_event_id?: number | null;
+}
+
+// ── Calendar import (read-only) ──
+
+export interface CalendarGuest {
+  email: string;
+  name: string;
+}
+
+/** An event read from a connected calendar that is waiting for the user, drawn as a dashed card. */
+export interface CalendarPendingEvent {
+  id: number;
+  start_date: string;
+  start_time: string;
+  duration_minutes: number;
+  title: string;
+  location: string;
+  meeting_link: string | null;
+  guests: CalendarGuest[];
+  overlap: number;
+  suggested_appointment_id: number | null;
+}
+
+export interface CalendarReviewRow extends CalendarPendingEvent {
+  calendar_id: number;
+  state: 'pending' | 'visit';
+  appointment_id: number | null;
+  auto_linked: number;
+  first_name: string | null;
+  last_name: string | null;
+  overlaps: number;
+}
+
+export interface CalendarEventDetail extends CalendarPendingEvent {
+  state: string;
+  appointment_id: number | null;
+  block_id: number | null;
+  cancelled: number;
+  suggestions: Array<{ id: number; name: string; why: 'email' | 'name'; status: string }>;
+  sameTime: Appointment | null;
+  overlaps: Appointment[];
+}
+
+export interface CalendarSyncSummary {
+  seen: number;
+  added: number;
+  autoVisits: number;
+  linkedExisting: number;
+  updated: number;
+  cancelled: number;
+  newPending: number;
+  newOverlaps: number;
+}
+
+export interface CalendarSyncStatus {
+  connected: boolean;
+  calendarName: string;
+  urlMasked: string;
+  lastSyncAt: string | null;
+  lastSuccessAt: string | null;
+  lastError: string | null;
+  notify: boolean;
+  reviewCount: number;
 }
 
 export interface QuickLink {
@@ -2839,10 +2908,29 @@ export interface PocketChartAPI {
   // ── Calendar Blocks (admin time blocks) ──
   calendarBlocks: {
     list: (filters?: { startDate?: string; endDate?: string }) => Promise<CalendarBlock[]>;
-    create: (data: { title: string; scheduled_date: string; scheduled_time?: string; duration_minutes?: number; source_todo_id?: number }) => Promise<CalendarBlock>;
+    create: (data: { title: string; scheduled_date: string; scheduled_time?: string; duration_minutes?: number; source_todo_id?: number; meeting_link?: string | null }) => Promise<CalendarBlock>;
     delete: (id: number) => Promise<boolean>;
-    update: (id: number, data: { completed?: number; title?: string; scheduled_date?: string; scheduled_time?: string; duration_minutes?: number }) => Promise<CalendarBlock>;
+    update: (id: number, data: { completed?: number; title?: string; scheduled_date?: string; scheduled_time?: string; duration_minutes?: number; meeting_link?: string | null }) => Promise<CalendarBlock>;
     deleteAndRestore: (id: number) => Promise<boolean>;
+  };
+  calendarSync: {
+    status: () => Promise<CalendarSyncStatus>;
+    connect: (url: string) => Promise<CalendarSyncStatus & { summary: CalendarSyncSummary | null; eventsFound: number }>;
+    disconnect: () => Promise<CalendarSyncStatus>;
+    syncNow: () => Promise<CalendarSyncStatus & { result: { connected: boolean; ok?: boolean; error?: string; busy?: boolean; summary?: CalendarSyncSummary } }>;
+    setNotify: (on: boolean) => Promise<CalendarSyncStatus>;
+    importFile: () => Promise<{ canceled: boolean; fileName?: string; eventsFound?: number; summary?: CalendarSyncSummary }>;
+    review: () => Promise<CalendarReviewRow[]>;
+    reviewCount: () => Promise<number>;
+    pendingInRange: (range: { startDate: string; endDate: string }) => Promise<CalendarPendingEvent[]>;
+    get: (id: number) => Promise<CalendarEventDetail | null>;
+    linkVisit: (id: number, appointmentId: number) => Promise<boolean>;
+    makeEvent: (id: number, title?: string) => Promise<boolean>;
+    visitToEvent: (appointmentId: number) => Promise<boolean>;
+    ignore: (id: number) => Promise<boolean>;
+    okOverlap: (id: number) => Promise<boolean>;
+    onChanged: (callback: () => void) => () => void;
+    onOpenReview: (callback: () => void) => () => void;
   };
   // ── Quick Links ──
   quickLinks: {
