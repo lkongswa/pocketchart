@@ -458,6 +458,16 @@ export interface NoteAmendment {
   previous_signed_at: string;
 }
 
+/** What signing an amendment of a note returned. */
+export interface NoteAmendResult {
+  note: Note;
+  amendments: NoteAmendment[];
+  /** Goals on the chart that followed an amended result in a progress report or discharge summary. */
+  goals_changed: Array<{ goal_id: number; goal_text: string; from: string; to: string }>;
+  /** Goals whose result was amended but which were left as they are, because they changed since or a later report covered them. */
+  goals_left_alone: Array<{ goal_id: number; goal_text: string; status_now: string; why: 'changed_since' | 'later_report' }>;
+}
+
 export interface Note {
   id: number;
   client_id: number;
@@ -2323,7 +2333,8 @@ export interface PocketChartAPI {
     /** Amendments added to a signed note, oldest first. */
     listAmendments: (noteId: number) => Promise<NoteAmendment[]>;
     /** Add a signed amendment to a SIGNED note. The note is not changed. Returns the note's amendments. */
-    amend: (noteId: number, data: Partial<Note>, reason: string) => Promise<{ note: Note; amendments: NoteAmendment[] }>;
+    /** report_goals: a progress report's or discharge summary's goal rows, as amended. */
+    amend: (noteId: number, data: Partial<Note> & { report_goals?: unknown[] }, reason: string) => Promise<NoteAmendResult>;
     generateVersionPdf: (noteId: number, amendmentId: number) => Promise<{ base64Pdf: string; filename: string }>;
   };
   evaluations: {

@@ -22,7 +22,8 @@ import type { CMS1500Options, CMS1500PrintMode } from './cms1500Generator';
 import { parseCSVFile, autoDetectColumns as autoDetectCSVColumns, matchClients as matchCSVClients, prepareImportRows, executeImport as executeCSVImport } from './csvPaymentImport';
 import type { CSVColumnMapping, CSVPaymentRow } from './csvPaymentImport';
 import type { AppTier, NoteFormat, DischargeData, DischargeGoalStatus, SignatureLog, NoteAmendment } from '../shared/types';
-import { describeNoteChanges, describeEvalChanges } from './amendChanges';
+import { describeEvalChanges } from './amendChanges';
+import { amendSignedNote, listNoteAmendments as listNoteAmendmentsFrom, reportGoalRows } from './noteAmend';
 import { generateIntakePdf } from './intakeFormGenerator';
 import { assembleIntakePacket, checkIntakePdf, listPdfFields, type PacketPart } from './intakeOwnPdf';
 import { CHART_FIELD_KEYS, buildFieldValues, guessFieldMap, type PdfFieldInfo, type PdfFieldMap } from '../shared/intakeAutofill';
@@ -1909,6 +1910,8 @@ function registerIpcHandlers() {
     entity: EntityInfo | null;
     goals: GoalInfo[];
     amendments: NoteAmendment[];
+    /** A progress report's or discharge summary's goal rows (as signed in that version). */
+    reportGoals: any[];
   } | null {
     const current = db.prepare(`
       SELECT n.*, cp.name as contractor_patient_name, e.name as entity_name
@@ -1962,7 +1965,11 @@ function registerIpcHandlers() {
       }
     } catch { /* ignore */ }
 
-    return { note, patient, entity, goals, amendments: listNoteAmendments(noteId, beforeAmendmentId) };
+    const isReport = note.note_type === 'progress_report' || note.note_type === 'discharge';
+    const reportGoals = !isReport ? []
+      : earlierVersion ? (Array.isArray(earlierVersion.report_goals) ? earlierVersion.report_goals : [])
+      : reportGoalRows(db, noteId);
+    return { note, patient, entity, goals, amendments: listNoteAmendments(noteId, beforeAmendmentId), reportGoals };
   }
 
   safeHandle('notes:generatePdf', (_event, noteId: number) => {
@@ -1976,6 +1983,7 @@ function registerIpcHandlers() {
       entity: loaded.entity,
       goals: loaded.goals,
       amendments: loaded.amendments,
+      reportGoals: loaded.reportGoals,
       logoBase64: getLogoBase64(),
     });
   });
@@ -1999,7 +2007,10 @@ function registerIpcHandlers() {
     const practice = db.prepare('SELECT * FROM practice WHERE id = 1').get() || null;
     const goalsByNoteId: Record<number, GoalInfo[]> = {};
     const amendmentsByNoteId: Record<number, NoteAmendment[]> = {};
-    for (const { note, goals, amendments } of loaded) { goalsByNoteId[note.id] = goals; amendmentsByNoteId[note.id] = amendments; }
+    const reportGoalsByNoteId: Record<number, any[]> = {};
+    for (const { note, goals, amendments, reportGoals } of loaded) {
+      goalsByNoteId[note.id] = goals; amendmentsByNoteId[note.id] = amendments; reportGoalsByNoteId[note.id] = reportGoals;
+    }
 
     return buildBulkNotesPdf({
       notes: loaded.map(l => l.note),
@@ -2008,6 +2019,7 @@ function registerIpcHandlers() {
       entity: loaded[0].entity,
       goalsByNoteId,
       amendmentsByNoteId,
+      reportGoalsByNoteId,
       logoBase64: getLogoBase64(),
     });
   });
@@ -2065,132 +2077,33 @@ function registerIpcHandlers() {
   });
 
   // ── Amending a SIGNED note ──────────────────────────────────────────
-  // The clinician opens the signed note, fixes it and signs it again, with a reason. Each
-  // amendment is a row in note_amendments: what changed (plain lines built from the old and
-  // the new values), the reason, who signed it and when, and a full copy of the note as it
-  // was signed before (original_text), with its signature time and fingerprint. Nothing is
-  // thrown away: the first version is kept by the first amendment, the next by the second,
-  // and the note row is the latest. The amendment prints at the bottom of the note (screen
-  // and PDF) and goes in the audit log.
+  // Visit notes, progress reports and discharge summaries: see noteAmend.ts for what an
+  // amendment keeps, changes and leaves alone. The amendment prints at the bottom of the note
+  // (screen and PDF) and goes in the audit log.
   function listNoteAmendments(noteId: number, beforeAmendmentId?: number): NoteAmendment[] {
-    const rows = db.prepare(`
-      SELECT id, note_id, content, original_text, reason, signed_at, signature_typed
-      FROM note_amendments WHERE note_id = ? ORDER BY id
-    `).all(noteId) as any[];
-    return rows
-      .filter((row) => beforeAmendmentId == null || row.id < beforeAmendmentId)
-      .map((row) => {
-        let changes: string[];
-        try {
-          const parsed = JSON.parse(row.content || '[]');
-          changes = Array.isArray(parsed) ? parsed.map(String) : [String(row.content)];
-        } catch { changes = row.content ? [String(row.content)] : []; }
-        let previousSignedAt = '';
-        try { previousSignedAt = String(JSON.parse(row.original_text || '{}')?.signed_at || ''); } catch { /* no earlier version kept */ }
-        return {
-          id: row.id, note_id: row.note_id, signed_at: row.signed_at || '', signature_typed: row.signature_typed || '',
-          reason: row.reason || '', changes, previous_signed_at: previousSignedAt,
-        };
-      });
+    return listNoteAmendmentsFrom(db, noteId, beforeAmendmentId);
   }
 
   safeHandle('notes:listAmendments', (_event, noteId: number) => listNoteAmendments(noteId));
 
   safeHandle('notes:amend', (_event, id: number, data: any, reason: string) => {
-    const old = db.prepare('SELECT * FROM notes WHERE id = ? AND deleted_at IS NULL').get(id) as any;
-    if (!old) throw new Error('Note not found.');
-    if (!old.signed_at) throw new Error('This note is not signed yet. Edit the draft instead.');
-    if (old.note_type === 'progress_report' || old.note_type === 'discharge') {
-      // Signing those also updates goals, visit counts and the client's status.
-      throw new Error('Progress reports and discharge summaries cannot be amended yet.');
+    const done = amendSignedNote(db, id, data, reason, computeContentHash);
+    auditLog({ actionType: 'note_amended', entityType: 'note', entityId: id, clientId: done.clientId, contentHash: done.hash,
+      detail: { amendment_id: done.amendmentId, reason: String(reason || '').trim(), changes: done.changes,
+        previous_signed_at: done.previousSignedAt, previous_content_hash: done.previousHash,
+        ...(done.goalsFollowed.length ? { goals_changed: done.goalsFollowed } : {}),
+        ...(done.goalsLeftAlone.length ? { goals_left_alone: done.goalsLeftAlone } : {}) } });
+    for (const g of done.goalsFollowed) {
+      auditLog({ actionType: g.to === 'met' ? 'goal_met' : g.to === 'discontinued' ? 'goal_discontinued' : 'goal_modified',
+        entityType: 'goal', entityId: g.goal_id, clientId: done.clientId,
+        detail: { source: 'note_amended', note_id: id, amendment_id: done.amendmentId, from: g.from, to: g.to } });
     }
-    const why = String(reason || '').trim();
-    if (!why) throw new Error('A reason is required to amend a signed note.');
-    if (!data?.signed_at) throw new Error('An amendment has to be signed.');
-    const signer = String(data.signature_typed || '').trim();
-    if (!signer) throw new Error('Type your name to sign the amendment.');
-    const newDate = String(data.date_of_service || '').slice(0, 10);
-    if (!/^2\d{3}-\d{2}-\d{2}$/.test(newDate)) throw new Error('Enter a full date of service.');
-
-    // What an amendment can change, as notes:update would store it. Everything else on the
-    // note (client, kind of note, payer, appointment, claim details) stays as it is.
-    const next = {
-      date_of_service: newDate,
-      time_in: data.time_in || '',
-      time_out: data.time_out || '',
-      units: Number(data.units) || 0,
-      cpt_code: data.cpt_code || '',
-      cpt_codes: data.cpt_codes || '[]',
-      cpt_modifiers: data.cpt_modifiers || '[]',
-      place_of_service: data.place_of_service || '11',
-      charge_amount: Number(data.charge_amount) || 0,
-      subjective: data.subjective || '',
-      objective: data.objective || '',
-      assessment: data.assessment || '',
-      plan: data.plan || '',
-      goals_addressed: data.goals_addressed || '[]',
-      goal_progress: data.goal_progress || '{}',
-      entity_id: data.entity_id || null,
-      rate_override: data.rate_override || null,
-      rate_override_reason: data.rate_override_reason || '',
-      patient_name: data.patient_name || '',
+    return {
+      note: db.prepare('SELECT * FROM notes WHERE id = ?').get(id),
+      amendments: listNoteAmendments(id),
+      goals_changed: done.goalsFollowed,
+      goals_left_alone: done.goalsLeftAlone,
     };
-
-    const format = (db.prepare("SELECT value FROM settings WHERE key = 'note_format'").get() as any)?.value as NoteFormat | undefined;
-    const sectionLabels: Record<string, string> = {};
-    for (const s of NOTE_FORMAT_SECTIONS[format && NOTE_FORMAT_SECTIONS[format] ? format : 'SOAP']) {
-      if (s.label !== '(unused)') sectionLabels[s.field] = s.label;
-    }
-    const changes = describeNoteChanges(old, next, {
-      sectionLabels: sectionLabels as any,
-      goalText: (goalId) => (db.prepare('SELECT goal_text FROM goals WHERE id = ?').get(goalId) as any)?.goal_text || '',
-      agencyName: (entityId) => (db.prepare('SELECT name FROM contracted_entities WHERE id = ?').get(entityId) as any)?.name || 'an agency',
-    });
-    if (changes.length === 0) throw new Error('Nothing was changed, so there is nothing to amend.');
-
-    // Same fingerprint the integrity check recomputes for a signed note.
-    const hash = computeContentHash({ subjective: next.subjective, objective: next.objective, assessment: next.assessment, plan: next.plan });
-    let amendmentId = 0;
-    db.transaction(() => {
-      db.prepare(`
-        UPDATE notes SET date_of_service=?, time_in=?, time_out=?, units=?, cpt_code=?, cpt_codes=?, cpt_modifiers=?,
-          place_of_service=?, charge_amount=?, subjective=?, objective=?, assessment=?, plan=?,
-          goals_addressed=?, goal_progress=?, entity_id=?, rate_override=?, rate_override_reason=?,
-          patient_name=?, signed_at=?, signature_image=?, signature_typed=?, content_hash=?, updated_at=CURRENT_TIMESTAMP
-        WHERE id=?
-      `).run(
-        next.date_of_service, next.time_in, next.time_out, next.units, next.cpt_code, next.cpt_codes, next.cpt_modifiers,
-        next.place_of_service, next.charge_amount, next.subjective, next.objective, next.assessment, next.plan,
-        next.goals_addressed, next.goal_progress, next.entity_id, next.rate_override, next.rate_override_reason,
-        next.patient_name, data.signed_at, data.signature_image || '', signer, hash, id,
-      );
-      const info = db.prepare(`
-        INSERT INTO note_amendments (note_id, amendment_type, content, original_text, reason, signed_at, signature_typed, signature_image, content_hash)
-        VALUES (?, 'amendment', ?, ?, ?, ?, ?, ?, ?)
-      `).run(id, JSON.stringify(changes), JSON.stringify(old), why, data.signed_at, signer, data.signature_image || '', hash);
-      amendmentId = Number(info.lastInsertRowid);
-
-      // A goal result this note no longer reports leaves that goal's trend. (Results it still
-      // reports are written again by the note form, which updates them in place.)
-      let stillReported: number[] = [];
-      try {
-        const results = JSON.parse(next.goal_progress || '{}') || {};
-        stillReported = (JSON.parse(next.goals_addressed || '[]') as any[]).map(Number).filter((goalId) => goalId && results[goalId]?.value);
-      } catch { /* nothing reported */ }
-      const history = db.prepare(`
-        SELECT id, goal_id FROM goal_progress_history
-        WHERE source_document_id = ? AND source_type = 'session' AND deleted_at IS NULL
-      `).all(id) as Array<{ id: number; goal_id: number }>;
-      for (const entry of history) {
-        if (!stillReported.includes(entry.goal_id)) {
-          db.prepare("UPDATE goal_progress_history SET deleted_at = datetime('now') WHERE id = ?").run(entry.id);
-        }
-      }
-    })();
-
-    auditLog({ actionType: 'note_amended', entityType: 'note', entityId: id, clientId: old.client_id, contentHash: hash,
-      detail: { amendment_id: amendmentId, reason: why, changes, previous_signed_at: old.signed_at, previous_content_hash: old.content_hash || null } });
-    return { note: db.prepare('SELECT * FROM notes WHERE id = ?').get(id), amendments: listNoteAmendments(id) };
   });
 
   // The note as it was signed before an amendment, as a PDF (the "View original" link).
@@ -2210,6 +2123,7 @@ function registerIpcHandlers() {
       entity: loaded.entity,
       goals: loaded.goals,
       amendments: loaded.amendments,
+      reportGoals: loaded.reportGoals,
       versionNote: `EARLIER VERSION. This is the note as it was signed before the amendment of ${formatStamp(row.signed_at)}.`,
       logoBase64: getLogoBase64(),
     });
@@ -14461,6 +14375,18 @@ function buildSingleNotePdf(client: any, note: any, pdfSections: any[]): Buffer 
   }
 
   h.addSignatureBlock(note.signature_typed, note.signature_image, note.signed_at);
+
+  // Amendments made after signing stay with the note (this is the copy that is faxed and exported).
+  const noteAmendments = db.prepare('SELECT content, reason, signed_at, signature_typed FROM note_amendments WHERE note_id = ? ORDER BY id').all(note.id) as any[];
+  for (const am of noteAmendments) {
+    let changed: string[];
+    try { const parsed = JSON.parse(am.content || '[]'); changed = Array.isArray(parsed) ? parsed.map(String) : [String(am.content)]; }
+    catch { changed = am.content ? [String(am.content)] : []; }
+    h.y += 6;
+    h.addEmphasisField('Amended', `${formatStamp(am.signed_at)}${am.signature_typed ? ` by ${am.signature_typed}` : ''}`);
+    h.addField('Reason', am.reason || '');
+    for (const line of changed) h.addWrappedText(`- ${line}`, 10);
+  }
 
   // MD / Physician Signature line for progress reports (recertification orders)
   if (isProgressReport) {
