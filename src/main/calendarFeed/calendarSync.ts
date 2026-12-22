@@ -41,6 +41,33 @@ export interface ApplyOptions {
   /** True for a calendar address (the feed is the whole picture, so missing events were deleted). False for a one-off file. */
   complete: boolean;
   nowMs?: number;
+  /**
+   * The calendar owner's email (see calendarOwner). Only events the owner organized are placed by
+   * themselves or update a visit's video link: an invite from someone else that lists a client as a
+   * guest waits for a look, so a stranger can't put a visit, or a link, in front of a client.
+   */
+  ownerEmail?: string | null;
+}
+
+/**
+ * Whose calendar this is. Google names a person's main calendar after their email (X-WR-CALNAME);
+ * otherwise the organizer of most events is the owner (people organize their own bookings).
+ */
+export function calendarOwner(calendarName: string, instances: Array<{ organizerEmail?: string }>): string | null {
+  const named = (calendarName || '').trim().toLowerCase();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(named)) return named;
+  const counts = new Map<string, number>();
+  for (const i of instances) if (i.organizerEmail) counts.set(i.organizerEmail, (counts.get(i.organizerEmail) || 0) + 1);
+  let best: string | null = null;
+  let most = 0;
+  for (const [email, n] of counts) if (n > most) { best = email; most = n; }
+  return best;
+}
+
+/** The owner made this event (or it names no organizer, as for a plain event of one's own). */
+function ownerMade(inst: { organizerEmail?: string }, ownerEmail: string | null | undefined): boolean {
+  if (!inst.organizerEmail) return true;
+  return !!ownerEmail && inst.organizerEmail === ownerEmail;
 }
 
 interface ExtRow {
@@ -144,9 +171,10 @@ export function refreshOverlap(db: Db, rowId: number): boolean {
 }
 
 /** Try to place a pending row on its own (guest email match). Returns what happened. */
-function autoPlace(db: Db, rowId: number, inst: IcsInstance): 'auto' | 'linked' | null {
+function autoPlace(db: Db, rowId: number, inst: IcsInstance, ownerEmail: string | null | undefined): 'auto' | 'linked' | null {
   if (inst.cancelled) return null;
-  const clientId = matchClientByGuests(db, inst.guests);
+  // An invite from someone else is never placed by itself, whoever it lists as guests.
+  const clientId = ownerMade(inst, ownerEmail) ? matchClientByGuests(db, inst.guests) : null;
   if (!clientId) {
     const same = findSameVisit(db, inst.startDate, inst.startTime, null);
     db.prepare('UPDATE external_events SET suggested_appointment_id = ? WHERE id = ?').run(same?.id ?? null, rowId);
@@ -210,7 +238,7 @@ export function applyInstances(db: Db, calendarId: number, instances: IcsInstanc
         const rowId = Number(res.lastInsertRowid);
         touched.add(rowId);
         summary.added++;
-        const placed = autoPlace(db, rowId, inst);
+        const placed = autoPlace(db, rowId, inst, opts.ownerEmail);
         if (placed === 'auto') summary.autoVisits++;
         else if (placed === 'linked') summary.linkedExisting++;
         else summary.newPending++;
@@ -237,7 +265,10 @@ export function applyInstances(db: Db, calendarId: number, instances: IcsInstanc
           if (inst.startDate !== existing.start_date) { sets.push('scheduled_date = ?'); vals.push(inst.startDate); }
           if (inst.startTime !== existing.start_time) { sets.push('scheduled_time = ?'); vals.push(inst.startTime); }
           if (inst.durationMinutes !== existing.duration_minutes) { sets.push('duration_minutes = ?'); vals.push(inst.durationMinutes); }
-          if ((inst.meetingLink || null) !== (existing.meeting_link || null) && inst.meetingLink) { sets.push('meeting_link = ?'); vals.push(inst.meetingLink); }
+          // A new link replaces only the one the calendar gave before (never one typed in PocketChart),
+          // and only from an event the owner made.
+          if (inst.meetingLink && inst.meetingLink !== (existing.meeting_link || null) && ownerMade(inst, opts.ownerEmail)
+            && (!a.meeting_link || a.meeting_link === existing.meeting_link)) { sets.push('meeting_link = ?'); vals.push(inst.meetingLink); }
           if (sets.length) {
             db.prepare(`UPDATE appointments SET ${sets.join(', ')} WHERE id = ?`).run(...vals, a.id);
             summary.updated++;
@@ -266,7 +297,7 @@ export function applyInstances(db: Db, calendarId: number, instances: IcsInstanc
         summary.newPending++;
       }
       if (db.prepare('SELECT state FROM external_events WHERE id = ?').pluck().get(existing.id) === 'pending') {
-        const placed = autoPlace(db, existing.id, inst);
+        const placed = autoPlace(db, existing.id, inst, opts.ownerEmail);
         if (placed === 'auto') summary.autoVisits++;
         else if (placed === 'linked') summary.linkedExisting++;
         else if (existing.state === 'pending' && !inst.cancelled) summary.updated++; // a waiting card moved or was renamed
