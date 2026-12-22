@@ -588,11 +588,13 @@ const AppLayout: React.FC = () => {
       >
         <div className="min-w-[768px] min-h-full flex flex-col">
           <TopNavBar />
-          <div className="flex-1">
+          {/* relative: the Calendar page fills exactly this box (the space below the top bar) */}
+          <div className="flex-1 relative">
             <Outlet />
           </div>
         </div>
       </main>
+      <FloatingWidget />
     </div>
   );
 };
@@ -1029,7 +1031,6 @@ const App: React.FC = () => {
 
       {/* Main app (only renders meaningful content after DB is ready) */}
       <RouterProvider router={router} />
-      <FloatingWidget />
       <UpdateNotification />
       <PdfViewerHost />
 
