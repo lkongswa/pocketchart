@@ -12,6 +12,7 @@ import EntityFormModal from '../components/EntityFormModal';
 import ContractInvoiceViewModal from '../components/ContractInvoiceViewModal';
 import ProFeatureGate from '../components/ProFeatureGate';
 import BulkInvoiceSendModal, { BulkSendResult } from '../components/BulkInvoiceSendModal';
+import { uploadDroppedFiles } from '../utils/droppedFiles';
 
 interface EntityStats {
   scheduled: number;
@@ -236,6 +237,7 @@ const ContractedEntitiesPage: React.FC = () => {
 
   const [dropTargetId, setDropTargetId] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [toastIsProblem, setToastIsProblem] = useState(false);
   const dragCountersRef = useRef<Record<number, number>>({});
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -354,10 +356,11 @@ const ContractedEntitiesPage: React.FC = () => {
     return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
   }, [notesMonth]);
 
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, isProblem = false) => {
     setToast(msg);
+    setToastIsProblem(isProblem);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToast(null), 3000);
+    toastTimerRef.current = setTimeout(() => setToast(null), isProblem ? 9000 : 3000);
   }, []);
 
   const handleEdit = (entity: ContractedEntity) => {
@@ -485,25 +488,10 @@ const ContractedEntitiesPage: React.FC = () => {
     const files = e.dataTransfer.files;
     if (!files || files.length === 0) return;
 
-    let uploaded = 0;
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      const filePath = (file as any).path;
-      if (!filePath) continue;
-      try {
-        await window.api.entityDocuments.uploadFromPath({ entityId: entity.id, filePath, category: 'other' });
-        uploaded += 1;
-      } catch (err) {
-        console.error('Failed to upload dropped file to entity:', err);
-      }
-    }
-
-    if (uploaded > 0) {
-      const label = uploaded === 1 ? files[0].name : `${uploaded} files`;
-      showToast(`Added ${label} to ${entity.name}`);
-    } else if (files.length > 0) {
-      showToast('Could not read the dropped file path');
-    }
+    const { added, problem } = await uploadDroppedFiles(files, (filePath) =>
+      window.api.entityDocuments.uploadFromPath({ entityId: entity.id, filePath, category: 'other' }));
+    const label = added.length === 1 ? added[0] : `${added.length} files`;
+    showToast([added.length ? `Added ${label} to ${entity.name}.` : '', problem].filter(Boolean).join(' '), !!problem);
   };
 
   return (
@@ -1195,8 +1183,8 @@ const ContractedEntitiesPage: React.FC = () => {
         )}
 
         {toast && (
-          <div className="fixed bottom-6 right-6 z-50 bg-emerald-600 text-white px-4 py-3 rounded-lg shadow-lg flex items-center gap-2 text-sm font-medium animate-in fade-in slide-in-from-bottom-2">
-            <CheckCircle size={16} />
+          <div className={`fixed bottom-6 right-6 z-50 max-w-md ${toastIsProblem ? 'bg-red-700' : 'bg-emerald-600'} text-white px-4 py-3 rounded-lg shadow-lg flex items-center gap-2 text-sm font-medium animate-in fade-in slide-in-from-bottom-2`} role="status">
+            {!toastIsProblem && <CheckCircle size={16} className="shrink-0" />}
             {toast}
           </div>
         )}

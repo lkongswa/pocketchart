@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Download, RefreshCw, CheckCircle, X, ShieldCheck, ShieldAlert, AlertTriangle, ExternalLink } from 'lucide-react';
 
-type UpdateState = 'idle' | 'available' | 'backing-up' | 'downloading' | 'ready' | 'backup-failed' | 'download-failed';
+type UpdateState = 'idle' | 'available' | 'backing-up' | 'needs-backup' | 'downloading' | 'ready' | 'backup-failed' | 'download-failed';
 
 export default function UpdateNotification() {
   const [state, setState] = useState<UpdateState>('idle');
@@ -9,6 +9,9 @@ export default function UpdateNotification() {
   const [progress, setProgress] = useState(0);
   const [dismissed, setDismissed] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [whyNoBackup, setWhyNoBackup] = useState<'no-folder' | 'unreachable' | 'failed'>('no-folder');
+  // How this update's backup turned out, so Retry doesn't back up or ask a second time.
+  const backupRef = useRef<'made' | 'declined' | undefined>(undefined);
 
   useEffect(() => {
     // Listen for update events from the main process. The two distinct failure
@@ -17,9 +20,14 @@ export default function UpdateNotification() {
     const unsubs = [
       window.api.update.onAvailable((info: any) => {
         setVersion(info.version);
+        backupRef.current = undefined;
         setState('available');
         setDismissed(false);
         setErrorMessage('');
+      }),
+      window.api.update.onBackupComplete?.(() => {
+        backupRef.current = backupRef.current || 'made';
+        setState('downloading');
       }),
       window.api.update.onProgress((prog: any) => {
         setState('downloading');
@@ -58,7 +66,11 @@ export default function UpdateNotification() {
       // Backend will backup first, then download. If either step fails it throws,
       // but the *specific* failure state has already been set via the channel
       // events above — so we don't need to guess here.
-      await window.api.update.download();
+      const result = await window.api.update.download({ backup: backupRef.current });
+      if (result?.needsBackup) {
+        setWhyNoBackup(result.needsBackup);
+        setState('needs-backup');
+      }
     } catch (err: any) {
       console.error('Update blocked:', err);
       // Defensive fallback only — main.ts emits backup-failed or download-failed
@@ -69,14 +81,18 @@ export default function UpdateNotification() {
   };
 
   const handleManualBackup = async () => {
+    const before = state;
+    setState('backing-up');
+    setErrorMessage('');
     try {
       const result = await window.api.backup.exportManual();
-      if (result) {
-        // Manual backup succeeded — retry the download
-        handleDownload();
-      }
-    } catch (err) {
+      if (!result) { setState(before); return; } // they closed the save window
+      backupRef.current = 'made';
+      handleDownload();
+    } catch (err: any) {
       console.error('Manual backup failed:', err);
+      setErrorMessage(String(err?.message || '').replace(/^Error invoking remote method '[^']+': (Error: )?/, '') || 'The backup could not be saved there.');
+      setState(before);
     }
   };
 
@@ -107,7 +123,10 @@ export default function UpdateNotification() {
             {state === 'backing-up' && (
               <ShieldCheck className="w-5 h-5 text-amber-500 animate-pulse" />
             )}
-            {state === 'backup-failed' && (
+            {state === 'needs-backup' && (
+              <ShieldAlert className="w-5 h-5 text-amber-500" />
+            )}
+            {(state === 'backup-failed' || state === 'download-failed') && (
               <ShieldAlert className="w-5 h-5 text-red-500" />
             )}
             {state === 'downloading' && (
@@ -126,7 +145,7 @@ export default function UpdateNotification() {
                   Update Available
                 </p>
                 <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">
-                  PocketChart v{version} is ready to download.
+                  PocketChart v{version} is ready to download. Your data is backed up first.
                 </p>
                 <button
                   onClick={handleDownload}
@@ -144,9 +163,45 @@ export default function UpdateNotification() {
                   Backing up your data...
                 </p>
                 <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">
-                  A backup is required before updating.
+                  Records and uploaded documents, before the update downloads.
                 </p>
               </>
+            )}
+
+            {state === 'needs-backup' && (
+              <div data-testid="update-needs-backup">
+                <p className="text-sm font-medium text-[var(--color-text)]">
+                  Back up before updating?
+                </p>
+                <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">
+                  {whyNoBackup === 'no-folder' && 'You haven’t chosen a backup folder, so PocketChart couldn’t back up for you.'}
+                  {whyNoBackup === 'unreachable' && 'PocketChart can’t reach your backup folder, so no backup was made.'}
+                  {whyNoBackup === 'failed' && 'The backup to your backup folder didn’t finish.'}
+                  {' '}There is only a quick copy of your records on this computer, without your uploaded documents.
+                </p>
+                {errorMessage && (
+                  <p className="text-xs text-red-600 mt-1 break-words">{errorMessage}</p>
+                )}
+                <div className="flex gap-2 mt-2 flex-wrap">
+                  <button onClick={handleManualBackup} className="btn-primary text-xs py-1.5 px-3">
+                    <ShieldCheck size={12} className="mr-1" />
+                    Back Up Now
+                  </button>
+                  <button
+                    onClick={() => { backupRef.current = 'declined'; handleDownload(); }}
+                    className="btn-secondary text-xs py-1.5 px-3"
+                  >
+                    Update Without It
+                  </button>
+                </div>
+                {whyNoBackup !== 'failed' && (
+                  <p className="text-[11px] text-[var(--color-text-secondary)] mt-2">
+                    {whyNoBackup === 'no-folder'
+                      ? 'Choose a folder in Settings › Backup & Export and this happens on its own next time.'
+                      : 'If it’s on a drive that isn’t plugged in, connect it. Or choose another folder in Settings › Backup & Export.'}
+                  </p>
+                )}
+              </div>
             )}
 
             {state === 'backup-failed' && (
@@ -187,8 +242,8 @@ export default function UpdateNotification() {
                   Update Download Failed
                 </p>
                 <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">
-                  Your data was backed up successfully, but downloading v{version} failed.
-                  This is often transient — CI may still be uploading, or the network blipped.
+                  PocketChart v{version} could not be downloaded. Nothing was changed. Check your
+                  internet connection and try again.
                 </p>
                 {errorMessage && (() => {
                   // Some electron-updater errors (notably signature-mismatch) embed a
@@ -228,9 +283,13 @@ export default function UpdateNotification() {
                 <p className="text-sm font-medium text-[var(--color-text)]">
                   Downloading v{version}...
                 </p>
-                <p className="text-[11px] text-emerald-600 flex items-center gap-1 mt-0.5">
-                  <ShieldCheck className="w-3 h-3" /> Data backed up
-                </p>
+                {backupRef.current === 'declined' ? (
+                  <p className="text-[11px] text-[var(--color-text-secondary)] mt-0.5">No backup made. Quick copy on this computer only.</p>
+                ) : (
+                  <p className="text-[11px] text-emerald-600 flex items-center gap-1 mt-0.5">
+                    <ShieldCheck className="w-3 h-3" /> Data backed up
+                  </p>
+                )}
                 <div className="mt-2 w-full bg-gray-200 rounded-full h-1.5">
                   <div
                     className="bg-[var(--color-primary)] h-1.5 rounded-full transition-all duration-300"
@@ -271,7 +330,7 @@ export default function UpdateNotification() {
           </div>
 
           {/* Close button (only for non-terminal failure / pending states) */}
-          {(state === 'available' || state === 'backup-failed' || state === 'download-failed') && (
+          {(state === 'available' || state === 'needs-backup' || state === 'backup-failed' || state === 'download-failed') && (
             <button
               onClick={() => setDismissed(true)}
               className="text-[var(--color-text-secondary)] hover:text-[var(--color-text)] flex-shrink-0"

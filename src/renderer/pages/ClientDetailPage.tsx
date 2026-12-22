@@ -118,6 +118,7 @@ import { recertStage } from '../components/RecertTrack';
 import { PrivatePayTag } from '../components/WhoPaysField';
 import { hasInsuranceOnFile, isPrivatePayException } from '../../shared/billingOptions';
 import { openPdf, isPdfFile } from '../components/pdf/openPdf';
+import { uploadDroppedFiles } from '../utils/droppedFiles';
 
 // --- Badge helpers ---
 
@@ -291,6 +292,7 @@ const ClientDetailPage: React.FC = () => {
   const [generatingPaymentLink, setGeneratingPaymentLink] = useState<number | null>(null);
   const [checkingPaymentStatus, setCheckingPaymentStatus] = useState<number | null>(null);
   const [billingToast, setBillingToast] = useState<string | null>(null);
+  const [dropProblem, setDropProblem] = useState('');
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
   const [editingInvoice, setEditingInvoice] = useState<(Invoice & { items: any[] }) | null>(null);
   // Billing pipeline cards: which invoice is expanded to show its sessions + lazily loaded line items
@@ -969,20 +971,8 @@ const ClientDetailPage: React.FC = () => {
     const files = e.dataTransfer.files;
     if (!files || files.length === 0) return;
 
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      const filePath = (file as any).path;
-      if (!filePath) continue;
-      try {
-        await window.api.documents.uploadFromPath({
-          clientId,
-          filePath,
-          category,
-        });
-      } catch (err) {
-        console.error('Failed to upload dropped file:', err);
-      }
-    }
+    const { problem } = await uploadDroppedFiles(files, (filePath) => window.api.documents.uploadFromPath({ clientId, filePath, category }));
+    setDropProblem(problem);
 
     // Refresh documents list
     try {
@@ -2874,6 +2864,13 @@ const ClientDetailPage: React.FC = () => {
               <Upload size={36} className="text-blue-500" />
               <p className="text-sm font-semibold text-blue-700">Drop files to upload</p>
               <p className="text-xs text-blue-500">Files will be categorized as &quot;Other&quot;</p>
+            </div>
+          )}
+
+          {dropProblem && (
+            <div className="mb-3 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700 flex items-start justify-between gap-3" role="alert" data-testid="drop-problem">
+              <span>{dropProblem}</span>
+              <button type="button" className="font-medium hover:underline shrink-0" onClick={() => setDropProblem('')}>Close</button>
             </div>
           )}
 

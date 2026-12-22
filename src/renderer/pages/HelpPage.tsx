@@ -1384,7 +1384,8 @@ const allSections: HelpSectionData[] = [
         </p>
         <ul className="list-disc list-inside space-y-1.5 ml-1">
           <li>
-            Click <B>Download Update</B> to begin downloading. You can continue working while it
+            Click <B>Download Update</B>. PocketChart first backs up to your backup folder, uploaded
+            documents included, or asks you to back up if it can&rsquo;t. You can continue working while it
             downloads.
           </li>
           <li>

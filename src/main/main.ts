@@ -13,7 +13,7 @@ import { PDFDocument as PDFLibDocument } from 'pdf-lib';
 import { v4 as uuidv4 } from 'uuid';
 import archiver from 'archiver';
 import AdmZip from 'adm-zip';
-import { addBackupFiles, extractBackupFiles, isDocumentFile, putBackFiles } from './backupFiles';
+import { addBackupFiles, extractBackupFiles, isDocumentFile, putBackFiles, storedFilePath } from './backupFiles';
 import { autoUpdater } from 'electron-updater';
 import Stripe from 'stripe';
 import { requiresReferral as checkDirectAccess, getAllRules as getDirectAccessRules } from '../shared/directAccessRules';
@@ -1039,11 +1039,14 @@ function extractBackupArchive(filePath: string, withFiles = false): {
  */
 async function writeBackupArchive(filePath: string): Promise<void> {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pocketchart-backup-'));
+  // Written under another name and renamed at the end, so a backup that stops partway (full disk,
+  // unplugged drive) never looks like a good one or replaces one.
+  const partial = `${filePath}.partial`;
   try {
     const snapshotPath = path.join(tempDir, 'pocketchart.db');
     snapshotDatabase(snapshotPath);
     await new Promise<void>((resolve, reject) => {
-      const output = fs.createWriteStream(filePath);
+      const output = fs.createWriteStream(partial);
       const archive = archiver('zip', { zlib: { level: 1 } });
       output.on('close', () => resolve());
       output.on('error', (err: Error) => reject(err));
@@ -1057,6 +1060,10 @@ async function writeBackupArchive(filePath: string): Promise<void> {
       }
       archive.finalize();
     });
+    fs.renameSync(partial, filePath);
+  } catch (err) {
+    try { fs.rmSync(partial, { force: true }); } catch { /* the drive may be gone */ }
+    throw err;
   } finally {
     cleanupTempDir(tempDir);
   }
@@ -1096,12 +1103,19 @@ function cleanupTempDir(tempDir: string | null): void {
  */
 function restoreBackupFiles(filesDir: string | null): { filesAdded: number; filesProblem?: string } {
   if (!filesDir) return { filesAdded: 0 };
+  let added = 0;
+  let failed = 0;
   try {
-    return { filesAdded: putBackFiles(filesDir, getDataPath()).added };
+    ({ added, failed } = putBackFiles(filesDir, getDataPath()));
   } catch (err: any) {
-    console.error('[Restore] Documents could not all be put back:', err?.message);
-    return { filesAdded: 0, filesProblem: 'Your records were restored, but some documents could not be copied back. Restore again, or copy them from the backup by hand.' };
+    console.error('[Restore] Documents could not be put back:', err?.message);
+    failed = 1;
   }
+  if (!failed) return { filesAdded: added };
+  const filesProblem = 'Your records were restored, but some documents could not be copied back. Check that your disk has free space, then restore the same backup again. Files that are already back are left alone.';
+  // Said here, before the restart that follows a restore from Settings would hide it.
+  dialog.showErrorBox('Some documents were not restored', filesProblem);
+  return { filesAdded: added, filesProblem };
 }
 
 /** A saved timestamp as the local date and time it happened ("Dec 19, 2026, 3:10 PM"). */
@@ -1241,8 +1255,11 @@ function registerIpcHandlers() {
     }
   });
 
-  safeHandle('update:download', async () => {
-    // MANDATORY backup before downloading update — blocks download if backup fails
+  // Two copies are made before an update: a quick safety copy of the database beside the live one
+  // (no documents, same computer, so it never counts as a backup), then the real backup into the
+  // user's backup folder. When the real one can't be made, nothing is downloaded: the pop-up asks,
+  // and calls again with backup 'made' (they saved one by hand) or 'declined'.
+  safeHandle('update:download', async (_event, opts?: { backup?: 'made' | 'declined' }) => {
     const backupDir = getDataPath();
     const srcDb = path.join(backupDir, 'pocketchart.db');
     const backupName = `pocketchart_pre_update_${new Date().toISOString().slice(0, 10)}.db`;
@@ -1254,23 +1271,36 @@ function registerIpcHandlers() {
       }
       snapshotDatabase(backupDest); // throws if the copy is incomplete
       const destStat = fs.statSync(backupDest);
-      db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('last_backup_date', ?)").run(new Date().toISOString());
-      mainWindow?.webContents.send('update:backup-complete', { backupPath: backupDest });
-      console.log('Pre-update backup verified:', backupDest, `(${destStat.size} bytes)`);
+      console.log('Pre-update safety copy verified:', backupDest, `(${destStat.size} bytes)`);
     } catch (backupErr: any) {
-      console.error('Pre-update backup FAILED — blocking update download:', backupErr);
-      mainWindow?.webContents.send('update:backup-failed', { message: backupErr?.message || 'Backup failed' });
-      throw new Error(`Backup required before update. Backup failed: ${backupErr.message}`);
+      console.error('Pre-update safety copy FAILED:', backupErr);
+      // A real backup they just saved somewhere else is better than this copy, so it's enough.
+      if (opts?.backup !== 'made') {
+        mainWindow?.webContents.send('update:backup-failed', { message: backupErr?.message || 'Backup failed' });
+        throw new Error(`Backup required before update. Backup failed: ${backupErr.message}`);
+      }
     }
 
-    // Backup succeeded — now attempt the actual download. Surface download
+    if (!opts?.backup) {
+      try {
+        await backUpToFolder('before_update');
+      } catch (err: any) {
+        const reason = err?.message === 'NO_BACKUP_FOLDER' ? 'no-folder'
+          : err?.message === 'BACKUP_FOLDER_NOT_FOUND' || err?.message === 'BACKUP_FOLDER_NOT_WRITABLE' ? 'unreachable' : 'failed';
+        if (reason === 'failed') console.error('Backup before update failed:', err);
+        return { needsBackup: reason };
+      }
+    }
+    mainWindow?.webContents.send('update:backup-complete');
+
+    // Now attempt the actual download. Surface download
     // failures as their own state so we don't blame the backup step.
     try {
       await autoUpdater.downloadUpdate();
-      return true;
+      return {};
     } catch (downloadErr: any) {
       const message = downloadErr?.message || String(downloadErr) || 'Update download failed';
-      console.error('Update download FAILED (backup succeeded):', message);
+      console.error('Update download FAILED:', message);
       mainWindow?.webContents.send('update:download-failed', { message });
       throw new Error(`Download failed: ${message}`);
     }
@@ -4559,7 +4589,8 @@ function registerIpcHandlers() {
     return true;
   });
 
-  safeHandle('backup:quickBackup', async () => {
+  /** The real backup, into the folder chosen in Settings: Back Up Now, and before an update. */
+  async function backUpToFolder(method: 'quick_backup' | 'before_update'): Promise<{ filePath: string; deletedCount: number }> {
     // 1. Read designated folder
     const row = db.prepare("SELECT value FROM settings WHERE key = 'backup_folder'").get() as any;
     const backupFolder = row?.value;
@@ -4588,10 +4619,12 @@ function registerIpcHandlers() {
     const cleanup = cleanupOldBackups(backupFolder, maxKeep);
 
     // 7. Audit log
-    auditLog({ actionType: 'bulk_export_performed', entityType: 'backup', detail: { export_type: 'database', format: 'pcbackup', method: 'quick_backup', deleted_count: cleanup.deletedCount } });
+    auditLog({ actionType: 'bulk_export_performed', entityType: 'backup', detail: { export_type: 'database', format: 'pcbackup', method, deleted_count: cleanup.deletedCount } });
 
     return { filePath, deletedCount: cleanup.deletedCount };
-  });
+  }
+
+  safeHandle('backup:quickBackup', () => backUpToFolder('quick_backup'));
 
   safeHandle('backup:getDbPath', () => {
     return dbPath;
@@ -5685,7 +5718,7 @@ function registerIpcHandlers() {
     filePath: string;
     category?: string;
   }) => {
-    if (!fs.existsSync(data.filePath)) throw new Error('File not found');
+    checkDroppedFile(data.filePath);
 
     const originalName = path.basename(data.filePath);
     const ext = path.extname(data.filePath);
@@ -5749,6 +5782,22 @@ function registerIpcHandlers() {
   });
 
   const NOT_OPENABLE = 'This kind of file can\'t be opened from PocketChart.';
+
+  /** The file behind an agency or My Vault document, checked and ready to open. */
+  const openableFile = (folder: 'entity_documents' | 'vault_documents', doc: any): string => {
+    const filePath = storedFilePath(getDataPath(), folder, doc);
+    if (!isDocumentFile(filePath)) throw new Error(NOT_OPENABLE);
+    if (!fs.existsSync(filePath)) throw new Error(`File missing on disk: ${doc.original_name || doc.filename}`);
+    return filePath;
+  };
+
+  /** Dropped files skip the file picker, so the kinds it allows are checked here. */
+  const checkDroppedFile = (filePath: string): void => {
+    if (!filePath || !fs.existsSync(filePath)) throw new Error('File not found');
+    if (!isDocumentFile(filePath) || !fs.statSync(filePath).isFile()) {
+      throw new Error('PocketChart takes PDF, PNG, JPG, Word and text files.');
+    }
+  };
   safeHandle('documents:open', (_event, data: { documentId: number }) => {
     const doc = db.prepare('SELECT * FROM client_documents WHERE id = ? AND deleted_at IS NULL').get(data.documentId) as any;
     if (!doc) throw new Error('Document not found');
@@ -5805,13 +5854,13 @@ function registerIpcHandlers() {
         requireTier('pro');
         const row = db.prepare('SELECT * FROM entity_documents WHERE id = ? AND deleted_at IS NULL').get(id) as any;
         if (!row) throw new Error('Document not found');
-        return { row, name: row.original_name || row.filename, filePath: row.file_path, bytes: null, clientId: null, canEdit: true };
+        return { row, name: row.original_name || row.filename, filePath: storedFilePath(getDataPath(), 'entity_documents', row), bytes: null, clientId: null, canEdit: true };
       }
       case 'vault': {
         requireTier('pro');
         const row = db.prepare('SELECT * FROM vault_documents WHERE id = ? AND deleted_at IS NULL').get(id) as any;
         if (!row) throw new Error('Document not found');
-        return { row, name: row.original_name || row.filename, filePath: row.file_path, bytes: null, clientId: null, canEdit: true };
+        return { row, name: row.original_name || row.filename, filePath: storedFilePath(getDataPath(), 'vault_documents', row), bytes: null, clientId: null, canEdit: true };
       }
       case 'intakeTemplate': {
         const row = db.prepare('SELECT id, name, pdf_data, pdf_filename FROM intake_form_templates WHERE id = ?').get(id) as any;
@@ -8847,7 +8896,7 @@ function registerIpcHandlers() {
 
   safeHandle('entityDocuments:uploadFromPath', (_event, data: { entityId: number; filePath: string; category?: string; appointmentId?: number }) => {
     requireTier('pro');
-    if (!data.filePath || !fs.existsSync(data.filePath)) throw new Error('File not found');
+    checkDroppedFile(data.filePath);
     const sourcePath = data.filePath;
     const originalName = path.basename(sourcePath);
     const ext = path.extname(originalName);
@@ -8869,8 +8918,8 @@ function registerIpcHandlers() {
     requireTier('pro');
     const doc = db.prepare('SELECT * FROM entity_documents WHERE id = ? AND deleted_at IS NULL').get(documentId) as any;
     if (!doc) throw new Error('Document not found');
-    if (!fs.existsSync(doc.file_path)) throw new Error(`File missing on disk: ${doc.original_name || doc.filename}`);
-    const ext = path.extname(doc.file_path).toLowerCase();
+    const filePath = openableFile('entity_documents', doc);
+    const ext = path.extname(filePath).toLowerCase();
     const mime: Record<string, string> = {
       '.pdf': 'application/pdf', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
       '.doc': 'application/msword',
@@ -8879,7 +8928,7 @@ function registerIpcHandlers() {
     };
     return {
       fileName: doc.original_name || doc.filename,
-      contentBase64: fs.readFileSync(doc.file_path).toString('base64'),
+      contentBase64: fs.readFileSync(filePath).toString('base64'),
       contentType: mime[ext] || 'application/octet-stream',
     };
   });
@@ -8888,9 +8937,9 @@ function registerIpcHandlers() {
     requireTier('pro');
     const doc = db.prepare('SELECT * FROM entity_documents WHERE id = ?').get(documentId) as any;
     if (!doc) throw new Error('Document not found');
-    if (!isDocumentFile(doc.file_path)) throw new Error(NOT_OPENABLE);
-    shell.openPath(doc.file_path);
-    return doc.file_path;
+    const filePath = openableFile('entity_documents', doc);
+    shell.openPath(filePath);
+    return filePath;
   });
 
   safeHandle('entityDocuments:delete', (_event, documentId: number) => {
@@ -8965,9 +9014,9 @@ function registerIpcHandlers() {
 
   safeHandle('vault:delete', (_event, id: number) => {
     requireTier('pro');
-    const doc = db.prepare('SELECT doc_type, title FROM vault_documents WHERE id = ?').get(id) as any;
+    const doc = db.prepare('SELECT document_type, original_name FROM vault_documents WHERE id = ?').get(id) as any;
     db.prepare("UPDATE vault_documents SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?").run(id);
-    auditLog({ actionType: 'vault_document_deleted', entityType: 'vault_document', entityId: id, detail: { doc_type: doc?.doc_type, title: doc?.title } });
+    auditLog({ actionType: 'vault_document_deleted', entityType: 'vault_document', entityId: id, detail: { document_type: doc?.document_type, filename: doc?.original_name } });
     return true;
   });
 
@@ -8975,9 +9024,9 @@ function registerIpcHandlers() {
     requireTier('pro');
     const doc = db.prepare('SELECT * FROM vault_documents WHERE id = ?').get(id) as any;
     if (!doc) throw new Error('Document not found');
-    if (!isDocumentFile(doc.file_path)) throw new Error(NOT_OPENABLE);
-    shell.openPath(doc.file_path);
-    return doc.file_path;
+    const filePath = openableFile('vault_documents', doc);
+    shell.openPath(filePath);
+    return filePath;
   });
 
   safeHandle('vault:getExpiringDocuments', () => {
@@ -9011,8 +9060,9 @@ function registerIpcHandlers() {
 
     for (const docId of documentIds) {
       const doc = db.prepare('SELECT * FROM vault_documents WHERE id = ? AND deleted_at IS NULL').get(docId) as any;
-      if (doc && fs.existsSync(doc.file_path)) {
-        archive.file(doc.file_path, { name: doc.original_name || doc.filename });
+      const stored = doc && storedFilePath(getDataPath(), 'vault_documents', doc);
+      if (stored && fs.existsSync(stored)) {
+        archive.file(stored, { name: doc.original_name || doc.filename });
       }
     }
 

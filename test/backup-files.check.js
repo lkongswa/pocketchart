@@ -18,7 +18,7 @@ require.extensions['.ts'] = (module, filename) => {
   });
   module._compile(out.outputText, filename);
 };
-const { listBackupFiles, fileTarget, putBackFiles, addBackupFiles, extractBackupFiles } = require(path.join(__dirname, '..', 'src', 'main', 'backupFiles.ts'));
+const { listBackupFiles, fileTarget, putBackFiles, addBackupFiles, extractBackupFiles, storedFilePath } = require(path.join(__dirname, '..', 'src', 'main', 'backupFiles.ts'));
 
 let passed = 0;
 let failed = 0;
@@ -90,15 +90,31 @@ const read = (dir, rel) => fs.readFileSync(path.join(dir, ...rel.split('/')), 'u
 
     console.log('\nPutting files back');
     const fresh = path.join(root, 'fresh');
-    check('into an empty data folder: everything', putBackFiles(out, fresh), { added: 6, kept: 0 });
+    check('into an empty data folder: everything', putBackFiles(out, fresh), { added: 6, kept: 0, failed: 0 });
     check('the same files and contents', listBackupFiles(fresh).map((f) => `${f}=${read(fresh, f)}`), files.map((f) => `${f}=${read(data, f)}`));
     const busy = path.join(root, 'busy');
     write(busy, 'documents/3/a1.pdf', 'already here');
     write(busy, 'documents/9/new.pdf', 'uploaded after the backup');
     write(busy, 'practice_logo.jpg', 'newer logo');
-    check('into a folder in use: adds what is missing', putBackFiles(out, busy), { added: 4, kept: 2 });
+    check('into a folder in use: adds what is missing', putBackFiles(out, busy), { added: 4, kept: 2, failed: 0 });
     check('nothing there is overwritten or deleted', [read(busy, 'documents/3/a1.pdf'), read(busy, 'documents/9/new.pdf'), read(busy, 'practice_logo.jpg'), fs.existsSync(path.join(busy, 'practice_logo.png'))], ['already here', 'uploaded after the backup', 'newer logo', false]);
     check('a second restore adds nothing', putBackFiles(out, busy).added, 0);
+    const blocked = path.join(root, 'blocked');
+    write(blocked, 'documents/3', 'a file where the folder should go');
+    const partly = putBackFiles(out, blocked);
+    check('files that cannot be written are counted, and the rest still come back', [partly, read(blocked, 'vault_documents/e5.pdf')], [{ added: 4, kept: 0, failed: 2 }, 'license']);
+
+    console.log('\nFinding agency and My Vault files');
+    const oldPc = path.join(root, 'old-pc');
+    const lost = { filename: 'e5.pdf', file_path: path.join(oldPc, 'vault_documents', 'e5.pdf') };
+    check('restored on another computer: found in this data folder', storedFilePath(fresh, 'vault_documents', lost), path.join(fresh, 'vault_documents', 'e5.pdf'));
+    write(oldPc, 'vault_documents/e5.pdf', 'other copy');
+    check('this data folder wins over the old path', storedFilePath(fresh, 'vault_documents', lost), path.join(fresh, 'vault_documents', 'e5.pdf'));
+    const nowhere = path.join(root, 'empty');
+    check('not here but still at the old path: used', storedFilePath(nowhere, 'vault_documents', lost), lost.file_path);
+    write(root, 'private/e5.pdf', 'private');
+    check('a path to some other folder is not followed', storedFilePath(nowhere, 'vault_documents', { filename: 'e5.pdf', file_path: path.join(root, 'private', 'e5.pdf') }), path.join(nowhere, 'vault_documents', 'e5.pdf'));
+    check('a name with folders in it stays inside', storedFilePath(nowhere, 'vault_documents', { filename: '../../x.pdf', file_path: '' }), path.join(nowhere, 'vault_documents', 'x.pdf'));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
