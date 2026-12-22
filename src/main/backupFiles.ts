@@ -10,7 +10,13 @@ import fs from 'fs';
 import path from 'path';
 
 export const FILE_FOLDERS = ['documents', 'entity_documents', 'vault_documents'];
-const isLogo = (name: string) => /^practice_logo\.[a-z0-9]+$/i.test(name);
+const isLogo = (name: string) => /^practice_logo\.(png|jpe?g)$/i.test(name);
+
+/** The kinds of file the upload buttons accept; nothing else is put back from a backup or opened. */
+export const DOCUMENT_EXTENSIONS = ['pdf', 'png', 'jpg', 'jpeg', 'doc', 'docx', 'txt'];
+export function isDocumentFile(name: string): boolean {
+  return DOCUMENT_EXTENSIONS.includes(path.extname(String(name || '')).slice(1).toLowerCase());
+}
 
 /** Relative paths, with forward slashes, of the files a backup of `dataDir` should hold. */
 export function listBackupFiles(dataDir: string): string[] {
@@ -40,7 +46,8 @@ export function fileTarget(entryName: string, target: string): string | null {
   const name = entryName.replace(/\\/g, '/');
   const parts = name.split('/');
   if (name.endsWith('/') || /^[a-zA-Z]:/.test(name) || parts.some((p) => p === '' || p === '.' || p === '..')) return null;
-  const ours = parts.length === 1 ? isLogo(name) : FILE_FOLDERS.includes(parts[0]);
+  // Only documents of the kinds the app accepts: a hostile backup can't slip in a program to "open".
+  const ours = parts.length === 1 ? isLogo(name) : FILE_FOLDERS.includes(parts[0]) && isDocumentFile(name);
   if (!ours) return null;
   const root = path.resolve(target);
   const dest = path.resolve(root, ...parts);

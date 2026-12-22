@@ -7,6 +7,7 @@ import { DENIAL_CODES } from '../shared/denialCodes';
 // means adding a cipher-capable SQLite build; the encrypt/decrypt helpers below assume one.
 // Alias for compatibility with existing code that references SqlcipherDatabase
 const SqlcipherDatabase = Database;
+import { isDocumentFile } from './backupFiles';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
@@ -4117,7 +4118,7 @@ export function importSelectedClients(
         let missing = 0;
         for (const doc of docs) {
           const name = path.basename(String(doc.filename || ''));
-          const from = backupFilesDir && name && name === doc.filename ? path.join(backupFilesDir, 'documents', String(oldClientId), name) : '';
+          const from = backupFilesDir && name && name === doc.filename && isDocumentFile(name) ? path.join(backupFilesDir, 'documents', String(oldClientId), name) : '';
           if (from && fs.existsSync(from)) {
             const dir = path.join(getDataPath(), 'documents', String(newClientId));
             fs.mkdirSync(dir, { recursive: true });

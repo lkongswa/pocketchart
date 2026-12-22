@@ -75,6 +75,9 @@ const read = (dir, rel) => fs.readFileSync(path.join(dir, ...rel.split('/')), 'u
     for (const bad of ['../evil.pdf', 'documents/../../evil.pdf', 'documents/3/../../../evil.pdf', '/documents/x.pdf', 'C:/documents/x.pdf', 'documents//x.pdf', 'other/x.pdf', 'evil.exe', 'practice_logo.png/x', 'documents/'])
       check(`refused: ${bad}`, fileTarget(bad, t), null);
     check('a document goes in its folder', fileTarget('documents/3/a1.pdf', t), path.join(t, 'documents', '3', 'a1.pdf'));
+    for (const bad of ['documents/3/run.exe', 'vault_documents/a.bat', 'entity_documents/x.lnk', 'documents/3/a.pdf.js', 'practice_logo.svg', 'practice_logo.exe'])
+      check(`not a document kind: ${bad}`, fileTarget(bad, t), null);
+    check('upper-case kinds are fine', fileTarget('vault_documents/scan.JPG', t), path.join(t, 'vault_documents', 'scan.JPG'));
     check('Windows slashes are read as folders', fileTarget('documents\\3\\a1.pdf', t), path.join(t, 'documents', '3', 'a1.pdf'));
     const hostile = new AdmZip();
     hostile.addFile('pocketchart.db', Buffer.from('db'));

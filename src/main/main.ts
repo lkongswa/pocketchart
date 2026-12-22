@@ -13,7 +13,7 @@ import { PDFDocument as PDFLibDocument } from 'pdf-lib';
 import { v4 as uuidv4 } from 'uuid';
 import archiver from 'archiver';
 import AdmZip from 'adm-zip';
-import { addBackupFiles, extractBackupFiles, putBackFiles } from './backupFiles';
+import { addBackupFiles, extractBackupFiles, isDocumentFile, putBackFiles } from './backupFiles';
 import { autoUpdater } from 'electron-updater';
 import Stripe from 'stripe';
 import { requiresReferral as checkDirectAccess, getAllRules as getDirectAccessRules } from '../shared/directAccessRules';
@@ -5748,12 +5748,14 @@ function registerIpcHandlers() {
     ).all(data.clientId);
   });
 
+  const NOT_OPENABLE = 'This kind of file can\'t be opened from PocketChart.';
   safeHandle('documents:open', (_event, data: { documentId: number }) => {
     const doc = db.prepare('SELECT * FROM client_documents WHERE id = ? AND deleted_at IS NULL').get(data.documentId) as any;
     if (!doc) throw new Error('Document not found');
 
     const dataDir = getDataPath();
-    const filePath = path.join(dataDir, 'documents', String(doc.client_id), doc.filename);
+    const filePath = path.join(dataDir, 'documents', String(doc.client_id), path.basename(String(doc.filename || '')));
+    if (!isDocumentFile(filePath)) throw new Error(NOT_OPENABLE);
     return shell.openPath(filePath);
   });
 
@@ -8886,6 +8888,7 @@ function registerIpcHandlers() {
     requireTier('pro');
     const doc = db.prepare('SELECT * FROM entity_documents WHERE id = ?').get(documentId) as any;
     if (!doc) throw new Error('Document not found');
+    if (!isDocumentFile(doc.file_path)) throw new Error(NOT_OPENABLE);
     shell.openPath(doc.file_path);
     return doc.file_path;
   });
@@ -8972,6 +8975,7 @@ function registerIpcHandlers() {
     requireTier('pro');
     const doc = db.prepare('SELECT * FROM vault_documents WHERE id = ?').get(id) as any;
     if (!doc) throw new Error('Document not found');
+    if (!isDocumentFile(doc.file_path)) throw new Error(NOT_OPENABLE);
     shell.openPath(doc.file_path);
     return doc.file_path;
   });
