@@ -204,7 +204,13 @@ const ext = (db, uid) => db.prepare('SELECT state, appointment_id, block_id, ove
 }
 
 check('owner from Google calendar name', calendarOwner('PT@Clinic.example', []), 'pt@clinic.example');
-check('owner from most events', calendarOwner('Bookings', [{ organizerEmail: 'a@x.example' }, { organizerEmail: 'me@x.example' }, { organizerEmail: 'me@x.example' }]), 'me@x.example');
+check('owner from the Google address', calendarOwner('Work', 'https://calendar.google.com/calendar/ical/me%40clinic.example/private-abc123/basic.ics'), 'me@clinic.example');
+check('owner unknown, never guessed from events', calendarOwner('Bookings', 'https://outlook.example/owa/calendar/abc/reachcalendar.ics'), null);
+{
+  const db = freshDb();
+  const s = applyInstances(db, 1, [inst({ uid: 'u', date: '2027-01-23', time: '10:00', guests: [{ email: 'pat@mail.example', name: 'Pat' }] })], { ...OPTS, ownerEmail: null });
+  check('unknown owner: organized events wait for a look', [s.autoVisits, ext(db, 'u').state], [0, 'pending']);
+}
 
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

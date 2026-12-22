@@ -12086,7 +12086,8 @@ function registerIpcHandlers() {
     const nowMs = Date.now();
     try {
       db.prepare('UPDATE external_calendars SET last_sync_at = ? WHERE id = ?').run(new Date(nowMs).toISOString(), feed.id);
-      const text = await fetchFeed(decryptSecure(feed.url_enc));
+      const feedUrl = decryptSecure(feed.url_enc);
+      const text = await fetchFeed(feedUrl);
       const windowStartMs = nowMs - CAL_WINDOW_BACK_MS;
       const windowEndMs = nowMs + CAL_WINDOW_AHEAD_MS;
       const parsed = readIcs(text, { windowStartMs, windowEndMs });
@@ -12094,7 +12095,7 @@ function registerIpcHandlers() {
       // likely a hiccup than a wiped calendar: don't treat everything as deleted.
       const upcoming = (db.prepare("SELECT COUNT(*) FROM external_events WHERE calendar_id = ? AND state IN ('visit','event','pending') AND cancelled = 0 AND start_ms >= ?").pluck().get(feed.id, nowMs) as number) || 0;
       const complete = !(parsed.instances.length === 0 && upcoming >= 3);
-      const summary = applyInstances(db, feed.id, parsed.instances, { windowStartMs, windowEndMs, complete, nowMs, ownerEmail: calendarOwner(parsed.calendarName, parsed.instances) });
+      const summary = applyInstances(db, feed.id, parsed.instances, { windowStartMs, windowEndMs, complete, nowMs, ownerEmail: calendarOwner(parsed.calendarName, feedUrl) });
       db.prepare('UPDATE external_calendars SET last_success_at = ?, last_error = NULL, name = ? WHERE id = ?')
         .run(new Date().toISOString(), parsed.calendarName || feed.name || '', feed.id);
       if (!opts.quiet) showCalendarNotification(summary);
@@ -12187,7 +12188,7 @@ function registerIpcHandlers() {
       const r = db.prepare("INSERT INTO external_calendars (kind, name) VALUES ('ics_file', 'Imported calendar files')").run();
       cal = { id: Number(r.lastInsertRowid) };
     }
-    const summary = applyInstances(db, cal.id, parsed.instances, { windowStartMs, windowEndMs, complete: false, nowMs, ownerEmail: calendarOwner(parsed.calendarName, parsed.instances) });
+    const summary = applyInstances(db, cal.id, parsed.instances, { windowStartMs, windowEndMs, complete: false, nowMs, ownerEmail: calendarOwner(parsed.calendarName) });
     db.prepare('UPDATE external_calendars SET last_sync_at = ?, last_success_at = ? WHERE id = ?').run(new Date().toISOString(), new Date().toISOString(), cal.id);
     notifyCalendarChanged();
     return { canceled: false, fileName: path.basename(filePath), eventsFound: parsed.instances.filter((i) => !i.allDay).length, summary };

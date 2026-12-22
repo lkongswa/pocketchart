@@ -50,21 +50,27 @@ export interface ApplyOptions {
 }
 
 /**
- * Whose calendar this is. Google names a person's main calendar after their email (X-WR-CALNAME);
- * otherwise the organizer of most events is the owner (people organize their own bookings).
+ * Whose calendar this is, from what the user gave or Google wrote, never from the events themselves:
+ * Google's secret address holds the owner's email (/calendar/ical/<email>/private-…), and Google names
+ * a person's main calendar after it (X-WR-CALNAME). Unknown → null, and then every event that names
+ * an organizer waits for a look.
  */
-export function calendarOwner(calendarName: string, instances: Array<{ organizerEmail?: string }>): string | null {
+export function calendarOwner(calendarName: string, feedUrl?: string | null): string | null {
+  const isEmail = (v: string) => /^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(v);
+  const m = /\/calendar\/ical\/([^/]+)\/(?:private|public)/i.exec(feedUrl || '');
+  if (m) {
+    let fromUrl = '';
+    try { fromUrl = decodeURIComponent(m[1]).trim().toLowerCase(); } catch { /* leave empty */ }
+    if (isEmail(fromUrl)) return fromUrl;
+  }
   const named = (calendarName || '').trim().toLowerCase();
-  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(named)) return named;
-  const counts = new Map<string, number>();
-  for (const i of instances) if (i.organizerEmail) counts.set(i.organizerEmail, (counts.get(i.organizerEmail) || 0) + 1);
-  let best: string | null = null;
-  let most = 0;
-  for (const [email, n] of counts) if (n > most) { best = email; most = n; }
-  return best;
+  return isEmail(named) ? named : null;
 }
 
-/** The owner made this event (or it names no organizer, as for a plain event of one's own). */
+/**
+ * The owner made this event. One that names no organizer is a plain event of one's own: an invite
+ * from someone else always names them.
+ */
 function ownerMade(inst: { organizerEmail?: string }, ownerEmail: string | null | undefined): boolean {
   if (!inst.organizerEmail) return true;
   return !!ownerEmail && inst.organizerEmail === ownerEmail;
