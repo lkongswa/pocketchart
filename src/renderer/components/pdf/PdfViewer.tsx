@@ -424,9 +424,20 @@ export default function PdfViewer({ source: initialSource, onClose }: { source: 
     tool === 'sign' ? 'Click the signature line' : '';
 
   const title = loaded?.name || ('name' in source && source.name) || 'PDF';
+  // Not a stored document: something made to look at, print or save a copy of.
+  const preview = !source.ref;
 
   return (
-    <div className="fixed inset-0 z-[150] flex flex-col bg-[var(--color-bg)]" role="dialog" aria-label={`PDF: ${title}`} data-testid="pdf-viewer">
+    <div
+      className={preview ? 'fixed inset-0 z-[150] flex bg-black/45 p-6 pt-12' : 'contents'}
+      onPointerDown={(e) => { if (preview && e.target === e.currentTarget) requestClose(); }}
+    >
+    <div
+      className={preview
+        ? 'flex-1 min-w-0 flex flex-col bg-[var(--color-bg)] rounded-xl overflow-hidden shadow-2xl border border-[var(--color-border)]'
+        : 'fixed inset-0 z-[150] flex flex-col bg-[var(--color-bg)]'}
+      role="dialog" aria-label={`PDF: ${title}`} data-testid="pdf-viewer"
+    >
       {/* Top bar */}
       <div className="flex items-center gap-2 px-3 py-2 bg-[var(--color-surface)] border-b border-[var(--color-border)]">
         <div className="min-w-0 flex-1">
@@ -443,7 +454,7 @@ export default function PdfViewer({ source: initialSource, onClose }: { source: 
         <button type="button" className="btn-secondary btn-sm gap-1.5" onClick={print} disabled={!loaded} data-testid="pdf-print"><Printer size={15} />Print</button>
         <button type="button" className="btn-secondary btn-sm gap-1.5" onClick={saveCopy} disabled={!loaded} data-testid="pdf-save-copy"><Download size={15} />Save a copy…</button>
         <button type="button" className="btn-ghost btn-sm gap-1.5" onClick={openElsewhere} title="Open in your computer's PDF app"><ExternalLink size={15} />Open in another app</button>
-        <button type="button" className="btn-ghost btn-sm" onClick={requestClose} title="Close (Esc)" data-testid="pdf-close"><X size={18} /></button>
+        <button type="button" className="btn-primary btn-sm gap-1.5" onClick={requestClose} title="Close (Esc)" data-testid="pdf-close"><X size={16} />{preview ? 'Close Preview' : 'Close'}</button>
       </div>
 
       {/* Edit tools */}
@@ -598,6 +609,7 @@ export default function PdfViewer({ source: initialSource, onClose }: { source: 
           </div>
         </div>
       )}
+    </div>
     </div>
   );
 }

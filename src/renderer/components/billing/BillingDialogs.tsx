@@ -5,7 +5,7 @@ import { FIX_FIELD_LABEL, explainDenial } from '../../../shared/denialCodes';
 import type { ClaimAnswer, ClaimMethod } from '../../../shared/billingOverview';
 import type { CMS1500ReadinessCheck, Client, PaymentMethod } from '../../../shared/types';
 import { openPdf } from '../pdf/openPdf';
-import { errorText, money, plural, shortDay, when, type BillingRow } from './billingView';
+import { errorText, money, plural, shortDay, weekDay, when, type BillingRow } from './billingView';
 import { CodeBadges, CodeMeaning, SentBack } from './DenialCodeText';
 
 // ── Shared pieces ──
@@ -126,16 +126,23 @@ export function ClaimDialog({ rows, lastMethod, connected, test, onClose, onDone
     r.first.method || lastMethod[r.first.org.trim().toLowerCase()] || (connected ? 'edi' : 'paper')
   )));
   const [busy, setBusy] = useState(false);
+  // Visits left off a new claim, by item key. They stay under Ready for a claim.
+  const [off, setOff] = useState<string[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const onClaim = (r: BillingRow) => (saved ? r.items : r.items.filter((x) => !off.includes(x.key)));
+  const sumOf = (r: BillingRow) => Math.round(onClaim(r).reduce((t, x) => t + x.amount, 0) * 100) / 100;
 
   const go = async (send: boolean) => {
+    if (!saved && rows.every((r) => onClaim(r).length === 0)) { setError('Tick at least one visit.'); return; }
     setBusy(true);
     const made: Outgoing[] = [];
     const failed: string[] = [];
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i].first;
+      if (onClaim(rows[i]).length === 0) continue;
       try {
         const id = saved ? r.claim_id!
-          : (await window.api.claims.createFromNotes(r.client_id!, rows[i].items.map((x) => x.note_id!), methods[i])).id;
+          : (await window.api.claims.createFromNotes(r.client_id!, onClaim(rows[i]).map((x) => x.note_id!), methods[i])).id;
         made.push({ id, method: methods[i], who: r.who });
       } catch (err) { failed.push(`${r.who}: ${errorText(err)}`); }
     }
@@ -161,7 +168,23 @@ export function ClaimDialog({ rows, lastMethod, connected, test, onClose, onDone
         <div className="bv-cl" key={r.id}>
           <div>
             <strong>{r.first.who}</strong>
-            <div className="bv-sub">{r.first.org || 'No insurance on file'} · {r.items.length === 1 ? shortDay(r.first.date) : plural(r.items.length, 'visit')} · {money(r.amount)}</div>
+            <div className="bv-sub">{r.first.org || 'No insurance on file'} · {r.items.length === 1 ? shortDay(r.first.date) : plural(onClaim(r).length, 'visit')} · {money(sumOf(r))}</div>
+            {r.items.length > 1 && (
+              <div className="bv-pick" data-testid="claim-visits">
+                <div className="bv-sub">{saved ? 'This claim has these visits:' : 'These visits go on one claim. Untick any to leave off:'}</div>
+                {r.items.map((x) => (saved ? (
+                  <div key={x.key} className="v"><span>{weekDay(x.date)}</span><span>{money(x.amount)}</span></div>
+                ) : (
+                  <label key={x.key} className="v">
+                    <input
+                      type="checkbox" checked={!off.includes(x.key)}
+                      onChange={(e) => { setError(null); setOff(e.target.checked ? off.filter((k) => k !== x.key) : [...off, x.key]); }}
+                    />
+                    <span>{weekDay(x.date)}</span><span>{money(x.amount)}</span>
+                  </label>
+                )))}
+              </div>
+            )}
             {r.items.filter((x) => x.earlyForm).slice(0, 1).map((x) => (
               <div className="bv-sub bv-late" key={x.key} data-early-form>
                 A claim form was already made {when(x.earlyForm!, new Date().toLocaleDateString('en-CA'))}, before the note was signed. If you mailed it, click Cancel, then Already Sent on the Insurance tab.
@@ -173,6 +196,7 @@ export function ClaimDialog({ rows, lastMethod, connected, test, onClose, onDone
       ))}
       {!saved && <div className="bv-sub" style={{ paddingTop: 8 }}>Starts on what you used last time for that insurance.</div>}
       <SendHints methods={methods} connected={connected} test={test} />
+      <Problem text={error} />
     </Dialog>
   );
 }
@@ -236,6 +260,88 @@ export function FixDenialDialog({ row, connected, test, onClose, onDone }: {
       <label className="f">How to resend it<MethodSelect value={method} onChange={setMethod} label="How to resend it" /></label>
       <SendHints methods={[method]} connected={connected} test={test} />
       <Problem text={error} />
+    </Dialog>
+  );
+}
+
+/** Something didn't work. Stays up until it is closed, so it can be read. */
+export function ProblemDialog({ text, onClose }: { text: string; onClose: () => void }) {
+  const payerId = /payer id/i.test(text);
+  return (
+    <Dialog title="That didn’t go through" onClose={onClose} footer={<button type="button" className="bv-btn pri" onClick={onClose}>Close</button>}>
+      <div className="bv-problem" role="alert" data-testid="billing-problem">{text.split(/(?<=[.!?])\s+(?=[A-Z])/).map((line, n) => <p key={n}>{line}</p>)}</div>
+      {payerId && <p className="bv-sub">The Payer ID is in the chart: Edit Client, in the insurance section, next to the insurance name. To find the right ID, use Settings, then Clearinghouse, “Look up a Payer ID”. Nothing was sent.</p>}
+    </Dialog>
+  );
+}
+
+/** Everything known about one claim: its visits, what has happened to it, and what the insurance said. */
+export function ClaimDetailsDialog({ row, today, actions, onOpenVisit, onClose }: {
+  row: BillingRow; today: string; actions: React.ReactNode; onOpenVisit: (noteId: number) => void; onClose: () => void;
+}) {
+  const i = row.first;
+  const [claim, setClaim] = useState<any>(null);
+  useEffect(() => {
+    if (!i.claim_id) return;
+    window.api.claims.get(i.claim_id).then(setClaim).catch(() => { /* the row's own facts still show */ });
+  }, [i.claim_id]);
+  const lines: any[] = claim?.lines || [];
+  const [formError, setFormError] = useState<string | null>(null);
+  // The form as it would print today. Looking at it sends nothing and changes nothing.
+  const viewForm = async () => {
+    setFormError(null);
+    try {
+      const pdf = await window.api.claims.printForms([i.claim_id!]);
+      // This window sits above everything, so it closes to let the form show.
+      onClose();
+      openPdf({ base64: pdf.base64Pdf, name: pdf.filename });
+    } catch (err) { setFormError(errorText(err)); }
+  };
+  const answered = i.stage === 'paid';
+  const byLine = lines.some((l) => l.paid_amount > 0 || l.patient_responsibility > 0);
+  const charge = claim ? claim.total_charge : row.amount;
+  return (
+    <Dialog title={i.claim_number ? `Claim ${i.claim_number}` : 'Claim'} onClose={onClose} footer={<><Cancel onClose={onClose} label="Close" />{i.claim_id && <button type="button" className="bv-btn" onClick={viewForm}>View Claim Form</button>}{actions}</>}>
+      <p className="bv-sub">
+        {i.org}{i.method ? ` · ${i.method === 'edi' ? 'Electronic' : 'Paper'}` : ''} · {plural(row.visits, 'visit')} · {money(charge)} charged
+        {claim?.payer_claim_number ? ` · their number ${claim.payer_claim_number}` : ''}
+      </p>
+      {answered && claim && (
+        <div className="bv-three">
+          <div><span className="bv-sub">Insurance paid</span><b>{money(claim.paid_amount || 0)}</b></div>
+          <div><span className="bv-sub">Patient owes</span><b>{money(claim.patient_responsibility || 0)}</b></div>
+          <div><span className="bv-sub">Written off</span><b>{money(Math.max(0, Math.round((claim.total_charge - (claim.paid_amount || 0) - (claim.patient_responsibility || 0)) * 100) / 100))}</b></div>
+        </div>
+      )}
+      {(i.codes || i.reason) && (
+        <div className="bv-box">
+          <CodeBadges text={i.codes} />
+          <CodeMeaning text={i.codes} />
+          {i.reason && <SentBack reason={i.reason} />}
+        </div>
+      )}
+      <Problem text={formError} />
+      <h3 className="bv-h3">Visits on this claim</h3>
+      {i.stage === 'send' && <p className="bv-sub">Not sent yet. Click a date to open that visit’s note and change it; you come back here when you close the note.</p>}
+      {(lines.length > 0 ? lines : row.items.map((x) => ({ id: x.key, note_id: x.note_id, service_date: x.date, cpt_code: '', charge_amount: x.amount }))).map((l) => (
+        <div key={l.id} className="bv-cl">
+          <span>
+            {l.note_id
+              ? <button type="button" className="bv-lnk" onClick={() => onOpenVisit(l.note_id)}>{shortDay(l.service_date)}</button>
+              : <b>{shortDay(l.service_date)}</b>}
+            <span className="bv-sub"> {l.cpt_code}{l.units > 1 ? ` × ${l.units}` : ''}</span>
+          </span>
+          <span className="bv-sub">
+            {money(l.charge_amount)} charged{answered && byLine ? ` · ${money(l.paid_amount || 0)} paid${l.patient_responsibility ? ` · ${money(l.patient_responsibility)} patient` : ''}` : ''}
+          </span>
+        </div>
+      ))}
+      {(i.steps || []).length > 0 && <>
+        <h3 className="bv-h3">What has happened</h3>
+        {(i.steps || []).map((st, n) => (
+          <div key={n} className="bv-cl"><span>{st.what}</span><span className="bv-sub">{when(st.at, today)}</span></div>
+        ))}
+      </>}
     </Dialog>
   );
 }

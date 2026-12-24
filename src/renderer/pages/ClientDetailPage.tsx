@@ -116,7 +116,9 @@ import { buildCertTimeline, doctorName, type CertSpan } from '../../shared/certP
 import { evalSteps } from '../components/CertSteps';
 import { recertStage } from '../components/RecertTrack';
 import { PrivatePayTag } from '../components/WhoPaysField';
-import { hasInsuranceOnFile, isPrivatePayException } from '../../shared/billingOptions';
+import { effectivePayer, hasInsuranceOnFile, isPrivatePayException } from '../../shared/billingOptions';
+import BillingHome from '../components/billing/BillingHome';
+import { useTier } from '../hooks/useTier';
 import { openPdf, isPdfFile } from '../components/pdf/openPdf';
 import { uploadDroppedFiles } from '../utils/droppedFiles';
 
@@ -408,6 +410,16 @@ const ClientDetailPage: React.FC = () => {
   const [billedNoteIds, setBilledNoteIds] = useState<Set<number>>(new Set());
   // Ready to invoice: every unbilled session (signed note / draft note / calendar-only), one list.
   const [readySessions, setReadySessions] = useState<UnbilledSession[]>([]);
+  // Insurance claims on the chart (the Billing screen's insurance list, for this patient only).
+  const { hasFeature } = useTier();
+  const [claimQuery, setClaimQuery] = useState(() => new URLSearchParams());
+  const claimGo = useCallback((changes: Record<string, string | null>) => {
+    setClaimQuery((prev) => {
+      const next = new URLSearchParams(prev);
+      for (const [k, v] of Object.entries(changes)) { if (v === null) next.delete(k); else next.set(k, v); }
+      return next;
+    });
+  }, []);
   useEffect(() => {
     if (!clientId) return;
     window.api.billing.unbilledSessions(clientId).then((r) => setReadySessions(r.sessions || [])).catch(() => setReadySessions([]));
@@ -446,7 +458,7 @@ const ClientDetailPage: React.FC = () => {
   type ClientTab = 'clinical' | 'billing' | 'documents';
   const [, setSavedTab] = useLocalPreference<ClientTab>('client-detail-tab', 'clinical');
   const [activeTab, setActiveTab] = useState<ClientTab>(
-    routeState.defaultTab || 'clinical'
+    routeState.defaultTab || (new URLSearchParams(location.search).get('tab') === 'billing' ? 'billing' : 'clinical')
   );
   const handleTabChange = (tab: ClientTab) => {
     setActiveTab(tab);
@@ -1416,6 +1428,11 @@ const ClientDetailPage: React.FC = () => {
     }
   };
 
+  // An insured patient's visits go on a claim (the Insurance claims section), not an invoice.
+  // Only visits set to private pay are left to invoice.
+  const insuredChart = !!client && hasInsuranceOnFile(client) && hasFeature('insurance_billing');
+  const readyToInvoice = insuredChart ? readySessions.filter((s) => effectivePayer(s.payer_type, true) !== 'insurance') : readySessions;
+
   const READY_TAG: Record<UnbilledSession['source'], { label: string; cls: string }> = {
     signed:   { label: 'note',     cls: 'bg-emerald-50 text-emerald-700' },
     draft:    { label: 'draft',    cls: 'bg-amber-50 text-amber-700' },
@@ -1571,7 +1588,8 @@ const ClientDetailPage: React.FC = () => {
       {/* Click the top of the card to show/hide the sessions on this invoice */}
       <button type="button" className="w-full text-left" onClick={() => toggleInvoiceSessions(invoice.id)}>
         <div className="flex items-center justify-between gap-2">
-          <div className="font-medium text-xs text-[var(--color-text)]">{formatDate(invoice.invoice_date)}</div>
+          {/* Named for the visit, not the day the invoice was made: that is the date people look for. */}
+          <div className="font-medium text-xs text-[var(--color-text)]">{span || formatDate(invoice.invoice_date)}</div>
           {isPartial ? (
             <div className="text-xs font-semibold shrink-0 text-amber-700" title={`${formatCurrency(paidAmt)} of ${formatCurrency(invoice.total_amount)} paid`}>
               {formatCurrency(due)} due
@@ -1594,7 +1612,7 @@ const ClientDetailPage: React.FC = () => {
           <div className="flex items-center gap-1 mt-0.5 text-[10.5px] text-[var(--color-text-secondary)]">
             {expanded ? <ChevronDown size={11} className="shrink-0" /> : <ChevronRight size={11} className="shrink-0" />}
             <span className="truncate">
-              {span ? `Service ${span}` : 'Sessions'}
+              {span ? `Invoiced ${formatDate(invoice.invoice_date)}` : 'Sessions'}
               {count > 0 && ` · ${count} session${count !== 1 ? 's' : ''}`}
               {isPartial && invoiceItemsCache[invoice.id] && owedCount > 0 && ` · ${owedCount} unpaid`}
             </span>
@@ -2469,6 +2487,28 @@ const ClientDetailPage: React.FC = () => {
         </ProFeatureGate>
       )}
 
+      {/* ══════════ INSURANCE CLAIMS ══════════ */}
+      {insuredChart && (
+        <StoryBar icon={<FileText size={16} />} title="Insurance claims" stats={[]} defaultExpanded>
+          <div className="bv p-3" style={{ paddingBottom: 12, maxWidth: 'none' }} data-testid="chart-claims">
+            <BillingHome
+              tab="insurance"
+              clientId={clientId}
+              params={claimQuery}
+              go={claimGo}
+              practice={practice}
+              fees={feeSchedule}
+              stripeConnected={false}
+              reloadKey={invoices.length + billedNoteIds.size}
+              guard={guardAction}
+              onToast={(message) => setBillingToast(message)}
+              onChanged={() => loadData({ background: true })}
+              onOpenInvoice={() => {}}
+            />
+          </div>
+        </StoryBar>
+      )}
+
       {/* ══════════ DISCOUNTS & PACKAGES ══════════ */}
       <StoryBar
         icon={<Receipt size={16} />}
@@ -2622,19 +2662,21 @@ const ClientDetailPage: React.FC = () => {
             {/* Ready to invoice — every unbilled session: signed notes, drafts, calendar-only */}
             <div className="min-w-[160px] flex-1 bg-gray-50 border border-[var(--color-border)] rounded-lg p-1.5">
               <div className="pipe-head a">
-                Ready to invoice <span className="ml-auto">{readySessions.length}</span>
+                Ready to invoice <span className="ml-auto">{readyToInvoice.length}</span>
               </div>
-              {readySessions.length > 1 && (
+              {readyToInvoice.length > 1 && (
                 <button
                   className="w-full mb-1.5 px-2 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700"
                   onClick={() => { if (guardAction()) setShowInvoiceModal(true); }}
                 >
-                  Invoice all {readySessions.length} sessions →
+                  Invoice all {readyToInvoice.length} sessions →
                 </button>
               )}
-              {readySessions.length === 0 ? (
-                <div className="flex items-center justify-center py-4 text-[var(--color-text-tertiary)] opacity-40" title="Every session is billed"><CheckCircle size={20} /></div>
-              ) : <div className="max-h-72 overflow-y-auto">{readySessions.map(renderReadyCard)}</div>}
+              {readyToInvoice.length === 0 ? (
+                insuredChart && readySessions.length > 0
+                  ? <div className="text-[11px] text-[var(--color-text-tertiary)] px-1 py-2">Insurance visits are under Insurance claims, above.</div>
+                  : <div className="flex items-center justify-center py-4 text-[var(--color-text-tertiary)] opacity-40" title="Every session is billed"><CheckCircle size={20} /></div>
+              ) : <div className="max-h-72 overflow-y-auto">{readyToInvoice.map(renderReadyCard)}</div>}
             </div>
 
             {/* Awaiting payment — unpaid invoices */}

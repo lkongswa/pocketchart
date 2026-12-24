@@ -27,6 +27,7 @@ import type { Physician } from '../../shared/types';
 import { PLACE_OF_SERVICE_OPTIONS, parseModifiers } from '../../shared/billingOptions';
 import { therapyModifierFor } from '../../shared/claimChecks';
 import ModifierChips from './ModifierChips';
+import PayerIdSuggestions from './PayerIdSuggestions';
 
 // Auto-capitalize names: "john doe" → "John Doe", handles hyphens/apostrophes
 const titleCase = (str: string): string =>
@@ -962,9 +963,13 @@ const ClientFormModal: React.FC<ClientFormModalProps> = ({
                   className="input"
                   value={form.insurance_payer_id}
                   onChange={handleChange}
-                  placeholder="EDI Payer ID"
+                  placeholder="Like 01192"
+                  autoComplete="off"
                 />
-                <p className="text-xs text-[var(--color-text-tertiary)] mt-1">For electronic claims</p>
+                <PayerIdSuggestions
+                  payerName={form.insurance_payer || ''} payerId={form.insurance_payer_id || ''} state={form.state || ''}
+                  onPick={(p) => setForm((f) => ({ ...f, insurance_payer_id: p.payerId }))}
+                />
               </div>
               <div>
                 <label className="label" htmlFor="insurance_member_id">Member ID</label>

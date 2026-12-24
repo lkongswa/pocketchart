@@ -27,20 +27,24 @@ interface Props {
   /** The row to point out: the one just worked on. */
   isMarked: (row: BillingRow) => boolean;
   tools: React.ReactNode;
+  /** One patient's rows on their chart: no search, no empty steps, and rows named by visit, not patient. */
+  compact?: boolean;
 }
 
 const FIRST = 25; // rows shown before "Show all"
 const CYCLE: Record<string, string> = { weekly: 'Weekly', biweekly: 'Every 2 weeks', monthly: 'Monthly' };
 const WAY = { edi: 'Electronic', paper: 'Paper' };
 
-export default function PayerTab({ lane, data, state, onChange, actions, sectionAction, problemOf, onOpenRow, isMarked, tools }: Props) {
+export default function PayerTab({ lane, data, state, onChange, actions, sectionAction, problemOf, onOpenRow, isMarked, tools, compact }: Props) {
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState<Set<BillingStage>>(new Set());
   useEffect(() => { setQuery(''); setOpen(new Set()); }, [lane]);
   const { steps: only, month, sort } = state;
   const thisMonth = monthKey(data.today);
   const steps = STEPS[lane];
-  const title = (k: BillingStage) => (k !== 'paid' ? steps.find((s) => s[0] === k)![1] : month ? `Paid for ${monthName(month)} visits` : `Paid in ${monthName(thisMonth)}`);
+  const title = (k: BillingStage) => (k !== 'paid' ? steps.find((s) => s[0] === k)![1] : month ? `Paid for ${monthName(month)} visits` : compact ? 'Paid' : `Paid in ${monthName(thisMonth)}`);
+  /** What a row is called: the patient, or on the patient's own chart, how many visits it is. */
+  const nameOf = (r: BillingRow, fallback: string) => (compact ? (r.visits === 1 ? 'Visit' : plural(r.visits, 'visit')) : r.first.who || fallback);
 
   // Each step's rows. A claim or invoice with any visit in the chosen month stays whole, because it is paid as a whole.
   const rows = useMemo(() => {
@@ -50,12 +54,12 @@ export default function PayerTab({ lane, data, state, onChange, actions, section
     for (const [k] of steps) {
       const items = data.items.filter((i) => i.lane === lane && i.stage === k).sort((a, b) => a.date.localeCompare(b.date));
       out[k] = toRows(items)
-        .filter((r) => (k === 'paid' && !month ? monthKey(r.first.paidOn || r.first.since) === thisMonth : !month || r.items.some((i) => i.month === month)))
+        .filter((r) => (k === 'paid' && !month ? compact || monthKey(r.first.paidOn || r.first.since) === thisMonth : !month || r.items.some((i) => i.month === month)))
         .filter((r) => !q || r.items.some((i) => `${i.who} ${i.org} ${i.invoice_number || ''} ${i.claim_number || ''}`.toLowerCase().includes(q)))
         .sort((a, b) => dir * ((a.first.since || a.first.date).localeCompare(b.first.since || b.first.date) || a.first.who.localeCompare(b.first.who)));
     }
     return out;
-  }, [data.items, lane, steps, month, sort, query, thisMonth]);
+  }, [data.items, lane, steps, month, sort, query, thisMonth, compact]);
 
   const sumOf = (k: BillingStage) => rows[k].reduce((t, r) => t + r.amount, 0);
   const peak = Math.max(...steps.map(([k]) => sumOf(k)), 1);
@@ -95,7 +99,7 @@ export default function PayerTab({ lane, data, state, onChange, actions, section
             {weekDay(date)}{date.slice(0, 4) !== data.today.slice(0, 4) && `, ${date.slice(0, 4)}`}
             {old >= 14 && <span className="bv-late"> {old} days ago</span>}
           </div>
-          {rs.map((r) => row(r, r.first.who || 'Patient', [r.first.org, r.first.label, r.first.alreadyBilled && 'already billed'].filter(Boolean).join(' · ')))}
+          {rs.map((r) => row(r, nameOf(r, 'Patient'), [r.first.org, r.first.label, r.first.alreadyBilled && 'already billed'].filter(Boolean).join(' · ')))}
         </div>
       );
     });
@@ -140,7 +144,7 @@ export default function PayerTab({ lane, data, state, onChange, actions, section
   const denied = (list: BillingRow[]) => list.map((r) => (
     <div className={`bv-denied ${isMarked(r) ? 'marked' : ''}`} key={r.id} data-testid="billing-row">
       <div>
-        <button type="button" className="bv-name" onClick={() => onOpenRow(r)}>{r.first.who}</button>{' '}
+        <button type="button" className="bv-name" onClick={() => onOpenRow(r)}>{nameOf(r, '')}</button>{' '}
         <span className="bv-sub">{r.first.org} · {visitsIn(r)} · {money(r.amount)} · sent {late(age(r.first, data.today))}</span>
         <div style={{ marginTop: 6 }}><CodeBadges text={r.first.codes} /></div>
         <CodeMeaning text={r.first.codes} />
@@ -191,7 +195,7 @@ export default function PayerTab({ lane, data, state, onChange, actions, section
           : k === 'note' || k === 'sign' ? paperwork(list)
             : k === 'deny' ? denied(list)
               : lane === 'con' && k !== 'paid' ? contracts(k, list)
-                : list.map((r) => row(r, (lane === 'con' ? r.first.org : r.first.who) || 'Invoice', detail(k, r)))}
+                : list.map((r) => row(r, lane === 'con' ? r.first.org || 'Invoice' : nameOf(r, 'Invoice'), detail(k, r)))}
         {list.length < all.length && (
           <button type="button" className="bv-more" onClick={() => setOpen(new Set([...open, k]))}>Show all {all.length}</button>
         )}
@@ -211,14 +215,14 @@ export default function PayerTab({ lane, data, state, onChange, actions, section
                 <b>{dollars(n)}</b>
                 <i className={`c-${familyOf(k)}`} style={{ height: n > 0 ? Math.max(4, (n / peak) * 44) : 0 }} />
               </div>
-              <span>{k === 'paid' ? (month ? `Paid for ${monthShort(month)}` : `Paid in ${monthShort(thisMonth)}`) : label}</span>
+              <span>{k === 'paid' ? (month ? `Paid for ${monthShort(month)}` : compact ? 'Paid' : `Paid in ${monthShort(thisMonth)}`) : label}</span>
             </button>
           );
         })}
       </section>
 
       <div className="bv-bar">
-        <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={lane === 'con' ? 'Find an agency or patient' : 'Find a patient'} aria-label="Search" />
+        {!compact && <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={lane === 'con' ? 'Find an agency or patient' : 'Find a patient'} aria-label="Search" />}
         <select value={month || ''} onChange={(e) => onChange({ month: e.target.value || null })} aria-label="Month">
           <option value="">All months</option>
           {months.map((m) => <option key={m} value={m}>{monthYear(m)}</option>)}
@@ -237,8 +241,11 @@ export default function PayerTab({ lane, data, state, onChange, actions, section
         </div>
       )}
 
+      {compact && steps.every(([k]) => rows[k].length === 0) && (
+        <div className="bv-clear">{month || only ? 'Nothing here for what is showing.' : 'No insurance visits yet. A visit shows up here once it is on the calendar or has a note.'}</div>
+      )}
       {BLOCKS[lane].map(([name, ks]) => {
-        const inBlock = ks.filter(visible);
+        const inBlock = ks.filter(visible).filter((k) => !compact || rows[k].length > 0);
         return inBlock.length > 0 && <section className="bv-block" key={name}><h2>{name}</h2>{inBlock.map(section)}</section>;
       })}
     </div>
