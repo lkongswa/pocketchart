@@ -129,7 +129,10 @@ export class ClaimMDProvider implements ClearinghouseProvider {
       const one = await this.call('era835', this.form({ eraid: id }));
       if (!one.ok) throw new Error(one.message);
       const data = named(one.root, 'data')[0];
-      reports.push({ id, file: (data ? data.text : one.root.text) || '' });
+      const file = ((data ? data.text : one.root.text) || '').trim();
+      // Reading on past an empty one would lose it for good.
+      if (!file) throw new Error(`Claim.MD sent payment report ${id} with nothing in it. Try again later.`);
+      reports.push({ id, file });
     }
     return { lastId: reports.length > 0 ? reports[reports.length - 1].id : after || '0', reports };
   }

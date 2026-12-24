@@ -657,6 +657,7 @@ export function PaymentReportsDialog({ onOpenClaim, onClose }: { onOpenClaim: (c
                       ? <button type="button" className="bv-lnk" onClick={() => onOpenClaim(c.clientId!)}>Open chart</button>
                       : <span className="bv-sub">Not made in PocketChart</span>}
                   </div>
+                  {c.mismatch && <p className="bv-box">{c.mismatch} PocketChart did not change the claim. Check it by hand with Update Status.</p>}
                   {!c.claimId && <p className="bv-sub">This claim was sent from another program. Record this payment there; PocketChart changed nothing.</p>}
                   <ReportReading reading={c.reading} claim={c.claim} />
                 </div>

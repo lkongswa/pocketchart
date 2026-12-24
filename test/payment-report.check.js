@@ -119,6 +119,8 @@ const DENIED = wrap([
     adjustment_amount REAL DEFAULT 0, paid_at TEXT, denied_at TEXT, rejection_codes TEXT DEFAULT '[]', rejection_reasons TEXT DEFAULT '[]', payer_claim_number TEXT, patient_invoice_id INTEGER,
     payment_report TEXT, updated_at TEXT, deleted_at TEXT);
     CREATE TABLE invoices (id INTEGER PRIMARY KEY, status TEXT, deleted_at TEXT);
+    CREATE TABLE clients (id INTEGER PRIMARY KEY, first_name TEXT, last_name TEXT);
+    INSERT INTO clients VALUES (8, 'Zed', 'Tester'), (9, 'Ann', 'Other');
     CREATE TABLE payment_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, era_id TEXT UNIQUE, payer TEXT, check_number TEXT, pay_date TEXT, total REAL, content TEXT, received_at TEXT);`);
   db.transaction = (work) => work; // node:sqlite has no transaction helper; these calls don't need one
   const put = (id, number, status, total) => db.prepare('INSERT INTO claims (id, client_id, claim_number, status, total_charge) VALUES (?, 8, ?, ?, ?)').run(id, number, status, total);
@@ -147,6 +149,35 @@ const DENIED = wrap([
   db.exec("INSERT INTO invoices (id, status) VALUES (1, 'sent'); UPDATE claims SET patient_invoice_id = 1 WHERE id = 5");
   const invoiced = applyPaymentReports(db, [{ id: '951', file: PAID.replace(/PC-2026-0002/g, 'PC-2026-0005') }]);
   check('a claim whose patient is already invoiced is left alone (number matched in any case)', [invoiced.left.length, now(5)[0]], [1, 'submitted']);
+
+  console.log('\nWhen the report and the claim disagree');
+  const as = (number) => PAID.replace(/PC-2026-0002/g, number);
+  put(6, 'PC-2026-0006', 'submitted', 375);
+  const wrongTotal = applyPaymentReports(db, [{ id: '960', file: as('PC-2026-0006') }]);
+  check('a different amount charged is not marked', [wrongTotal.paid.length, wrongTotal.left.length, now(6)[0]], [0, 1, 'submitted']);
+  check('and it says why', /is for a \$400\.00 claim, and this claim is \$375\.00/.test(wrongTotal.left[0].headline), true);
+
+  put(7, 'PC-2026-0007', 'submitted', 400);
+  db.prepare('UPDATE claims SET client_id = 9 WHERE id = 7').run();
+  const wrongName = applyPaymentReports(db, [{ id: '961', file: as('PC-2026-0007') }]);
+  check('another patient’s name is not marked', [wrongName.left.length, now(7)[0], db.prepare('SELECT payer_claim_number FROM claims WHERE id = 7').get().payer_claim_number], [1, 'submitted', null]);
+
+  put(10, 'PC-2026-0010', 'submitted', 400);
+  put(11, 'PC-2026-0010', 'submitted', 400);
+  const twice = applyPaymentReports(db, [{ id: '962', file: as('PC-2026-0010') }]);
+  check('two claims with one number: neither is touched', [twice.paid.length, twice.left.length, twice.others, now(10)[0], now(11)[0]], [0, 0, 2, 'submitted', 'submitted']);
+
+  put(12, 'PC-2026-0012', 'submitted', 400);
+  const tooMuch = applyPaymentReports(db, [{ id: '963', file: as('PC-2026-0012').replace('*400*243.84*62.21*', '*400*343.84*62.21*') }]);
+  check('paid plus the patient’s share over the claim is not marked', [tooMuch.left.length, now(12)[0]], [1, 'submitted']);
+
+  const before = db.prepare('SELECT COUNT(*) AS n FROM payment_reports').get().n;
+  check('an unreadable file stops the check', (() => { try { applyPaymentReports(db, [{ id: '964', file: 'not a report' }]); return 'read'; } catch (e) { return /964/.test(e.message); } })(), true);
+  check('and is not kept as read', db.prepare('SELECT COUNT(*) AS n FROM payment_reports').get().n, before);
+
+  globalThis.fetch = async (url) => new Response(String(url).includes('/eralist/') ? '<result><era eraid="970" /></result>' : '<result eraid="970"><data></data></result>');
+  check('an empty file from Claim.MD is a failure, not "nothing new"', await md.getPaymentReports('0').then(() => 'ok', (e) => /970/.test(e.message)), true);
+  globalThis.fetch = realFetch;
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

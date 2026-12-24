@@ -252,7 +252,22 @@ export interface PaymentReportResult {
 export function claimForReport(db: any, c: RemitClaim): any {
   const number = c.claimNumber.trim();
   if (!number) return null;
-  return db.prepare('SELECT * FROM claims WHERE deleted_at IS NULL AND UPPER(claim_number) = UPPER(?)').get(number) || null;
+  const found = db.prepare('SELECT * FROM claims WHERE deleted_at IS NULL AND UPPER(claim_number) = UPPER(?)').all(number) as any[];
+  // Two claims with one number: no telling which is meant, so neither is touched.
+  return found.length === 1 ? found[0] : null;
+}
+
+/**
+ * Why a report can't be trusted to mark this claim by itself ('' when it can): the number matched,
+ * but the amount charged or the patient's name is not what PocketChart sent.
+ */
+export function reportMismatch(db: any, claim: any, c: RemitClaim): string {
+  const total = Number(claim.total_charge) || 0;
+  if (Math.abs(total - c.charged) > 0.005) return `The report is for a $${c.charged.toFixed(2)} claim, and this claim is $${total.toFixed(2)}.`;
+  const client = db.prepare('SELECT last_name FROM clients WHERE id = ?').get(claim.client_id) as any;
+  const last = String(client?.last_name || '').trim().toUpperCase();
+  if (last && c.patientName && !c.patientName.toUpperCase().includes(last)) return 'The patient’s name on the report is not this patient’s.';
+  return '';
 }
 
 /**
@@ -265,6 +280,8 @@ export function applyPaymentReports(db: any, reports: Array<{ id: string; file: 
   for (const report of reports) {
     if (db.prepare('SELECT 1 AS x FROM payment_reports WHERE era_id = ?').get(report.id)) continue;
     const remits = parse835(report.file);
+    // Kept as read only when it really was. Stopping here means the next check asks for it again.
+    if (remits.length === 0) throw new Error(`Payment report ${report.id} from Claim.MD came back empty or unreadable, so nothing was changed. Open it in Claim.MD, and send a problem report if it looks fine there.`);
     const first = remits[0];
     db.prepare('INSERT INTO payment_reports (era_id, payer, check_number, pay_date, total, content) VALUES (?, ?, ?, ?, ?, ?)')
       .run(report.id, first?.payer || '', first?.checkNumber || '', first?.payDate || '', cents(remits.reduce((t, r) => t + r.total, 0)), report.file);
@@ -275,11 +292,18 @@ export function applyPaymentReports(db: any, reports: Array<{ id: string; file: 
         if (!claim) { out.others += 1; continue; }
         const reading = readClaim(c, remit.payer);
         const kept: ClaimReport = { payer: remit.payer, checkNumber: remit.checkNumber, payDate: remit.payDate, method: remit.method, claim: c };
-        db.prepare('UPDATE claims SET payment_report = ?, payer_claim_number = COALESCE(NULLIF(?, \'\'), payer_claim_number), updated_at = CURRENT_TIMESTAMP WHERE id = ?')
-          .run(JSON.stringify(kept), c.payerClaimNumber, claim.id);
-        const said = (row: any): ReportedClaim => ({ claim: row, paid: reading.paid, patientOwes: reading.patientOwes, headline: reading.headline });
+        db.prepare('UPDATE claims SET payment_report = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(JSON.stringify(kept), claim.id);
+        const said = (row: any, why = ''): ReportedClaim => ({ claim: row, paid: reading.paid, patientOwes: reading.patientOwes, headline: [why, reading.headline].filter(Boolean).join(' ') });
         const waiting = ['submitted', 'acknowledged', 'pending'].includes(claim.status);
-        if (!waiting || reading.outcome === 'reversed' || liveInvoice(db, claim.patient_invoice_id)) { out.left.push(said(getClaim(db, claim.id))); continue; }
+        const total = Number(claim.total_charge) || 0;
+        // The same rule as typing it in: paid plus the patient's share can't be more than the claim.
+        const mismatch = reportMismatch(db, claim, c)
+          || (reading.outcome === 'paid' && cents(Math.max(0, reading.paid) + Math.max(0, reading.patientOwes)) > total ? 'The report adds up to more than the claim.' : '');
+        if (!waiting || mismatch || reading.outcome === 'reversed' || liveInvoice(db, claim.patient_invoice_id)) {
+          out.left.push(said(getClaim(db, claim.id), mismatch && `${mismatch} Check it by hand with Update Status.`));
+          continue;
+        }
+        if (c.payerClaimNumber) db.prepare('UPDATE claims SET payer_claim_number = ? WHERE id = ?').run(c.payerClaimNumber, claim.id);
         const when = remit.payDate ? `${remit.payDate}T12:00:00.000Z` : new Date().toISOString();
         if (reading.outcome === 'denied') {
           const codes = parseDenialCodes(reading.codes).map((t) => t.label);
@@ -287,7 +311,6 @@ export function applyPaymentReports(db: any, reports: Array<{ id: string; file: 
             .run(when, JSON.stringify(codes), codes.length > 0 ? '[]' : JSON.stringify([reading.headline]), claim.id);
           out.denied.push(said(getClaim(db, claim.id)));
         } else {
-          const total = Number(claim.total_charge) || 0;
           const paid = cents(Math.max(0, reading.paid));
           const patient = cents(Math.max(0, reading.patientOwes));
           db.prepare("UPDATE claims SET status = 'paid', paid_amount = ?, patient_responsibility = ?, adjustment_amount = ?, paid_at = ?, denied_at = NULL, rejection_codes = '[]', rejection_reasons = '[]', updated_at = CURRENT_TIMESTAMP WHERE id = ?")

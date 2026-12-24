@@ -152,6 +152,6 @@ export interface PaymentReportView {
   id: number; payer: string; checkNumber: string; payDate: string; total: number; receivedAt: string;
   payments: Array<{
     payer: string; checkNumber: string; payDate: string; method: string; total: number;
-    claims: Array<{ claim: import('./paymentReport').RemitClaim; reading: import('./paymentReport').ClaimReading; claimId: number | null; clientId: number | null; who: string }>;
+    claims: Array<{ claim: import('./paymentReport').RemitClaim; reading: import('./paymentReport').ClaimReading; /** Why the report may not be about this claim ('' when it agrees). */ mismatch: string; claimId: number | null; clientId: number | null; who: string }>;
   }>;
 }

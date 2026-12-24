@@ -40,7 +40,7 @@ import { applyClaimNews,
   SQL_NOTE_CLAIM_COLUMNS, SQL_NOTE_ON_CLAIM_FORM, SQL_NOTE_ON_LIVE_CLAIM, SQL_NOTE_SIGNED, answerClaim, claimNoteIds, createClaim, fixDeniedClaim, invoicePatientShare, markClaimSent, refreshClaim, trackClaimForm, undoClaim,
 } from './billingClaims';
 import type { ClaimAnswer, ClaimMethod } from '../shared/billingOverview';
-import { applyPaymentReports, claimForReport, type PaymentReportResult, type ReportedClaim } from './billingClaims';
+import { applyPaymentReports, claimForReport, reportMismatch, type PaymentReportResult, type ReportedClaim } from './billingClaims';
 import { parse835, readClaim } from '../shared/paymentReport';
 import type { DenialFixField } from '../shared/denialCodes';
 import { recalcInvoiceStatus, suggestMatches as suggestPaymentMatches, applyMatches as applyPaymentMatches, planOldestFirst, applyOldestFirst } from './paymentMatching';
@@ -7860,6 +7860,7 @@ function registerIpcHandlers() {
       reports = await clearinghouseRouter.collectPaymentReports(db, (news) => applyPaymentReports(db, news.reports));
     } catch (err: any) { reportProblem = String(err?.message || err); }
     for (const r of [...reports.paid, ...reports.denied]) claimLog('claim_status_set', r.claim, { status: r.claim.status, paid: r.claim.paid_amount, patient: r.claim.patient_responsibility, from: 'payment_report' });
+    for (const r of reports.left) claimLog('claim_payment_report_attached', r.claim, { status: r.claim.status, outcome: 'left', from: 'payment_report' });
     const who = (clientId: number) => { const c = db.prepare('SELECT first_name, last_name FROM clients WHERE id = ?').get(clientId) as any; return c ? `${c.first_name} ${c.last_name}`.trim() : ''; };
     const told = (list: ReportedClaim[]) => list.map((r) => ({ who: who(r.claim.client_id), claimNumber: r.claim.claim_number || '', headline: r.headline, paid: r.paid, patientOwes: r.patientOwes }));
     return {
@@ -7885,7 +7886,7 @@ function registerIpcHandlers() {
       claims: remit.claims.map((c) => {
         const mine = claimForReport(db, c);
         const client = mine && db.prepare('SELECT first_name, last_name FROM clients WHERE id = ?').get(mine.client_id) as any;
-        return { claim: c, reading: readClaim(c, remit.payer), claimId: mine?.id || null, clientId: mine?.client_id || null, who: client ? `${client.first_name} ${client.last_name}`.trim() : '' };
+        return { claim: c, reading: readClaim(c, remit.payer), mismatch: mine ? reportMismatch(db, mine, c) : '', claimId: mine?.id || null, clientId: mine?.client_id || null, who: client ? `${client.first_name} ${client.last_name}`.trim() : '' };
       }),
     }));
     return { id: row.id, payer: row.payer, checkNumber: row.check_number, payDate: row.pay_date, total: row.total, receivedAt: row.received_at, payments };
