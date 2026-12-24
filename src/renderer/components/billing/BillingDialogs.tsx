@@ -4,6 +4,8 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { FIX_FIELD_LABEL, explainDenial } from '../../../shared/denialCodes';
 import type { ClaimAnswer, ClaimMethod } from '../../../shared/billingOverview';
 import type { CMS1500ReadinessCheck, Client, PaymentMethod } from '../../../shared/types';
+import { paymentMethodWords, type ClaimReading, type RemitClaim } from '../../../shared/paymentReport';
+import type { PaymentReportRow, PaymentReportView } from '../../../shared/billingOverview';
 import { openPdf } from '../pdf/openPdf';
 import { errorText, money, plural, shortDay, weekDay, when, type BillingRow } from './billingView';
 import { CodeBadges, CodeMeaning, SentBack } from './DenialCodeText';
@@ -265,11 +267,11 @@ export function FixDenialDialog({ row, connected, test, onClose, onDone }: {
 }
 
 /** Something didn't work. Stays up until it is closed, so it can be read. */
-export function ProblemDialog({ text, onClose }: { text: string; onClose: () => void }) {
-  const payerId = /payer id/i.test(text);
+export function ProblemDialog({ text, onClose, title }: { text: string; onClose: () => void; title?: string }) {
+  const payerId = !title && /payer id/i.test(text);
   return (
-    <Dialog title="That didn’t go through" onClose={onClose} footer={<button type="button" className="bv-btn pri" onClick={onClose}>Close</button>}>
-      <div className="bv-problem" role="alert" data-testid="billing-problem">{text.split(/(?<=[.!?])\s+(?=[A-Z])/).map((line, n) => <p key={n}>{line}</p>)}</div>
+    <Dialog title={title || 'That didn’t go through'} onClose={onClose} footer={<button type="button" className="bv-btn pri" onClick={onClose}>Close</button>}>
+      <div className="bv-problem" role="alert" data-testid={title ? 'billing-news' : 'billing-problem'}>{(text.includes('\n') ? text.split('\n') : text.split(/(?<=[.!?])\s+(?=[A-Z])/)).filter(Boolean).map((line, n) => <p key={n}>{line}</p>)}</div>
       {payerId && <p className="bv-sub">The Payer ID is in the chart: Edit Client, in the insurance section, next to the insurance name. To find the right ID, use Settings, then Clearinghouse, “Look up a Payer ID”. Nothing was sent.</p>}
     </Dialog>
   );
@@ -320,6 +322,10 @@ export function ClaimDetailsDialog({ row, today, actions, onOpenVisit, onClose }
           {i.reason && <SentBack reason={i.reason} />}
         </div>
       )}
+      {claim?.report && <>
+        <h3 className="bv-h3">What {claim.report.payer || i.org || 'the insurance'} said</h3>
+        <ReportReading reading={claim.report.reading} claim={claim.report.claim} payDate={claim.report.payDate} method={claim.report.method} checkNumber={claim.report.checkNumber} />
+      </>}
       <Problem text={formError} />
       <h3 className="bv-h3">Visits on this claim</h3>
       {i.stage === 'send' && <p className="bv-sub">Not sent yet. Click a date to open that visit’s note and change it; you come back here when you close the note.</p>}
@@ -562,6 +568,120 @@ export function FixClaimDialog({ row, problems, onClose, onDone, onAnyway }: {
         );
       })}
       <label className="bv-anyway"><input type="checkbox" checked={anyway} onChange={(e) => setAnyway(e.target.checked)} /> I’ve checked this and want to make the claim anyway.</label>
+      <Problem text={error} />
+    </Dialog>
+  );
+}
+
+// ── Payment reports ──
+
+/** One claim's part of a payment report, in plain words: what happened, the money, why, and what to do. */
+export function ReportReading({ reading, claim, payDate, method, checkNumber }: {
+  reading: ClaimReading; claim: RemitClaim; payDate?: string; method?: string; checkNumber?: string;
+}) {
+  const bad = reading.outcome !== 'paid';
+  return (
+    <div className="bv-report" data-testid="report-reading" data-outcome={reading.outcome}>
+      <p className={`bv-report-head${bad ? ' bad' : ''}`}>{reading.headline}</p>
+      {payDate && reading.outcome === 'paid' && reading.paid > 0 && (
+        <p className="bv-sub">{shortDay(payDate)}, {paymentMethodWords(method || '')}{checkNumber ? ` · payment number ${checkNumber}` : ''}</p>
+      )}
+      {reading.outcome === 'paid' && (
+        <div className="bv-three">
+          <div><span className="bv-sub">Insurance paid</span><b>{money(reading.paid)}</b></div>
+          <div><span className="bv-sub">Patient owes</span><b>{money(reading.patientOwes)}</b></div>
+          <div><span className="bv-sub">Written off</span><b>{money(reading.writtenOff)}</b></div>
+        </div>
+      )}
+      {reading.steps.length > 0 && (
+        <div className={bad ? 'bv-box' : 'bv-todo'}>
+          <b>What to do</b>
+          <ol>{reading.steps.map((st, n) => <li key={n}>{st.text}</li>)}</ol>
+        </div>
+      )}
+      {reading.steps.length === 0 && reading.outcome === 'paid' && <p className="bv-todo"><b>Nothing to do.</b> This claim is finished.</p>}
+      {reading.reasons.length > 0 && <>
+        <div className="bv-sub bv-report-h">Why</div>
+        {reading.reasons.map((r) => <div key={r.label} className="bv-why"><span className="bv-code">{r.label}</span><span>{r.meaning}</span></div>)}
+      </>}
+      {reading.patientParts.length > 0 && <>
+        <div className="bv-sub bv-report-h">Why the patient owes {money(reading.patientOwes)}</div>
+        {reading.patientParts.map((p) => <div key={p.label} className="bv-why"><span className="bv-code">{money(p.amount)}</span><span><b>{p.label}.</b> {p.note}</span></div>)}
+      </>}
+      {reading.reductions.length > 0 && <>
+        <div className="bv-sub bv-report-h">Why {money(reading.writtenOff)} is written off (nothing to fix)</div>
+        {reading.reductions.map((p) => <div key={p.label} className="bv-why"><span className="bv-code">{money(p.amount)}</span><span>{p.note} <span className="bv-sub">({p.label})</span></span></div>)}
+      </>}
+      {reading.notices.map((n) => <p key={n} className="bv-sub">{n}</p>)}
+      {claim.lines.length > 0 && <>
+        <div className="bv-sub bv-report-h">Line by line</div>
+        {claim.lines.map((l, n) => (
+          <div key={n} className="bv-cl">
+            <span><b>{l.date ? shortDay(l.date) : ''}</b> <span className="bv-sub">{l.code}{l.modifiers.length ? ` ${l.modifiers.join(' ')}` : ''}</span></span>
+            <span className="bv-sub">{money(l.charged)} charged{l.allowed != null ? ` · ${money(l.allowed)} allowed` : ''} · {money(l.paid)} paid</span>
+          </div>
+        ))}
+      </>}
+    </div>
+  );
+}
+
+/** Every payment report kept so far. Opening one shows each claim on it, PocketChart's or not. */
+export function PaymentReportsDialog({ onOpenClaim, onClose }: { onOpenClaim: (clientId: number) => void; onClose: () => void }) {
+  const [rows, setRows] = useState<PaymentReportRow[] | null>(null);
+  const [view, setView] = useState<PaymentReportView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { window.api.claims.paymentReports().then(setRows).catch((err: unknown) => setError(errorText(err))); }, []);
+  const show = (id: number) => { setError(null); window.api.claims.paymentReport(id).then(setView).catch((err: unknown) => setError(errorText(err))); };
+
+  if (view) {
+    return (
+      <Dialog
+        title={`Payment Report · ${view.payer || 'Insurance'}`} onClose={onClose}
+        footer={<><button type="button" className="bv-btn" onClick={() => setView(null)}>Back to All Reports</button><button type="button" className="bv-btn pri" onClick={onClose}>Close</button></>}
+      >
+        <div data-testid="payment-report">
+          {view.payments.map((p, n) => (
+            <div key={n}>
+              <p className="bv-sub">
+                {p.payDate ? shortDay(p.payDate) : ''} · {money(p.total)} {paymentMethodWords(p.method)}{p.checkNumber ? ` · payment number ${p.checkNumber}` : ''} · {plural(p.claims.length, 'claim')}
+              </p>
+              {p.claims.map((c, k) => (
+                <div key={k} className="bv-report-claim">
+                  <div className="bv-cl">
+                    <span>
+                      <b>{c.who || c.claim.patientName || 'Patient'}</b>
+                      <span className="bv-sub"> · {c.claim.from ? shortDay(c.claim.from) : ''}{c.claim.to && c.claim.to !== c.claim.from ? ` to ${shortDay(c.claim.to)}` : ''} · claim {c.claim.claimNumber || 'with no number'}</span>
+                    </span>
+                    {c.clientId
+                      ? <button type="button" className="bv-lnk" onClick={() => onOpenClaim(c.clientId!)}>Open chart</button>
+                      : <span className="bv-sub">Not made in PocketChart</span>}
+                  </div>
+                  {!c.claimId && <p className="bv-sub">This claim was sent from another program. Record this payment there; PocketChart changed nothing.</p>}
+                  <ReportReading reading={c.reading} claim={c.claim} />
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+        <Problem text={error} />
+      </Dialog>
+    );
+  }
+  return (
+    <Dialog title="Payment Reports" onClose={onClose} footer={<button type="button" className="bv-btn pri" onClick={onClose}>Close</button>}>
+      <p className="bv-sub">What each insurance paid, as they reported it. New ones arrive when you click Check Claim Status.</p>
+      <div data-testid="payment-reports">
+        {rows && rows.length === 0 && (
+          <p style={{ marginTop: 10 }}>No payment reports yet. They start arriving once your insurance sends its reports to Claim.MD (in Claim.MD, under Prov. Enrollment, sign up for ERA).</p>
+        )}
+        {(rows || []).map((r) => (
+          <div key={r.id} className="bv-cl">
+            <span><button type="button" className="bv-lnk" onClick={() => show(r.id)}>{r.pay_date ? shortDay(r.pay_date) : when(r.received_at, new Date().toLocaleDateString('en-CA'))}</button> <span className="bv-sub">{r.payer}{r.check_number ? ` · payment number ${r.check_number}` : ''}</span></span>
+            <b>{money(r.total)}</b>
+          </div>
+        ))}
+      </div>
       <Problem text={error} />
     </Dialog>
   );

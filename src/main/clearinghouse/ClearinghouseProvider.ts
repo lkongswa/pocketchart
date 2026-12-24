@@ -31,6 +31,12 @@ export interface ClaimAnswerNews {
   }>;
 }
 
+/** Payment reports (835 files) that arrived after `lastId`, oldest first. */
+export interface PaymentReportNews {
+  lastId: string;
+  reports: Array<{ id: string; file: string }>;
+}
+
 /** A coverage check: the answer, or why there is none. refused: the plan or clearinghouse said no (worth keeping in the log). */
 export type CoverageAnswer = { answered: true; root: XmlNode } | { answered: false; refused: boolean; message: string };
 
@@ -43,5 +49,6 @@ export interface ClearinghouseProvider {
   findPayers(name: string): Promise<PayerInfo[]>;
   submitClaim(file: string, claimNumber: string): Promise<ClaimSubmissionResult>;
   getAnswers(after: string): Promise<ClaimAnswerNews>;
+  getPaymentReports(after: string): Promise<PaymentReportNews>;
   checkCoverage(fields: Record<string, string>): Promise<CoverageAnswer>;
 }

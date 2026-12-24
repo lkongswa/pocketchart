@@ -1088,6 +1088,16 @@ html[data-theme="dark"] .bv, html[data-theme="dark"] .bv-dialog {
 .bv-three b { font-size: 1.05rem; }
 .bv-problem { font-size: 0.95rem; font-weight: 600; margin-top: 8px; }
 .bv-problem p + p { margin-top: 6px; }
+.bv-report { margin-top: 8px; }
+.bv-report-head { font-size: 1rem; font-weight: 700; }
+.bv-report-head.bad { color: var(--bv-deny, #b42318); }
+.bv-report-h { margin-top: 12px; font-weight: 700; text-transform: none; }
+.bv-todo { background: var(--bv-month); border-radius: 10px; padding: 11px 14px; margin-top: 10px; }
+.bv-todo ol, .bv-box ol { margin: 6px 0 0 18px; list-style: decimal; }
+.bv-todo li, .bv-box li { margin-top: 4px; }
+.bv-why { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 10px; padding: 5px 0; align-items: baseline; }
+.bv-code { font-weight: 700; font-variant-numeric: tabular-nums; }
+.bv-report-claim { border-top: 2px solid var(--bv-line); margin-top: 14px; padding-top: 4px; }
 .bv-pick { margin-top: 8px; }
 .bv-pick .v { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 9px; align-items: center; padding: 5px 0; font-weight: 600; cursor: pointer; }
 .bv-pick div.v { grid-template-columns: minmax(0, 1fr) auto; cursor: default; }

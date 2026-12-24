@@ -2674,7 +2674,9 @@ export interface PocketChartAPI {
     saveFiles: (claimIds: number[]) => Promise<number[]>;
     markSent: (claimIds: number[], method: import('./billingOverview').ClaimMethod) => Promise<boolean>;
     submitElectronic: (claimId: number) => Promise<{ success: boolean; message: string }>;
-    checkAnswers: () => Promise<{ accepted: number; rejected: number }>;
+    checkAnswers: () => Promise<import('./billingOverview').ClaimCheckResult>;
+    paymentReports: () => Promise<import('./billingOverview').PaymentReportRow[]>;
+    paymentReport: (id: number) => Promise<import('./billingOverview').PaymentReportView>;
     answer: (claimId: number, answer: import('./billingOverview').ClaimAnswer) => Promise<Claim>;
     fixDenied: (claimId: number, fix: { field?: import('./denialCodes').DenialFixField; value?: string }) => Promise<Claim>;
     undo: (claimId: number) => Promise<boolean>;

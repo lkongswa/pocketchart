@@ -125,3 +125,33 @@ export function contractInvoiceDue(entity: { billing_cycle?: string | null; bill
   }
   return null;
 }
+
+// ── Payment reports ──
+
+/** One claim a check of the clearinghouse changed, for the "what came back" window. */
+export interface ReportedClaimLine { who: string; claimNumber: string; headline: string; paid: number; patientOwes: number }
+
+export interface ClaimCheckResult {
+  accepted: number;
+  rejected: number;
+  /** Payment reports that arrived. */
+  reports: number;
+  paid: ReportedClaimLine[];
+  denied: ReportedClaimLine[];
+  /** Reported on, but left as they were. */
+  left: ReportedClaimLine[];
+  /** Claims on the reports that PocketChart didn't make. */
+  others: number;
+  /** Why the payment reports could not be read this time (the status check still counted). */
+  reportProblem: string;
+}
+
+export interface PaymentReportRow { id: number; payer: string; check_number: string; pay_date: string; total: number; received_at: string }
+
+export interface PaymentReportView {
+  id: number; payer: string; checkNumber: string; payDate: string; total: number; receivedAt: string;
+  payments: Array<{
+    payer: string; checkNumber: string; payDate: string; method: string; total: number;
+    claims: Array<{ claim: import('./paymentReport').RemitClaim; reading: import('./paymentReport').ClaimReading; claimId: number | null; clientId: number | null; who: string }>;
+  }>;
+}

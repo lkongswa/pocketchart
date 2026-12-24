@@ -40,6 +40,8 @@ import { applyClaimNews,
   SQL_NOTE_CLAIM_COLUMNS, SQL_NOTE_ON_CLAIM_FORM, SQL_NOTE_ON_LIVE_CLAIM, SQL_NOTE_SIGNED, answerClaim, claimNoteIds, createClaim, fixDeniedClaim, invoicePatientShare, markClaimSent, refreshClaim, trackClaimForm, undoClaim,
 } from './billingClaims';
 import type { ClaimAnswer, ClaimMethod } from '../shared/billingOverview';
+import { applyPaymentReports, claimForReport, type PaymentReportResult, type ReportedClaim } from './billingClaims';
+import { parse835, readClaim } from '../shared/paymentReport';
 import type { DenialFixField } from '../shared/denialCodes';
 import { recalcInvoiceStatus, suggestMatches as suggestPaymentMatches, applyMatches as applyPaymentMatches, planOldestFirst, applyOldestFirst } from './paymentMatching';
 import type { NoteRow, EvalRow, PatientInfo, EntityInfo, GoalInfo } from './notePdfGenerator';
@@ -7611,6 +7613,12 @@ function registerIpcHandlers() {
     `).get(id) as any;
     if (!claim) throw new Error('Claim not found');
     const lines = db.prepare('SELECT * FROM claim_lines WHERE claim_id = ? ORDER BY line_number').all(id);
+    // This claim's part of its payment report, with what it means.
+    try {
+      const kept = claim.payment_report ? JSON.parse(claim.payment_report) : null;
+      claim.report = kept ? { ...kept, reading: readClaim(kept.claim, kept.payer) } : null;
+    } catch { claim.report = null; }
+    delete claim.payment_report;
     return { ...claim, lines };
   });
 
@@ -7845,7 +7853,42 @@ function registerIpcHandlers() {
     requireTier('pro');
     const changed = await clearinghouseRouter.collectAnswers(db, (news) => applyClaimNews(db, news.claims));
     for (const c of [...changed.accepted, ...changed.rejected]) claimLog('claim_status_set', c, { status: c.status, from: 'clearinghouse' });
-    return { accepted: changed.accepted.length, rejected: changed.rejected.length };
+    // Payment reports come from a separate list. If that list can't be read, the status check still counts.
+    let reports: PaymentReportResult = { paid: [], denied: [], left: [], others: 0, reports: 0 };
+    let reportProblem = '';
+    try {
+      reports = await clearinghouseRouter.collectPaymentReports(db, (news) => applyPaymentReports(db, news.reports));
+    } catch (err: any) { reportProblem = String(err?.message || err); }
+    for (const r of [...reports.paid, ...reports.denied]) claimLog('claim_status_set', r.claim, { status: r.claim.status, paid: r.claim.paid_amount, patient: r.claim.patient_responsibility, from: 'payment_report' });
+    const who = (clientId: number) => { const c = db.prepare('SELECT first_name, last_name FROM clients WHERE id = ?').get(clientId) as any; return c ? `${c.first_name} ${c.last_name}`.trim() : ''; };
+    const told = (list: ReportedClaim[]) => list.map((r) => ({ who: who(r.claim.client_id), claimNumber: r.claim.claim_number || '', headline: r.headline, paid: r.paid, patientOwes: r.patientOwes }));
+    return {
+      accepted: changed.accepted.length, rejected: changed.rejected.length,
+      reports: reports.reports, paid: told(reports.paid), denied: told(reports.denied), left: told(reports.left), others: reports.others, reportProblem,
+    };
+  });
+
+  // The payment reports kept so far, newest first.
+  safeHandle('claims:paymentReports', () => {
+    requireTier('pro');
+    return db.prepare('SELECT id, payer, check_number, pay_date, total, received_at FROM payment_reports ORDER BY id DESC LIMIT 200').all();
+  });
+
+  // One report, claim by claim, in plain words. A claim PocketChart didn't make is listed too, so it can be posted by hand elsewhere.
+  safeHandle('claims:paymentReport', (_event, id: number) => {
+    requireTier('pro');
+    const row = db.prepare('SELECT * FROM payment_reports WHERE id = ?').get(id) as any;
+    if (!row) throw new Error('That payment report is no longer here.');
+    auditLog({ actionType: 'payment_report_viewed', entityType: 'payment_report', entityId: id, detail: { checkNumber: row.check_number } });
+    const payments = parse835(row.content).map((remit) => ({
+      payer: remit.payer, checkNumber: remit.checkNumber, payDate: remit.payDate, method: remit.method, total: remit.total,
+      claims: remit.claims.map((c) => {
+        const mine = claimForReport(db, c);
+        const client = mine && db.prepare('SELECT first_name, last_name FROM clients WHERE id = ?').get(mine.client_id) as any;
+        return { claim: c, reading: readClaim(c, remit.payer), claimId: mine?.id || null, clientId: mine?.client_id || null, who: client ? `${client.first_name} ${client.last_name}`.trim() : '' };
+      }),
+    }));
+    return { id: row.id, payer: row.payer, checkNumber: row.check_number, payDate: row.pay_date, total: row.total, receivedAt: row.received_at, payments };
   });
 
   safeHandle('claims:answer', (_event, claimId: number, answer: ClaimAnswer) => {

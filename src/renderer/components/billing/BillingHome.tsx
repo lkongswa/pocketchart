@@ -12,7 +12,7 @@ import type { CMS1500ReadinessCheck, FeeScheduleEntry, Invoice, Practice } from 
 import { computeClaimReadiness, useClaimSigner } from '../../hooks/useClaimReadiness';
 import { useLocalPreference } from '../../hooks/useLocalPreference';
 import BulkInvoiceSendModal from '../BulkInvoiceSendModal';
-import { ClaimDetailsDialog, ClaimDialog, ProblemDialog, ClaimStatusDialog, FixClaimDialog, FixDenialDialog, LookUpCodeDialog, RecordPaymentDialog } from './BillingDialogs';
+import { ClaimDetailsDialog, ClaimDialog, ProblemDialog, PaymentReportsDialog, ClaimStatusDialog, FixClaimDialog, FixDenialDialog, LookUpCodeDialog, RecordPaymentDialog } from './BillingDialogs';
 import { stageTitle, type Landed } from './backToBilling';
 import PayerTab, { type LaneState } from './PayerTab';
 import ChartClaimsList from './ChartClaimsList';
@@ -137,6 +137,9 @@ export default function BillingHome({ tab, params, go, practice, fees, stripeCon
   const notesOf = (rows: BillingRow[]) => rows.flatMap((r) => r.items.map((i) => i.note_id)).filter((id): id is number => !!id);
   // Something that didn't work stays on screen until it is closed. Good news is a passing message.
   const [problem, setProblem] = useState<string | null>(null);
+  // News worth reading slowly (what the insurance said): stays up until it is closed.
+  const [news, setNews] = useState<string | null>(null);
+  const [showReports, setShowReports] = useState(false);
   const say = (message: string, bad?: boolean) => { if (bad) setProblem(message); else onToast(message); };
   const done = (message: string, bad?: boolean) => {
     if (open && 'row' in open) setMarked(notesOf([open.row]));
@@ -147,9 +150,19 @@ export default function BillingHome({ tab, params, go, practice, fees, stripeCon
     onChanged();
   };
   const checkAnswers = () => run(async () => {
-    const { accepted, rejected } = await window.api.claims.checkAnswers();
-    if (accepted + rejected === 0) return 'Nothing new from Claim.MD.';
-    return [accepted > 0 && `${plural(accepted, 'claim')} accepted.`, rejected > 0 && `${plural(rejected, 'claim')} sent back. See Denied.`].filter(Boolean).join(' ');
+    const r = await window.api.claims.checkAnswers();
+    const { accepted, rejected } = r;
+    const lines = [
+      accepted > 0 && `${plural(accepted, 'claim')} accepted by the insurance. Now processing; payment usually follows in about two weeks.`,
+      rejected > 0 && `${plural(rejected, 'claim')} sent back. Each one is marked Denied, with Fix and Resend.`,
+      ...r.paid.map((c) => `${c.who}, ${c.claimNumber}: ${c.headline} Now marked Paid.`),
+      ...r.denied.map((c) => `${c.who}, ${c.claimNumber}: ${c.headline} Now marked Denied. Click its date to see why and what to do.`),
+      ...r.left.map((c) => `${c.who}, ${c.claimNumber}: a payment report arrived, and the claim was left as it is. ${c.headline}`),
+      r.others > 0 && `${plural(r.others, 'payment')} on the reports ${r.others === 1 ? 'is' : 'are'} for claims not made in PocketChart. Open Payment Reports to see ${r.others === 1 ? 'it' : 'them'}.`,
+      r.reportProblem && `Payment reports could not be read this time. ${r.reportProblem}`,
+    ].filter(Boolean) as string[];
+    setNews(lines.length > 0 ? lines.join('\n') : 'Nothing new from Claim.MD since the last check.');
+    if (r.paid.length + r.denied.length + r.left.length > 0) { load(); onChanged(); }
   });
   const run = async (work: () => Promise<string | void>, rows: BillingRow[] = []) => {
     if (busy) return;
@@ -381,7 +394,8 @@ export default function BillingHome({ tab, params, go, practice, fees, stripeCon
     const steps = STEPS[lane].map(([k]) => k).filter((k) => asked.includes(k));
     const state: LaneState = { steps: steps.length > 0 ? steps : null, month, sort: param('sort') === 'new' ? 'new' : 'old' };
     const tools = lane === 'ins' ? <>
-          {data.clearinghouseConnected && <button type="button" className="bv-btn" disabled={busy} onClick={checkAnswers}>Check for Answers</button>}
+          {data.clearinghouseConnected && <button type="button" className="bv-btn" disabled={busy} onClick={checkAnswers}>Check Claim Status</button>}
+          {data.clearinghouseConnected && <button type="button" className="bv-btn" onClick={() => setShowReports(true)}>Payment Reports</button>}
           <button type="button" className="bv-btn" onClick={() => setOpen({ kind: 'lookup' })}>Look Up a Code</button>
         </> : null;
     const openVisit = (i: { note_id: number | null; eval_id: number | null }) => {
@@ -401,7 +415,8 @@ export default function BillingHome({ tab, params, go, practice, fees, stripeCon
           go({ step: s.steps?.join(',') || null, month: s.month, sort: s.sort === 'new' ? 'new' : null }, true);
         }}
         tools={lane === 'ins' ? <>
-          {data.clearinghouseConnected && <button type="button" className="bv-btn" disabled={busy} onClick={checkAnswers}>Check for Answers</button>}
+          {data.clearinghouseConnected && <button type="button" className="bv-btn" disabled={busy} onClick={checkAnswers}>Check Claim Status</button>}
+          {data.clearinghouseConnected && <button type="button" className="bv-btn" onClick={() => setShowReports(true)}>Payment Reports</button>}
           <button type="button" className="bv-btn" onClick={() => setOpen({ kind: 'lookup' })}>Look Up a Code</button>
           {!clientId && <button type="button" className="bv-btn" onClick={() => go({ tab: 'cms1500' })}>Claim Preview</button>}
         </> : lane === 'pp' ? <button type="button" className="bv-btn" onClick={() => go({ tab: 'stripe' })}>Stripe Payments</button> : null}
@@ -453,6 +468,8 @@ export default function BillingHome({ tab, params, go, practice, fees, stripeCon
         />
       )}
       {problem && <ProblemDialog text={problem} onClose={() => setProblem(null)} />}
+      {news && <ProblemDialog title="Claim Status" text={news} onClose={() => setNews(null)} />}
+      {showReports && <PaymentReportsDialog onClose={() => setShowReports(false)} onOpenClaim={(id) => { setShowReports(false); navigate(`/clients/${id}?tab=billing`); }} />}
       {open?.kind === 'lookup' && <LookUpCodeDialog onClose={() => setOpen(null)} />}
       {open?.kind === 'email' && <BulkInvoiceSendModal invoices={open.invoices} onClose={() => done('')} onSent={(sent) => { if (sent.length > 0) onToast(`${plural(sent.length, 'invoice')} sent (${money(open.invoices.filter((v) => sent.some((x) => x.id === v.id)).reduce((t, v) => t + v.total_amount, 0))}).`); }} />}
     </>

@@ -3056,6 +3056,27 @@ function runMigrations(): void {
         if (!columnExists('authorizations', 'approved_by')) db.exec("ALTER TABLE authorizations ADD COLUMN approved_by TEXT DEFAULT ''");
       },
     },
+    {
+      version: 94,
+      description: 'Payment reports (ERA) read from the clearinghouse',
+      up: () => {
+        // content: the 835 file as it came. A report can pay claims PocketChart never made, so it is kept whole.
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS payment_reports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            era_id TEXT UNIQUE,
+            payer TEXT DEFAULT '',
+            check_number TEXT DEFAULT '',
+            pay_date TEXT DEFAULT '',
+            total REAL DEFAULT 0,
+            content TEXT DEFAULT '',
+            received_at DATETIME DEFAULT CURRENT_TIMESTAMP
+          )
+        `);
+        // payment_report: JSON ClaimReport (src/shared/paymentReport.ts), this claim's part of its newest report.
+        if (!columnExists('claims', 'payment_report')) db.exec('ALTER TABLE claims ADD COLUMN payment_report TEXT DEFAULT NULL');
+      },
+    },
   ];
 
   const pendingMigrations = migrations.filter((m) => m.version > currentVersion);
