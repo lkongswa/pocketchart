@@ -298,6 +298,13 @@ const ClientDetailPage: React.FC = () => {
   const [dropNote, setDropNote] = useState('');
   // Filled-in intake forms just dropped whose answers are waiting to be checked, one at a time.
   const [intakeReviews, setIntakeReviews] = useState<FiledDrop[]>([]);
+  // The chart on screen right now. A drop that finishes after you move to another chart must not touch it.
+  const shownClientRef = useRef(clientId);
+  shownClientRef.current = clientId;
+  // What a drop left behind belongs to the chart it was dropped on.
+  useEffect(() => { setIntakeReviews([]); setDropNote(''); setDropProblem(''); }, [clientId]);
+  // Only ever the review of a file filed in this chart.
+  const intakeReview = intakeReviews.find((r) => r.document.client_id === clientId) || null;
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
   const [editingInvoice, setEditingInvoice] = useState<(Invoice & { items: any[] }) | null>(null);
   // Billing pipeline cards: which invoice is expanded to show its sessions + lazily loaded line items
@@ -986,11 +993,15 @@ const ClientDetailPage: React.FC = () => {
     const files = e.dataTransfer.files;
     if (!files || files.length === 0) return;
 
-    const { filed, problem } = await dropIntoChart(files, clientId);
+    const droppedOn = clientId;
+    const { filed, problem } = await dropIntoChart(files, droppedOn);
+    // Moved to another chart while it was filing: the files are in the first chart, and nothing here changes.
+    if (shownClientRef.current !== droppedOn) return;
     setDropProblem(problem);
 
     try {
-      const docsData = await window.api.documents.list({ clientId });
+      const docsData = await window.api.documents.list({ clientId: droppedOn });
+      if (shownClientRef.current !== droppedOn) return;
       setDocuments(docsData);
     } catch {}
     if (filed.length === 0) return;
@@ -1009,23 +1020,33 @@ const ClientDetailPage: React.FC = () => {
       setDropNote(`Added ${filed.length} files: ${[...counts].map(([label, n]) => `${n} ${label}`).join(', ')}.`);
     }
 
-    const toCheck = filed.filter((f) => f.answers.length > 0);
+    const toCheck = filed.filter((f) => f.answers.length > 0 && f.document.client_id === droppedOn);
     if (toCheck.length > 0) setIntakeReviews((prev) => [...prev, ...toCheck]);
   };
 
   /** Save the ticked intake answers to the chart, then move on to the next form waiting (if any). */
   const handleSaveIntakeAnswers = async (picked: IntakeAnswer[]) => {
-    if (!client) return;
+    const review = intakeReview;
+    // The answers go to the patient whose form it is, and only while that chart is the one open.
+    if (!client || !review || review.document.client_id !== client.id || client.id !== clientId) {
+      setIntakeReviews([]);
+      setDropProblem('Those answers were not saved: the intake form belongs to a different chart. Drop the form on the right chart to try again.');
+      return;
+    }
+    const forClient = client.id;
     const changes: Record<string, string | null> = {};
     for (const a of picked) changes[a.column] = a.value;
     // A new payer or physician name must not keep the old one's ID numbers.
     if ('insurance_payer' in changes) changes.insurance_payer_id = '';
     if ('referring_physician' in changes) { changes.referring_npi = ''; changes.referring_fax = ''; changes.referring_physician_id = null; }
-    const latest = await window.api.clients.get(client.id).catch(() => client);
-    const updated = await window.api.clients.update(client.id, { ...(latest || client), ...changes } as Client);
+    const latest = await window.api.clients.get(forClient).catch(() => client);
+    if (latest && latest.id !== forClient) return;
+    const updated = await window.api.clients.update(forClient, { ...(latest || client), ...changes } as Client);
+    // Moved to another chart while it saved: the save went to the right patient; leave this screen alone.
+    if (shownClientRef.current !== forClient) return;
     setClient(updated);
     setDropNote(`Saved ${picked.length} ${picked.length === 1 ? 'answer' : 'answers'} from the intake form to the chart.`);
-    setIntakeReviews((prev) => prev.slice(1));
+    setIntakeReviews((prev) => prev.filter((r) => r !== review));
   };
 
   // --- Billing Handlers ---
@@ -1767,14 +1788,14 @@ const ClientDetailPage: React.FC = () => {
         </div>
       )}
 
-      {intakeReviews.length > 0 && (
+      {intakeReview && (
         <IntakeAnswersModal
-          key={intakeReviews[0].document.id}
-          fileName={intakeReviews[0].name}
+          key={intakeReview.document.id}
+          fileName={intakeReview.name}
           clientName={`${client.first_name} ${client.last_name}`.trim()}
-          answers={intakeReviews[0].answers}
+          answers={intakeReview.answers}
           onSave={handleSaveIntakeAnswers}
-          onClose={() => setIntakeReviews((prev) => prev.slice(1))}
+          onClose={() => setIntakeReviews((prev) => prev.filter((r) => r !== intakeReview))}
         />
       )}
 
