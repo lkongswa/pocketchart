@@ -118,7 +118,9 @@ import { recertStage } from '../components/RecertTrack';
 import { PrivatePayTag } from '../components/WhoPaysField';
 import { hasInsuranceOnFile, isPrivatePayException } from '../../shared/billingOptions';
 import { openPdf, isPdfFile } from '../components/pdf/openPdf';
-import { uploadDroppedFiles } from '../utils/droppedFiles';
+import { dropIntoChart, type FiledDrop } from '../utils/droppedFiles';
+import IntakeAnswersModal from '../components/IntakeAnswersModal';
+import type { IntakeAnswer } from '../../shared/documentSort';
 
 // --- Badge helpers ---
 
@@ -293,6 +295,9 @@ const ClientDetailPage: React.FC = () => {
   const [checkingPaymentStatus, setCheckingPaymentStatus] = useState<number | null>(null);
   const [billingToast, setBillingToast] = useState<string | null>(null);
   const [dropProblem, setDropProblem] = useState('');
+  const [dropNote, setDropNote] = useState('');
+  // Filled-in intake forms just dropped whose answers are waiting to be checked, one at a time.
+  const [intakeReviews, setIntakeReviews] = useState<FiledDrop[]>([]);
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
   const [editingInvoice, setEditingInvoice] = useState<(Invoice & { items: any[] }) | null>(null);
   // Billing pipeline cards: which invoice is expanded to show its sessions + lazily loaded line items
@@ -638,6 +643,12 @@ const ClientDetailPage: React.FC = () => {
     }
   }, [billingToast]);
 
+  useEffect(() => {
+    if (!dropNote) return;
+    const timer = setTimeout(() => setDropNote(''), 9000);
+    return () => clearTimeout(timer);
+  }, [dropNote]);
+
   // Close goal status menu on outside click
   useEffect(() => {
     if (!goalStatusMenuId) return;
@@ -941,44 +952,80 @@ const ClientDetailPage: React.FC = () => {
     ];
   };
 
-  // --- Drag-and-drop handlers (Phase E) ---
+  // --- Drag-and-drop: a file dropped anywhere on the chart is filed for this client ---
+
+  // Only files from outside the app count; dragging things around inside PocketChart is left alone.
+  const isFileDrag = (e: React.DragEvent) => Array.from(e.dataTransfer?.types || []).includes('Files');
 
   const handleDocDragEnter = (e: React.DragEvent) => {
+    if (!isFileDrag(e)) return;
     e.preventDefault();
-    e.stopPropagation();
     dragCounterRef.current += 1;
     if (dragCounterRef.current === 1) setIsDraggingFile(true);
   };
 
   const handleDocDragLeave = (e: React.DragEvent) => {
+    if (!isFileDrag(e)) return;
     e.preventDefault();
-    e.stopPropagation();
-    dragCounterRef.current -= 1;
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
     if (dragCounterRef.current === 0) setIsDraggingFile(false);
   };
 
   const handleDocDragOver = (e: React.DragEvent) => {
+    if (!isFileDrag(e)) return;
     e.preventDefault();
-    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
   };
 
-  const handleDocDrop = async (e: React.DragEvent, category: string = 'other') => {
+  const handleDocDrop = async (e: React.DragEvent) => {
+    if (!isFileDrag(e)) return;
     e.preventDefault();
-    e.stopPropagation();
     setIsDraggingFile(false);
     dragCounterRef.current = 0;
 
     const files = e.dataTransfer.files;
     if (!files || files.length === 0) return;
 
-    const { problem } = await uploadDroppedFiles(files, (filePath) => window.api.documents.uploadFromPath({ clientId, filePath, category }));
+    const { filed, problem } = await dropIntoChart(files, clientId);
     setDropProblem(problem);
 
-    // Refresh documents list
     try {
       const docsData = await window.api.documents.list({ clientId });
       setDocuments(docsData);
     } catch {}
+    if (filed.length === 0) return;
+
+    // A list filtered to another kind would hide what was just added.
+    setDocCategoryFilter((current) => (current === 'all' || filed.every((f) => f.document.category === current) ? current : 'all'));
+
+    const kind = (f: FiledDrop) => (CLIENT_DOCUMENT_CATEGORY_LABELS as any)[f.document.category] || f.document.category;
+    if (filed.length === 1) {
+      setDropNote(filed[0].sortedFrom === 'none'
+        ? `Added ${filed[0].name} under Other. PocketChart couldn't tell what kind it is; you can change that on its row in Documents.`
+        : `Filed ${filed[0].name} under ${kind(filed[0])}.`);
+    } else {
+      const counts = new Map<string, number>();
+      filed.forEach((f) => counts.set(kind(f), (counts.get(kind(f)) || 0) + 1));
+      setDropNote(`Added ${filed.length} files: ${[...counts].map(([label, n]) => `${n} ${label}`).join(', ')}.`);
+    }
+
+    const toCheck = filed.filter((f) => f.answers.length > 0);
+    if (toCheck.length > 0) setIntakeReviews((prev) => [...prev, ...toCheck]);
+  };
+
+  /** Save the ticked intake answers to the chart, then move on to the next form waiting (if any). */
+  const handleSaveIntakeAnswers = async (picked: IntakeAnswer[]) => {
+    if (!client) return;
+    const changes: Record<string, string | null> = {};
+    for (const a of picked) changes[a.column] = a.value;
+    // A new payer or physician name must not keep the old one's ID numbers.
+    if ('insurance_payer' in changes) changes.insurance_payer_id = '';
+    if ('referring_physician' in changes) { changes.referring_npi = ''; changes.referring_fax = ''; changes.referring_physician_id = null; }
+    const latest = await window.api.clients.get(client.id).catch(() => client);
+    const updated = await window.api.clients.update(client.id, { ...(latest || client), ...changes } as Client);
+    setClient(updated);
+    setDropNote(`Saved ${picked.length} ${picked.length === 1 ? 'answer' : 'answers'} from the intake form to the chart.`);
+    setIntakeReviews((prev) => prev.slice(1));
   };
 
   // --- Billing Handlers ---
@@ -1684,7 +1731,53 @@ const ClientDetailPage: React.FC = () => {
   // --- Render ---
 
   return (
-    <div className="p-6 space-y-6">
+    <div
+      className="p-6 space-y-6 relative min-h-full"
+      onDragEnter={handleDocDragEnter}
+      onDragLeave={handleDocDragLeave}
+      onDragOver={handleDocDragOver}
+      onDrop={handleDocDrop}
+      data-testid="chart-drop-zone"
+    >
+      {/* A file dragged in from the computer can be dropped anywhere on the chart */}
+      {isDraggingFile && (
+        <div className="fixed inset-0 z-40 bg-blue-50/90 border-4 border-dashed border-blue-400 flex flex-col items-center justify-center gap-3 pointer-events-none" data-testid="chart-drop-overlay">
+          <Upload size={40} className="text-blue-500" />
+          <p className="text-base font-semibold text-blue-700">Drop to add to {client.first_name} {client.last_name}&rsquo;s chart</p>
+          <p className="text-sm text-blue-600">PocketChart files it under the right kind of document.</p>
+        </div>
+      )}
+
+      {dropNote && (
+        <div className="fixed top-4 right-4 z-50 flex items-start gap-3 max-w-md bg-emerald-600 text-white px-4 py-3 rounded-lg shadow-lg" role="status" data-testid="drop-note">
+          <CheckCircle className="w-4 h-4 mt-0.5 shrink-0" />
+          <span className="text-sm font-medium break-words min-w-0">{dropNote}</span>
+          {activeTab !== 'documents' && (
+            <button type="button" className="text-sm font-semibold underline shrink-0" onClick={() => { handleTabChange('documents'); setDropNote(''); }}>
+              Show
+            </button>
+          )}
+        </div>
+      )}
+
+      {dropProblem && (
+        <div className="px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700 flex items-start justify-between gap-3" role="alert" data-testid="drop-problem">
+          <span>{dropProblem}</span>
+          <button type="button" className="font-medium hover:underline shrink-0" onClick={() => setDropProblem('')}>Close</button>
+        </div>
+      )}
+
+      {intakeReviews.length > 0 && (
+        <IntakeAnswersModal
+          key={intakeReviews[0].document.id}
+          fileName={intakeReviews[0].name}
+          clientName={`${client.first_name} ${client.last_name}`.trim()}
+          answers={intakeReviews[0].answers}
+          onSave={handleSaveIntakeAnswers}
+          onClose={() => setIntakeReviews((prev) => prev.slice(1))}
+        />
+      )}
+
       {/* Billing Toast */}
       {billingToast && (
         <div className="fixed top-4 right-4 z-50 flex items-center gap-2 bg-emerald-600 text-white px-4 py-3 rounded-lg shadow-lg">
@@ -2851,29 +2944,7 @@ const ClientDetailPage: React.FC = () => {
         </div>
       </SectionCard>
 
-        <div
-          className="relative"
-          onDragEnter={handleDocDragEnter}
-          onDragLeave={handleDocDragLeave}
-          onDragOver={handleDocDragOver}
-          onDrop={(e) => handleDocDrop(e)}
-        >
-          {/* Drop overlay */}
-          {isDraggingFile && (
-            <div className="absolute inset-0 z-40 bg-blue-50/90 border-2 border-dashed border-blue-400 rounded-xl flex flex-col items-center justify-center gap-3 pointer-events-none">
-              <Upload size={36} className="text-blue-500" />
-              <p className="text-sm font-semibold text-blue-700">Drop files to upload</p>
-              <p className="text-xs text-blue-500">Files will be categorized as &quot;Other&quot;</p>
-            </div>
-          )}
-
-          {dropProblem && (
-            <div className="mb-3 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700 flex items-start justify-between gap-3" role="alert" data-testid="drop-problem">
-              <span>{dropProblem}</span>
-              <button type="button" className="font-medium hover:underline shrink-0" onClick={() => setDropProblem('')}>Close</button>
-            </div>
-          )}
-
+        <div className="relative">
         <SectionCard
           icon={<FolderOpen size={18} />}
           title="Documents"

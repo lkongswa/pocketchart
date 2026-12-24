@@ -9,7 +9,7 @@ import { setupEncryption, unlockWithPassphrase, unlockWithRecoveryKey, changePas
 import type { KeystoreData } from './keystore';
 import { seedDemoData } from './seedDemoData';
 import { jsPDF } from 'jspdf';
-import { PDFDocument as PDFLibDocument } from 'pdf-lib';
+import { PDFDocument as PDFLibDocument, PDFTextField, PDFDropdown, PDFRadioGroup } from 'pdf-lib';
 import { v4 as uuidv4 } from 'uuid';
 import archiver from 'archiver';
 import AdmZip from 'adm-zip';
@@ -28,6 +28,7 @@ import { amendSignedNote, listNoteAmendments as listNoteAmendmentsFrom, reportGo
 import { generateIntakePdf } from './intakeFormGenerator';
 import { assembleIntakePacket, checkIntakePdf, listPdfFields, type PacketPart } from './intakeOwnPdf';
 import { CHART_FIELD_KEYS, buildFieldValues, guessFieldMap, type PdfFieldInfo, type PdfFieldMap } from '../shared/intakeAutofill';
+import { guessDocumentCategory, readIntakeAnswers, sharesFormBoxes, type IntakeAnswer } from '../shared/documentSort';
 import { abnProblems, fillAbn, readAbnTemplate } from './abnForm';
 import { buildNotePdf, buildEvalPdf, buildBulkNotesPdf, buildSignatureLogPdf } from './notePdfGenerator';
 import { allTimeSegments, totalSegmentMinutes } from '../shared/timeSegments';
@@ -5739,6 +5740,77 @@ function registerIpcHandlers() {
     `).run(data.clientId, uuidName, originalName, fileType, fileStats.size, data.category || 'other');
 
     return db.prepare('SELECT * FROM client_documents WHERE id = ?').get(result.lastInsertRowid);
+  });
+
+  // A file dropped anywhere on a chart. PocketChart files it under the kind it can tell it is
+  // (see shared/documentSort.ts) and, for a filled-in intake form, sends back the answers that
+  // differ from the chart. Those are only saved if the practice ticks them.
+  safeHandle('documents:dropIn', async (_event, data: { clientId: number; filePath: string; text?: string }) => {
+    checkDroppedFile(data.filePath);
+
+    const originalName = path.basename(data.filePath);
+    const ext = path.extname(data.filePath);
+    const fileStats = fs.statSync(data.filePath);
+    const fileType = ext.toLowerCase().replace('.', '');
+
+    // The PDF's fill-in boxes and what is typed in them (none for a scan or a locked PDF).
+    const fieldNames: string[] = [];
+    const boxValues: Record<string, string> = {};
+    if (fileType === 'pdf' && fileStats.size <= 25 * 1024 * 1024) {
+      try {
+        const pdf = await PDFLibDocument.load(new Uint8Array(fs.readFileSync(data.filePath)));
+        for (const field of pdf.getForm().getFields()) {
+          const name = field.getName();
+          if (!name) continue;
+          fieldNames.push(name);
+          try {
+            const typed = field instanceof PDFTextField ? field.getText()
+              : field instanceof PDFDropdown ? field.getSelected().join(', ')
+              : field instanceof PDFRadioGroup ? field.getSelected()
+              : '';
+            if (typed && typed.trim()) boxValues[name] = typed;
+          } catch { /* a box that can't be read is left out */ }
+        }
+      } catch { /* not readable as a form: sorted by its name and words only */ }
+    }
+
+    // Is it one of the practice's own intake forms? Then its checked box map is used to read it.
+    let formMap: PdfFieldMap | null = null;
+    if (fieldNames.length > 0) {
+      const forms = db.prepare('SELECT pdf_fields, pdf_field_map FROM intake_form_templates WHERE pdf_fields IS NOT NULL').all() as any[];
+      for (const form of forms) {
+        const boxes = parseJson<PdfFieldInfo[]>(form.pdf_fields, []).map((f) => f.name);
+        if (sharesFormBoxes(fieldNames, boxes)) formMap = { ...(formMap || {}), ...parseJson<PdfFieldMap>(form.pdf_field_map, {}) };
+      }
+    }
+
+    const guess = guessDocumentCategory({
+      fileName: originalName,
+      text: String(data.text || '').slice(0, 20000),
+      fieldNames,
+      matchesIntakeForm: !!formMap,
+    });
+
+    const uuidName = `${uuidv4()}${ext}`;
+    const clientDocsDir = path.join(getDataPath(), 'documents', String(data.clientId));
+    fs.mkdirSync(clientDocsDir, { recursive: true });
+    fs.copyFileSync(data.filePath, path.join(clientDocsDir, uuidName));
+    const result = db.prepare(`
+      INSERT INTO client_documents (client_id, filename, original_name, file_type, file_size, category)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(data.clientId, uuidName, originalName, fileType, fileStats.size, guess.category);
+
+    let answers: IntakeAnswer[] = [];
+    if (guess.category === 'intake_form' && Object.keys(boxValues).length > 0) {
+      const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(data.clientId) as any;
+      if (client) answers = readIntakeAnswers(boxValues, client, formMap);
+    }
+
+    return {
+      document: db.prepare('SELECT * FROM client_documents WHERE id = ?').get(result.lastInsertRowid),
+      sortedFrom: guess.from,
+      answers,
+    };
   });
 
   safeHandle('documents:updateMeta', (_event, data: {

@@ -2472,6 +2472,11 @@ export interface PocketChartAPI {
       filePath: string;
       category?: string;
     }) => Promise<ClientDocument>;
+    dropIn: (data: { clientId: number; filePath: string; text?: string }) => Promise<{
+      document: ClientDocument;
+      sortedFrom: 'name' | 'form' | 'words' | 'none';
+      answers: import('./documentSort').IntakeAnswer[];
+    }>;
     pathForFile: (file: File) => string;
     list: (data: { clientId: number }) => Promise<ClientDocument[]>;
     open: (data: { documentId: number }) => Promise<string>;
