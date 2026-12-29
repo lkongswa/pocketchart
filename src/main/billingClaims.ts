@@ -265,8 +265,12 @@ export function reportMismatch(db: any, claim: any, c: RemitClaim): string {
   const total = Number(claim.total_charge) || 0;
   if (Math.abs(total - c.charged) > 0.005) return `The report is for a $${c.charged.toFixed(2)} claim, and this claim is $${total.toFixed(2)}.`;
   const client = db.prepare('SELECT last_name FROM clients WHERE id = ?').get(claim.client_id) as any;
-  const last = String(client?.last_name || '').trim().toUpperCase();
-  if (last && c.patientName && !c.patientName.toUpperCase().includes(last)) return 'The patient’s name on the report is not this patient’s.';
+  // Letters only, so O'Brien and OBRIEN agree. No name on either side can't be checked, so it isn't trusted.
+  const letters = (v: unknown): string => String(v || '').toUpperCase().replace(/[^A-Z]/g, '');
+  const last = letters(client?.last_name);
+  const theirs = letters(c.patientLast);
+  if (!last || !theirs) return 'The report does not name the patient, so it could not be checked against this claim.';
+  if (last !== theirs) return 'The patient’s name on the report is not this patient’s.';
   return '';
 }
 
@@ -292,12 +296,14 @@ export function applyPaymentReports(db: any, reports: Array<{ id: string; file: 
         if (!claim) { out.others += 1; continue; }
         const reading = readClaim(c, remit.payer);
         const kept: ClaimReport = { payer: remit.payer, checkNumber: remit.checkNumber, payDate: remit.payDate, method: remit.method, claim: c };
-        db.prepare('UPDATE claims SET payment_report = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(JSON.stringify(kept), claim.id);
         const said = (row: any, why = ''): ReportedClaim => ({ claim: row, paid: reading.paid, patientOwes: reading.patientOwes, headline: [why, reading.headline].filter(Boolean).join(' ') });
         const waiting = ['submitted', 'acknowledged', 'pending'].includes(claim.status);
         const total = Number(claim.total_charge) || 0;
         // The same rule as typing it in: paid plus the patient's share can't be more than the claim.
-        const mismatch = reportMismatch(db, claim, c)
+        // A report that may be for someone else is never put on this claim. It stays in Payment Reports.
+        const notTheirs = reportMismatch(db, claim, c);
+        if (!notTheirs) db.prepare('UPDATE claims SET payment_report = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(JSON.stringify(kept), claim.id);
+        const mismatch = notTheirs
           || (reading.outcome === 'paid' && cents(Math.max(0, reading.paid) + Math.max(0, reading.patientOwes)) > total ? 'The report adds up to more than the claim.' : '');
         if (!waiting || mismatch || reading.outcome === 'reversed' || liveInvoice(db, claim.patient_invoice_id)) {
           out.left.push(said(getClaim(db, claim.id), mismatch && `${mismatch} Check it by hand with Update Status.`));

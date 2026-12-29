@@ -162,6 +162,16 @@ const DENIED = wrap([
   const wrongName = applyPaymentReports(db, [{ id: '961', file: as('PC-2026-0007') }]);
   check('another patient’s name is not marked', [wrongName.left.length, now(7)[0], db.prepare('SELECT payer_claim_number FROM claims WHERE id = 7').get().payer_claim_number], [1, 'submitted', null]);
 
+  check('and that report is not put on the claim', db.prepare('SELECT payment_report FROM claims WHERE id = 7').get().payment_report, null);
+
+  put(13, 'PC-2026-0013', 'submitted', 400);
+  const noName = applyPaymentReports(db, [{ id: '965', file: as('PC-2026-0013').replace("NM1*QC*1*TESTER*ZED****MI*1EG4TE5MK73", "NM1*QC*1") }]);
+  check('a report that names no patient is not marked or attached', [noName.paid.length, noName.left.length, now(13)[0], db.prepare('SELECT payment_report FROM claims WHERE id = 13').get().payment_report], [0, 1, 'submitted', null]);
+
+  put(14, 'PC-2026-0014', 'submitted', 400);
+  const partName = applyPaymentReports(db, [{ id: '966', file: as('PC-2026-0014').replace('NM1*QC*1*TESTER*ZED', 'NM1*QC*1*TESTERMAN*ZED') }]);
+  check('a last name that only contains this one is not marked', [partName.paid.length, now(14)[0]], [0, 'submitted']);
+
   put(10, 'PC-2026-0010', 'submitted', 400);
   put(11, 'PC-2026-0010', 'submitted', 400);
   const twice = applyPaymentReports(db, [{ id: '962', file: as('PC-2026-0010') }]);

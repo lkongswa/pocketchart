@@ -34,6 +34,8 @@ export interface RemitClaim {
   patientOwes: number;
   payerClaimNumber: string;
   patientName: string;
+  /** The patient's last name alone, as the payer sent it. */
+  patientLast?: string;
   /** The first and last day of service on the claim. */
   from: string;
   to: string;
@@ -99,7 +101,7 @@ export function parse835(file: string): Remittance[] {
     else if (id === 'CLP') {
       claim = {
         claimNumber: (seg[1] || '').trim(), status: seg[2] || '', charged: num(seg[3]), paid: num(seg[4]), patientOwes: num(seg[5]),
-        payerClaimNumber: seg[7] || '', patientName: '', from: '', to: '', adjustments: [], remarks: [], forwardedTo: '', lines: [],
+        payerClaimNumber: seg[7] || '', patientName: '', patientLast: '', from: '', to: '', adjustments: [], remarks: [], forwardedTo: '', lines: [],
       };
       line = null;
       remit.claims.push(claim);
@@ -109,7 +111,7 @@ export function parse835(file: string): Remittance[] {
       line = { code: parts[1] || '', modifiers: parts.slice(2, 6).filter(Boolean), date: '', charged: num(seg[2]), paid: num(seg[3]), allowed: null, adjustments: [], remarks: [] };
       claim.lines.push(line);
     } else if (id === 'CAS') (line || claim).adjustments.push(...adjustmentsOf(seg));
-    else if (id === 'NM1' && seg[1] === 'QC') claim.patientName = [seg[4], seg[3]].filter(Boolean).join(' ');
+    else if (id === 'NM1' && seg[1] === 'QC') { claim.patientName = [seg[4], seg[3]].filter(Boolean).join(' '); claim.patientLast = seg[3] || ''; }
     else if (id === 'NM1' && seg[1] === 'TT') claim.forwardedTo = seg[3] || '';
     else if (id === 'MOA' || id === 'MIA') {
       const from = id === 'MOA' ? [3, 4, 5, 6, 7] : [5, 20, 21, 22, 23];
