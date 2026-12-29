@@ -278,6 +278,8 @@ const api = {
       filePath: string;
       category?: string;
     }) => ipcRenderer.invoke('documents:uploadFromPath', data),
+    /** A file dropped on a chart: filed under the kind PocketChart can tell it is. */
+    dropIn: (data: { clientId: number; filePath: string; text?: string }) => ipcRenderer.invoke('documents:dropIn', data),
     /** Where a dropped file is on this computer ('' if it isn't on it). Electron no longer puts it on File.path. */
     pathForFile: (file: Parameters<typeof webUtils.getPathForFile>[0]) => webUtils.getPathForFile(file),
     updateMeta: (data: {

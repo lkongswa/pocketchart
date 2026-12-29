@@ -638,7 +638,7 @@ const allSections: HelpSectionData[] = [
     id: 'client-documents',
     icon: <FolderOpen className="w-5 h-5 text-[var(--color-primary)]" />,
     title: 'Client Documents',
-    keywords: ['upload', 'file', 'pdf', 'image', 'document', 'attachment', 'intake', 'referral', 'prescription'],
+    keywords: ['upload', 'file', 'pdf', 'image', 'document', 'attachment', 'intake', 'referral', 'prescription', 'drag', 'drop', 'sort'],
     content: (
       <ul className="list-disc list-inside space-y-1.5 ml-1">
         <li>
@@ -646,11 +646,22 @@ const allSections: HelpSectionData[] = [
           such as referral letters, prescriptions, intake forms, and imaging reports.
         </li>
         <li>
+          <B>Or drop a file anywhere on the chart</B>, from any tab. PocketChart files it under the
+          kind it looks like (from its name and, for a PDF, its words) and tells you where it went.
+          If it can't tell, the file goes under <B>Other</B>.
+        </li>
+        <li>
+          <B>A filled-in intake form</B> — when you drop one of your own PDF forms that a client
+          typed into, PocketChart offers the answers it found that the chart doesn't have yet.
+          Tick the ones to keep; nothing is saved until you do. A scanned or handwritten form is
+          filed but can't be read this way.
+        </li>
+        <li>
           Supported file types include PDFs, images (PNG, JPG), and common document formats.
           Files are stored locally alongside your database.
         </li>
         <li>
-          A new upload is filed as <B>Other</B>. Use the dropdown on its row to change the kind
+          A file added with <B>Upload</B> is filed as <B>Other</B>. Use the dropdown on its row to change the kind
           (for example Orders / Referrals, Intake / Consent Forms, Correspondence). For a signed
           plan of care, use <B>Upload POC</B> instead, so it is tracked under{' '}
           <B>Orders & Certifications</B>.
