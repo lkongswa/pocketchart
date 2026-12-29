@@ -706,12 +706,12 @@ export default function WaitlistPanel({ compact = false }: WaitlistPanelProps) {
   return (
     <div className="flex flex-col h-full">
       {/* Quick capture form */}
-      <div className="px-3 py-2 border-b border-[var(--color-border)] space-y-1">
-        <div className="flex gap-1">
+      <div className="p-3 border-b border-[var(--color-border)] space-y-2">
+        <div className="flex gap-2">
           <input
             ref={nameRef}
             type="text"
-            className="flex-1 text-xs border border-[var(--color-border)] rounded px-2 py-1.5 focus:outline-none focus:border-teal-400"
+            className="flex-1 min-w-0 text-xs border border-[var(--color-border)] rounded px-2 py-1.5 focus:outline-none focus:border-teal-400"
             placeholder="Name"
             value={captureName}
             onChange={(e) => setCaptureName(e.target.value)}
@@ -739,9 +739,9 @@ export default function WaitlistPanel({ compact = false }: WaitlistPanelProps) {
             ))}
           </select>
         )}
-        <div className="flex gap-1">
+        <div className="flex gap-2">
           <textarea
-            className="flex-1 text-xs border border-[var(--color-border)] rounded px-2 py-1.5 focus:outline-none focus:border-teal-400 resize-none"
+            className="flex-1 min-w-0 text-xs border border-[var(--color-border)] rounded px-2 py-1.5 focus:outline-none focus:border-teal-400 resize-none"
             rows={2}
             placeholder="Quick notes..."
             value={captureNotes}
@@ -761,7 +761,7 @@ export default function WaitlistPanel({ compact = false }: WaitlistPanelProps) {
       </div>
 
       {/* Search */}
-      <div className="px-3 py-1.5 border-b border-[var(--color-border)]">
+      <div className="px-3 py-2 border-b border-[var(--color-border)]">
         <div className="relative">
           <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-[var(--color-text-secondary)]" />
           <input

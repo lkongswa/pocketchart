@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useLocation } from 'react-router-dom';
 import {
   X,
   ListTodo,
@@ -24,24 +25,16 @@ const DEFAULT_POS = { x: -1, y: -1 }; // -1 signals "use default"
 
 export default function FloatingWidget() {
   // Hide on calendar page — the calendar has its own integrated sidebar
-  const [currentHash, setCurrentHash] = useState(window.location.hash);
-
-  useEffect(() => {
-    const handleHashChange = () => {
-      const newHash = window.location.hash;
-      setCurrentHash(newHash);
-      // Auto-close popup when navigating to calendar
-      if (newHash.startsWith('#/calendar')) {
-        setOpen(false);
-      }
-    };
-    window.addEventListener('hashchange', handleHashChange);
-    return () => window.removeEventListener('hashchange', handleHashChange);
-  }, []);
-
-  const isCalendarPage = currentHash.startsWith('#/calendar');
+  // (ask the router: in-app links don't fire the browser's hashchange event)
+  const isCalendarPage = useLocation().pathname.startsWith('/calendar');
 
   const [open, setOpen] = useState(false);
+
+  // Auto-close popup when navigating to calendar
+  useEffect(() => {
+    if (isCalendarPage) setOpen(false);
+  }, [isCalendarPage]);
+
   const [activeTab, setActiveTab] = useState<WidgetTab>('tasks');
   const [position, setPosition] = useState(() => {
     try {
@@ -214,8 +207,8 @@ export default function FloatingWidget() {
   };
 
   // Must run before the early return below — a hook after a conditional return
-  // crashes the whole app ("Rendered fewer hooks than expected") when a
-  // hashchange lands on the calendar (back/forward, deep links).
+  // crashes the whole app ("Rendered fewer hooks than expected") when
+  // navigation lands on the calendar.
   const { hasFeature } = useTier();
 
   // Hide entirely on calendar page (sidebar replaces the widget there)
