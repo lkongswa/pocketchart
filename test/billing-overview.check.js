@@ -58,7 +58,7 @@ require.extensions['.ts'] = (module, filename) => {
 
 const src = path.join(__dirname, '..', 'src');
 const database = require(path.join(src, 'main', 'database.ts'));
-const { buildBillingOverview, splitCents } = require(path.join(src, 'main', 'billingOverview.ts'));
+const { buildBillingOverview, splitCents, w2PayByEntity } = require(path.join(src, 'main', 'billingOverview.ts'));
 const P = require(path.join(src, 'main', 'invoicePricing.ts'));
 const C = require(path.join(src, 'main', 'billingClaims.ts'));
 const { contractInvoiceDue } = require(path.join(src, 'shared', 'billingOverview.ts'));
@@ -302,6 +302,36 @@ for (const [id, amount, d] of [[a1, 80, '2026-11-05'], [a2, 25, '2026-11-06']]) 
 check('contract draft is ready to send and names the agency', con(ent).filter((i) => i.invoice_id).map((i) => `${i.org} ${i.stage} ${i.amount}`), ['Harbor Rehab send 80', 'Harbor Rehab send 25']);
 db.prepare("UPDATE invoices SET status = 'sent' WHERE id = ?").run(cInv);
 check('sent to the agency', con(ent).filter((i) => i.invoice_id).map((i) => i.stage), ['wait', 'wait']);
+
+// ── W-2 jobs: tracked and counted, never invoiced ──
+check('existing agencies are not W-2', db.prepare('SELECT COALESCE(SUM(is_w2), 0) AS n FROM contracted_entities').get().n, 0);
+const w2 = insert('contracted_entities', { name: 'County Schools', requires_notes: 1, is_w2: 1, no_show_fee: 25, cancellation_fee: 25 });
+const w2Plain = insert('contracted_entities', { name: 'Payroll Clinic', requires_notes: 0, is_w2: 1 });
+const w1 = appt(null, '2026-12-01', { entity_id: w2, entity_rate: 60, patient_name: 'Ned' });
+const w3 = appt(null, '2026-12-02', { entity_id: w2, entity_rate: 60, patient_name: 'Oma' });
+appt(null, '2026-12-03', { entity_id: w2, entity_rate: 60, patient_name: 'Pia' });
+appt(null, '2026-12-03', { entity_id: w2, entity_rate: 60, patient_name: 'Quin', status: 'no-show' });
+appt(null, '2026-12-04', { entity_id: w2, entity_rate: 60, patient_name: 'Rae', status: 'cancelled' });
+appt(null, '2026-12-04', { entity_id: w2Plain, entity_rate: 45, patient_name: 'Sol' });
+const nedNote = insert('notes', { entity_id: w2, patient_name: 'Ned', date_of_service: '2026-12-01', cpt_code: '92507', signed_at: '2026-12-01' });
+const omaNote = insert('notes', { entity_id: w2, patient_name: 'Oma', date_of_service: '2026-12-02', cpt_code: '92507' });
+db.prepare('UPDATE appointments SET note_id = ? WHERE id = ?').run(nedNote, w1);
+db.prepare('UPDATE appointments SET note_id = ? WHERE id = ?').run(omaNote, w3);
+check('W-2 visits keep their paperwork steps, and a signed one counts as paid', con(w2).map((i) => `${i.who} ${i.stage} ${i.amount} x${i.sessions}`).sort(),
+  ['Ned paid 60 x1', 'Oma sign 60 x1', 'Pia note 60 x1']);
+check('a W-2 visit is never waiting for an invoice', view().items.filter((i) => i.w2 && ['bill', 'send', 'wait', 'ask', 'link', 'cash'].includes(i.stage)).length, 0);
+check('no fees for missed visits at a W-2 job', con(w2).filter((i) => /fee/i.test(i.label || '')).length, 0);
+check('W-2 visits say so', con(w2).map((i) => i.label).sort(), ['W-2', 'W-2', 'W-2, expected pay']);
+check('a W-2 job that takes no notes counts straight away', con(w2Plain).map((i) => `${i.stage} ${i.amount} ${i.paidOn}`), ['paid 45 2026-12-04']);
+check('the list of agencies says which are W-2', view().entities.filter((e) => e.is_w2).map((e) => e.name).sort(), ['County Schools', 'Payroll Clinic']);
+check('W-2 pay by agency for the year', w2PayByEntity(db, '2026-01-01', '2026-12-31', TODAY).map((r) => `${r.entity_name} ${r.total} ${r.count}`), ['County Schools 180 3', 'Payroll Clinic 45 1']);
+check('W-2 pay outside the dates is left out', w2PayByEntity(db, '2026-12-02', '2026-12-03', TODAY).map((r) => `${r.entity_name} ${r.total}`), ['County Schools 120']);
+// An agency switched to W-2: invoices already made stay, visits not yet invoiced stop asking.
+db.prepare('UPDATE contracted_entities SET is_w2 = 1 WHERE id = ?').run(ent);
+check('switching to W-2 keeps the invoice already sent', con(ent).filter((i) => i.invoice_id).map((i) => `${i.stage} ${i.amount} ${!!i.w2}`), ['wait 80 false', 'wait 25 false']);
+check('and the visit not yet invoiced stops asking for one', con(ent).filter((i) => !i.invoice_id).map((i) => `${i.who} ${i.stage} ${i.amount}`), ['Max paid 85']);
+db.prepare('UPDATE contracted_entities SET is_w2 = 0 WHERE id = ?').run(ent);
+check('switching back asks for the invoice again', con(ent).filter((i) => !i.invoice_id).map((i) => `${i.who} ${i.stage} ${i.amount}`), ['Max bill 85']);
 
 // ── Small rules ──
 check('monthly due date', contractInvoiceDue({ billing_cycle: 'monthly', billing_day: 1 }, '2026-12-16'), '2027-01-01');

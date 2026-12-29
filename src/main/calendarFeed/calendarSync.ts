@@ -19,6 +19,7 @@
  */
 import type Database from 'better-sqlite3';
 import type { IcsInstance } from './icsParse';
+import { isUnmarked } from '../../shared/appointmentStatus';
 
 type Db = Database.Database;
 
@@ -201,7 +202,7 @@ function autoPlace(db: Db, rowId: number, inst: IcsInstance, ownerEmail: string 
 function applyCancel(db: Db, row: ExtRow, summary: ApplySummary): void {
   if (row.state === 'visit' && row.appointment_id) {
     const a = db.prepare('SELECT status, note_id, evaluation_id FROM appointments WHERE id = ? AND deleted_at IS NULL').get(row.appointment_id) as any;
-    if (a && a.status === 'scheduled' && !a.note_id && !a.evaluation_id) {
+    if (a && isUnmarked(a.status) && !a.note_id && !a.evaluation_id) {
       db.prepare("UPDATE appointments SET status = 'cancelled', cancelled_at = CURRENT_TIMESTAMP, cancellation_reason = 'Cancelled in the connected calendar' WHERE id = ?").run(row.appointment_id);
       summary.cancelled++;
     }
@@ -265,7 +266,7 @@ export function applyInstances(db: Db, calendarId: number, instances: IcsInstanc
           : null;
         if (!a) {
           db.prepare("UPDATE external_events SET state = 'ignored', appointment_id = NULL WHERE id = ?").run(existing.id);
-        } else if (a.status === 'scheduled' && !a.note_id && !a.evaluation_id) {
+        } else if (isUnmarked(a.status) && !a.note_id && !a.evaluation_id) {
           const sets: string[] = [];
           const vals: any[] = [];
           if (inst.startDate !== existing.start_date) { sets.push('scheduled_date = ?'); vals.push(inst.startDate); }

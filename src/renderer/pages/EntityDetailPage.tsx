@@ -6,6 +6,7 @@ import {
   FileCheck, RefreshCw, Receipt, ChevronDown, ChevronRight, Download, Send,
   UserPlus, Pencil, Paperclip, ShieldAlert,
 } from 'lucide-react';
+import { isPlanned, isUnmarked } from '@shared/appointmentStatus';
 import type { ContractedEntity, EntityFeeSchedule, EntityDocument, EntityDocumentCategory, Appointment, AppointmentStatus, Invoice, InvoiceItem, InvoiceStatus, ContractorPatient } from '@shared/types';
 import EntityFormModal from '../components/EntityFormModal';
 import AppointmentModal from '../components/AppointmentModal';
@@ -240,6 +241,10 @@ const EntityDetailPage: React.FC = () => {
       loadContractorPatients();
     }
   }, [tab, loadAppointments, loadContractorPatients]);
+
+  // A W-2 job has nothing waiting for an invoice, so its list always shows every visit.
+  const isW2 = !!entity?.is_w2;
+  useEffect(() => { if (isW2) setApptFilter('all'); }, [isW2]);
 
   // Clear selection when the time filter changes — selected rows may scroll out of view,
   // and we don't want a hidden selection silently rolled into a generated invoice.
@@ -761,12 +766,14 @@ const EntityDetailPage: React.FC = () => {
   // (they're under "All visits"), and neither do cancelled / no-show visits this contract doesn't
   // charge for. A past visit still marked scheduled stays in — it needs a status.
   const todayIso = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
-  const isUpcoming = (a: Appointment): boolean => a.status === 'scheduled' && (a.scheduled_date || '') > todayIso;
+  const isUpcoming = (a: Appointment): boolean => isUnmarked(a.status) && (a.scheduled_date || '') > todayIso;
+  // A pencilled-in hold whose day has passed: nothing to invoice until it gets another status.
+  const isPastHold = (a: Appointment): boolean => a.status === 'tentative' && !isUpcoming(a);
   const isNoCharge = (a: Appointment): boolean =>
     (a.status === 'cancelled' || a.status === 'no-show') && effectiveRate(a) === 0;
   const inDateRange = filterApptsByTime(appointments, apptTimeFilter, apptRangeStart, apptRangeEnd);
   const visibleAppointments = inDateRange
-    .filter((a) => apptFilter !== 'unbilled' || !(isUpcoming(a) || isNoCharge(a)));
+    .filter((a) => apptFilter !== 'unbilled' || !(isUpcoming(a) || isNoCharge(a) || isPastHold(a)));
   const uninvoicedAppts = visibleAppointments.filter((a) => !a.contract_invoice_id);
   const selectedTotal = visibleAppointments
     .filter((a) => selectedApptIds.has(a.id))
@@ -828,7 +835,7 @@ const EntityDetailPage: React.FC = () => {
         const parts: string[] = [];
         const invoicedCount = appts.filter((a) => a.contract_invoice_id).length;
         const upcomingCount = appts.filter(isUpcoming).length;
-        const notMarkedCount = appts.filter((a) => a.status === 'scheduled' && !isUpcoming(a)).length;
+        const notMarkedCount = appts.filter((a) => isPlanned(a.status) && !isUpcoming(a)).length;
         const skippedCount = appts.filter((a) =>
           !a.contract_invoice_id && (a.status === 'cancelled' || a.status === 'no-show') && effectiveRate(a) === 0).length;
         if (billable.length) parts.push(`${billable.length} to invoice`);
@@ -841,7 +848,7 @@ const EntityDetailPage: React.FC = () => {
           appts,
           billable,
           // Past visits still marked scheduled — they need a status before they can be invoiced.
-          notMarked: appts.filter((a) => a.status === 'scheduled' && !isUpcoming(a)),
+          notMarked: appts.filter((a) => isPlanned(a.status) && !isUpcoming(a)),
           // Invoices that already hold visits from this month.
           invoicesHere: Array.from((invoicesByMonth.get(key) || new Map<number, number>()).entries())
             .map(([invId, count]) => ({ inv: invoices.find((i) => i.id === invId), count }))
@@ -921,8 +928,8 @@ const EntityDetailPage: React.FC = () => {
               <p className="text-sm text-[var(--color-text-secondary)] mt-0.5">{entity.contact_name}</p>
             )}
             <div className="flex items-center flex-wrap gap-2 mt-2">
-              <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-purple-100 text-purple-700">
-                {BILLING_CYCLE_LABELS[entity.billing_cycle] || 'Monthly'} billing
+              <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-purple-100 text-purple-700" data-entity={entity.is_w2 ? 'w2' : undefined}>
+                {entity.is_w2 ? 'W-2 job · no invoices' : `${BILLING_CYCLE_LABELS[entity.billing_cycle] || 'Monthly'} billing`}
               </span>
               <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium ${entity.requires_notes ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-600'}`}>
                 {entity.requires_notes ? 'Docs in PocketChart' : 'External docs'}
@@ -992,7 +999,7 @@ const EntityDetailPage: React.FC = () => {
         const todayStr = new Date().toISOString().slice(0, 10);
         const patientsWithFutureAppts = new Set(
           overviewAppts
-            .filter((a) => a.status === 'scheduled' && a.scheduled_date >= todayStr && a.contractor_patient_id != null)
+            .filter((a) => isUnmarked(a.status) && a.scheduled_date >= todayStr && a.contractor_patient_id != null)
             .map((a) => a.contractor_patient_id as number)
         );
         const unscheduledPatients = contractorPatients.filter((p) => !patientsWithFutureAppts.has(p.id));
@@ -1015,7 +1022,7 @@ const EntityDetailPage: React.FC = () => {
           <div className="flex items-center justify-between mb-4 gap-3 flex-wrap">
             <div className="flex items-center gap-3">
               <h3 className="section-title">Appointments</h3>
-              <div className="inline-flex items-center rounded-full border border-[var(--color-border)] bg-[var(--color-bg)] p-0.5">
+              {!isW2 && <div className="inline-flex items-center rounded-full border border-[var(--color-border)] bg-[var(--color-bg)] p-0.5">
                 {(['unbilled', 'all'] as const).map((opt) => (
                   <button
                     key={opt}
@@ -1032,7 +1039,7 @@ const EntityDetailPage: React.FC = () => {
                     {opt === 'unbilled' ? 'Not invoiced' : 'All visits'}
                   </button>
                 ))}
-              </div>
+              </div>}
               {/* Time-range filter — narrow to a month (e.g. last month, to invoice it) or a custom range */}
               <div className="inline-flex items-center rounded-full border border-[var(--color-border)] bg-[var(--color-bg)] p-0.5">
                 {([['all', 'All time'], ['this_month', 'This month'], ['last_month', 'Last month'], ['custom', 'Custom']] as const).map(([key, label]) => (
@@ -1097,7 +1104,9 @@ const EntityDetailPage: React.FC = () => {
                     title="Set a status for the selected appointments"
                   >
                     <option value="">Set status…</option>
+                    <option value="tentative">Tentative</option>
                     <option value="scheduled">Scheduled</option>
+                    <option value="confirmed">Confirmed</option>
                     <option value="completed">Completed</option>
                     <option value="cancelled">Cancelled</option>
                     <option value="no-show">No-Show</option>
@@ -1110,20 +1119,20 @@ const EntityDetailPage: React.FC = () => {
                     {applyingBulk ? 'Applying…' : 'Apply'}
                   </button>
                 </div>
-                <input
+                {!isW2 && <input
                   type="date"
                   className="input text-sm"
                   value={invoiceDate}
                   onChange={(e) => setInvoiceDate(e.target.value)}
-                />
-                <button
+                />}
+                {!isW2 && <button
                   className="btn-primary btn-sm gap-1.5"
                   onClick={handleGenerateInvoice}
                   disabled={generatingInvoice}
                 >
                   <Receipt size={14} />
                   {generatingInvoice ? 'Generating…' : `Generate Invoice (${formatCurrency(selectedTotal)})`}
-                </button>
+                </button>}
               </div>
               );
             })()}
@@ -1248,7 +1257,7 @@ const EntityDetailPage: React.FC = () => {
                                 {applyingBulk ? 'Marking…' : `Mark ${group.notMarked.length} as completed`}
                               </button>
                             )}
-                            {billableIds.length > 0 ? (
+                            {isW2 ? null : billableIds.length > 0 ? (
                               <button
                                 className={`btn-primary btn-sm gap-1.5 whitespace-nowrap ${group.notMarked.length > 0 ? '' : 'ml-auto'}`}
                                 onClick={() => createInvoiceFor(billableIds)}
@@ -1258,7 +1267,7 @@ const EntityDetailPage: React.FC = () => {
                                 <Receipt size={13} />
                                 Invoice {group.monthName} · {formatCurrency(group.billableTotal)}
                               </button>
-                            ) : group.appts.some((a) => a.contract_invoice_id) && !group.appts.some((a) => a.status === 'scheduled') ? (
+                            ) : group.appts.some((a) => a.contract_invoice_id) && !group.appts.some((a) => isPlanned(a.status)) ? (
                               <span className="ml-auto text-xs font-medium text-emerald-600">All invoiced</span>
                             ) : null}
                           </div>
@@ -1301,6 +1310,7 @@ const EntityDetailPage: React.FC = () => {
                           <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium capitalize ${
                             appt.status === 'completed' ? 'bg-emerald-100 text-emerald-700' :
                             appt.status === 'cancelled' ? 'bg-gray-100 text-gray-500' :
+                            appt.status === 'tentative' ? 'bg-white text-slate-600 border border-dashed border-slate-400' :
                             'bg-blue-100 text-blue-700'
                           }`}>
                             {appt.status}

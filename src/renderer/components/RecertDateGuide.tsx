@@ -64,7 +64,7 @@ export function useRecertDateInfo(
       setCurrent(comp as any);
       setVisitDates([
         ...((notes || []) as any[]).map((n) => n.date_of_service),
-        ...((appts || []) as any[]).filter((a) => a.status !== 'cancelled' && a.scheduled_date <= today).map((a) => a.scheduled_date),
+        ...((appts || []) as any[]).filter((a) => a.status !== 'cancelled' && a.status !== 'tentative' && a.scheduled_date <= today).map((a) => a.scheduled_date),
       ].filter(Boolean).map((d: string) => d.slice(0, 10)));
     }).catch(() => { /* this is a help, never a blocker */ });
     return () => { cancelled = true; };

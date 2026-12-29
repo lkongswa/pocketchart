@@ -4,6 +4,7 @@ import { MousePointerClick, Video, CalendarClock, AlertTriangle } from 'lucide-r
 import type { Appointment, CalendarBlock, CalendarPendingEvent } from '../../../shared/types';
 import AppointmentBlock from './AppointmentBlock';
 import type { PaymentIndicator } from './AppointmentBlock';
+import { computeOverlapLayout, timeToMinutes, type LayoutItem } from './overlapLayout';
 
 export interface TimeGridColumn {
   date: Date;
@@ -79,78 +80,9 @@ function toTimeString(hour: number, minute: number): string {
   return `${hour.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}`;
 }
 
-/**
- * Determine overlap groups for appointments in a single column.
- * Returns a map of appointment id to { index, total } for width division.
- */
-function computeOverlapLayout(
-  appts: Appointment[]
-): Map<number, { index: number; total: number }> {
-  const result = new Map<number, { index: number; total: number }>();
-  if (appts.length === 0) return result;
-
-  // Sort by start time, then by duration descending
-  const sorted = [...appts].sort((a, b) => {
-    const cmp = a.scheduled_time.localeCompare(b.scheduled_time);
-    if (cmp !== 0) return cmp;
-    return b.duration_minutes - a.duration_minutes;
-  });
-
-  // Convert to numeric ranges
-  const ranges = sorted.map((appt) => {
-    const [hStr, mStr] = appt.scheduled_time.split(':');
-    const startMin = parseInt(hStr, 10) * 60 + parseInt(mStr, 10);
-    return {
-      id: appt.id,
-      start: startMin,
-      end: startMin + appt.duration_minutes,
-    };
-  });
-
-  // Greedy column assignment
-  const columns: Array<{ id: number; end: number }[]> = [];
-
-  for (const range of ranges) {
-    let placed = false;
-    for (let col = 0; col < columns.length; col++) {
-      const lastInCol = columns[col][columns[col].length - 1];
-      if (lastInCol.end <= range.start) {
-        columns[col].push(range);
-        placed = true;
-        break;
-      }
-    }
-    if (!placed) {
-      columns.push([range]);
-    }
-  }
-
-  // Map each appointment to its column index
-  const colMap = new Map<number, number>();
-  columns.forEach((col, colIdx) => {
-    col.forEach((r) => colMap.set(r.id, colIdx));
-  });
-
-  // For each appointment, find the max overlap group size
-  // by checking how many columns overlap with it
-  for (const range of ranges) {
-    let maxCols = 0;
-    for (const otherRange of ranges) {
-      if (
-        otherRange.start < range.end &&
-        otherRange.end > range.start
-      ) {
-        maxCols++;
-      }
-    }
-    result.set(range.id, {
-      index: colMap.get(range.id) || 0,
-      total: Math.max(maxCols, 1),
-    });
-  }
-
-  return result;
-}
+// Anything drawn in the grid is at least this tall, so it takes at least this much room.
+const MIN_BLOCK_PX = 24;
+const MIN_VISUAL_MINUTES = MIN_BLOCK_PX / PX_PER_MINUTE;
 
 export default function TimeGrid({
   startHour,
@@ -463,7 +395,30 @@ export default function TimeGrid({
         {/* Day Columns */}
         {columns.map((col, colIdx) => {
           const colAppts = getColumnAppointments(col.dateStr);
-          const overlapLayout = computeOverlapLayout(colAppts);
+          const colBlocks = getColumnBlocks(col.dateStr);
+          const colPending = pendingCalendarEvents.filter(
+            (ev) => ev.start_date === col.dateStr && (parseInt(ev.start_time, 10) || 0) >= startHour
+          );
+          // One layout for visits, admin blocks and waiting calendar events together,
+          // so things that share time sit side by side instead of one hiding the other.
+          const layoutItems: LayoutItem[] = [
+            ...colAppts.map((a) => ({
+              key: `appt-${a.id}`,
+              start: timeToMinutes(a.scheduled_time),
+              durationMinutes: a.duration_minutes,
+            })),
+            ...colBlocks.map((b) => ({
+              key: `block-${b.id}`,
+              start: timeToMinutes(b.scheduled_time),
+              durationMinutes: resizingBlock?.id === b.id ? resizingBlock.previewDuration : b.duration_minutes,
+            })),
+            ...colPending.map((ev) => ({
+              key: `cal-${ev.id}`,
+              start: timeToMinutes(ev.start_time),
+              durationMinutes: ev.duration_minutes,
+            })),
+          ];
+          const overlapLayout = computeOverlapLayout(layoutItems, MIN_VISUAL_MINUTES);
           const dayOfWeek = col.date.getDay(); // 0 = Sun, 6 = Sat
           const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
 
@@ -575,7 +530,7 @@ export default function TimeGrid({
 
               {/* Appointment blocks */}
               {colAppts.map((appt) => {
-                const layout = overlapLayout.get(appt.id) || {
+                const layout = overlapLayout.get(`appt-${appt.id}`) || {
                   index: 0,
                   total: 1,
                 };
@@ -610,14 +565,14 @@ export default function TimeGrid({
               })}
 
               {/* Calendar blocks (admin time blocks — rendered in slate/gray) */}
-              {getColumnBlocks(col.dateStr).map((block) => {
+              {colBlocks.map((block) => {
                 const [hStr, mStr] = block.scheduled_time.split(':');
                 const blockHour = parseInt(hStr, 10);
                 const blockMin = parseInt(mStr, 10);
                 const isResizingThis = resizingBlock?.id === block.id;
                 const effectiveDuration = isResizingThis ? resizingBlock!.previewDuration : block.duration_minutes;
                 const topPx = ((blockHour - startHour) * 60 + blockMin) * PX_PER_MINUTE;
-                const heightPx = Math.max(effectiveDuration * PX_PER_MINUTE, 24);
+                const heightPx = Math.max(effectiveDuration * PX_PER_MINUTE, MIN_BLOCK_PX);
                 const h12 = blockHour === 0 ? 12 : blockHour > 12 ? blockHour - 12 : blockHour;
                 const suffix = blockHour >= 12 ? 'p' : 'a';
                 const minutesPart = parseInt(mStr || '0', 10);
@@ -634,11 +589,16 @@ export default function TimeGrid({
                   timeLabel = `${startLabel} → ${endLabel}`;
                 }
                 const isDone = block.completed === 1;
+                const blockLayout = overlapLayout.get(`block-${block.id}`) || { index: 0, total: 1 };
+                const blockShares = blockLayout.total > 1;
+                // Alone: the usual 4px gap each side. Sharing: its own lane, with a 2px gap.
+                const blockInset = blockShares ? 2 : 4;
+                const blockWidthPercent = 100 / blockLayout.total;
 
                 return (
                   <div
                     key={`block-${block.id}`}
-                    className={`group/block absolute left-1 right-1 z-10 rounded px-2 py-1 overflow-visible ${isResizingThis ? 'cursor-ns-resize ring-2 ring-slate-400' : 'cursor-grab'} ${
+                    className={`group/block absolute z-10 rounded ${blockShares ? 'px-1' : 'px-2'} py-1 overflow-visible ${isResizingThis ? 'cursor-ns-resize ring-2 ring-slate-400' : 'cursor-grab'} ${
                       isDone
                         ? 'bg-slate-50 border-l-2 border-l-emerald-400 text-slate-400'
                         : 'bg-slate-100 border-l-2 border-l-slate-400 text-slate-600 hover:bg-slate-200/70'
@@ -646,6 +606,8 @@ export default function TimeGrid({
                     style={{
                       top: topPx,
                       height: heightPx,
+                      left: `calc(${blockLayout.index * blockWidthPercent}% + ${blockInset}px)`,
+                      width: `calc(${blockWidthPercent}% - ${blockInset * 2}px)`,
                       // Disable pointer events on ALL blocks while dragging a block,
                       // so the drop falls through to the underlying slot div
                       pointerEvents: draggingBlockId !== null ? 'none' : undefined,
@@ -759,12 +721,21 @@ export default function TimeGrid({
                 );
               })}
 
-              {/* Waiting events from a connected calendar: dashed, on the right so any visit underneath stays visible */}
-              {pendingCalendarEvents.filter((ev) => ev.start_date === col.dateStr).map((ev) => {
+              {/* Waiting events from a connected calendar: dashed. Alone they sit on the right as before;
+                  when they share time with a visit or block they get their own lane beside it. */}
+              {colPending.map((ev) => {
                 const [eh, em] = ev.start_time.split(':').map((x) => parseInt(x, 10) || 0);
-                if (eh < startHour) return null;
+                const calLayout = overlapLayout.get(`cal-${ev.id}`) || { index: 0, total: 1 };
+                const calWidthPercent = 100 / calLayout.total;
+                const calPosition: React.CSSProperties =
+                  calLayout.total > 1
+                    ? {
+                        left: `calc(${calLayout.index * calWidthPercent}% + 2px)`,
+                        width: `calc(${calWidthPercent}% - 4px)`,
+                      }
+                    : { left: '40%', right: 2 };
                 const topPx = ((eh - startHour) * 60 + em) * PX_PER_MINUTE;
-                const heightPx = Math.max(ev.duration_minutes * PX_PER_MINUTE, 24);
+                const heightPx = Math.max(ev.duration_minutes * PX_PER_MINUTE, MIN_BLOCK_PX);
                 const h12 = eh === 0 ? 12 : eh > 12 ? eh - 12 : eh;
                 const timeLabel = `${h12}${em ? `:${String(em).padStart(2, '0')}` : ''}${eh >= 12 ? 'p' : 'a'}`;
                 return (
@@ -774,7 +745,7 @@ export default function TimeGrid({
                     tabIndex={0}
                     data-testid="calendar-pending"
                     className="absolute z-20 rounded border-2 border-dashed border-amber-400 bg-amber-50/95 px-1.5 py-0.5 cursor-pointer hover:bg-amber-100 hover:shadow-md overflow-hidden"
-                    style={{ top: topPx, height: heightPx, left: '40%', right: 2 }}
+                    style={{ top: topPx, height: heightPx, ...calPosition }}
                     title={`From your calendar: ${ev.title || '(no title)'} — click to add it`}
                     onClick={(e) => { e.stopPropagation(); onPendingCalendarEventClick?.(ev); }}
                     onKeyDown={(e) => { if (e.key === 'Enter') onPendingCalendarEventClick?.(ev); }}

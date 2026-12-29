@@ -133,7 +133,7 @@ export async function openAppointmentDoc(appt: Appointment, navigate: NavigateFu
     });
     return;
   }
-  if (appt.status === 'completed' || appt.status === 'scheduled') {
+  if (isActive(appt)) {
     navigate(`/clients/${appt.client_id}/note/new`, {
       state: {
         appointmentId: appt.id,

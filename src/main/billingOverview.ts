@@ -7,6 +7,9 @@
  *
  * Who pays: a visit for an agency is Contracts; otherwise the app-wide rule in billingOptions
  * (what was chosen for the visit, else insurance only when the patient has insurance on file).
+ *
+ * A W-2 job is an agency that pays through its payroll. Its visits still need their paperwork, but
+ * they are never invoiced: once the paperwork is done the expected pay counts as paid.
  */
 import { effectivePayer, hasInsuranceOnFile } from '../shared/billingOptions';
 import { noteCptLines, splitVisitCharge, visitFeeTotal } from '../shared/claimChecks';
@@ -97,7 +100,7 @@ export function splitCents(total: number, shares: number[]): number[] {
   });
 }
 
-export function buildBillingOverview(db: any, today: string, clearinghouseConnected = false, clearinghouseTest = false): BillingOverview {
+export function buildBillingOverview(db: any, today: string, clearinghouseConnected = false, clearinghouseTest = false, opts: { allPaid?: boolean } = {}): BillingOverview {
   const items: BillingItem[] = [];
   const push = (i: Partial<BillingItem> & Pick<BillingItem, 'key' | 'group' | 'lane' | 'stage' | 'date' | 'amount' | 'sessions'>): BillingItem => {
     const item: BillingItem = {
@@ -112,7 +115,7 @@ export function buildBillingOverview(db: any, today: string, clearinghouseConnec
     'SELECT id, first_name, last_name, insurance_payer, default_cpt_code, deleted_at FROM clients',
   ).all() as any[]).map((c) => [c.id, c]));
   const entities = new Map<number, any>((db.prepare(
-    'SELECT id, name, billing_cycle, billing_day, requires_notes, cancellation_fee, no_show_fee, deleted_at FROM contracted_entities',
+    'SELECT id, name, billing_cycle, billing_day, requires_notes, cancellation_fee, no_show_fee, is_w2, deleted_at FROM contracted_entities',
   ).all() as any[]).map((e) => [e.id, e]));
   const nameOf = (id: number | null | undefined) => {
     const c = id ? clients.get(id) : null;
@@ -252,7 +255,11 @@ export function buildBillingOverview(db: any, today: string, clearinghouseConnec
       const invoiced = (!!appt && (liveInvoices.has(appt.contract_invoice_id) || apptsOnInvoices.has(appt.id)))
         || (!!note && notesOnInvoices.has(note.id));
       const bill = `con-${entityId}-${monthKey(date)}`;
+      // A W-2 job: nothing to invoice, so no fees for missed visits and no "needs invoice".
+      // Visits put on an invoice before the agency was marked W-2 stay with that invoice.
+      const w2 = !!entity.is_w2 && !invoiced;
       if (appt && isOff(appt) && !note) {
+        if (w2) continue;
         const fee = Number(appt.status === 'cancelled' ? entity.cancellation_fee : entity.no_show_fee) || 0;
         if (fee > 0 && !invoiced) {
           push({
@@ -268,6 +275,16 @@ export function buildBillingOverview(db: any, today: string, clearinghouseConnec
       if (invoiced && stage === 'bill') continue;
       const amount = Number(appt?.entity_rate) || Number(note?.rate_override)
         || entityRate(entityId, note ? noteCptLines(note)[0]?.code || '' : '') || Number(note?.charge_amount) || 0;
+      if (w2) {
+        const done = stage === 'bill';
+        push({
+          ...base, lane: 'con', who, org: entity.name, amount, sessions: 1, w2: true,
+          ...(done
+            ? { group: `w2-${entityId}-${monthKey(date)}`, stage: 'paid' as BillingStage, label: 'W-2, expected pay', paidOn: date }
+            : { group: key, stage, label: 'W-2' }),
+        });
+        continue;
+      }
       push({
         ...base, group: stage === 'bill' ? bill : key, lane: 'con', stage, who, org: entity.name,
         amount: invoiced ? 0 : amount, sessions: invoiced ? 0 : 1, alreadyBilled: invoiced || undefined,
@@ -428,11 +445,22 @@ export function buildBillingOverview(db: any, today: string, clearinghouseConnec
   const oldest = addMonths(monthKey(today), -11);
   return {
     today,
-    items: items.filter((i) => i.stage !== 'paid' || i.month >= oldest || monthKey(i.paidOn || '') >= oldest),
+    items: opts.allPaid ? items : items.filter((i) => i.stage !== 'paid' || i.month >= oldest || monthKey(i.paidOn || '') >= oldest),
     entities: Array.from(entities.values()).filter((e) => !e.deleted_at)
-      .map((e) => ({ id: e.id, name: e.name, billing_cycle: e.billing_cycle || 'monthly', billing_day: e.billing_day ?? 1 })),
+      .map((e) => ({ id: e.id, name: e.name, billing_cycle: e.billing_cycle || 'monthly', billing_day: e.billing_day ?? 1, is_w2: !!e.is_w2 })),
     lastMethod,
     clearinghouseConnected,
     clearinghouseTest,
   };
+}
+
+/** Expected pay for the visits at W-2 jobs between two days, by agency. Never invoiced, so no invoice total has it. */
+export function w2PayByEntity(db: any, from: string, to: string, today: string): Array<{ entity_id: number; entity_name: string; total: number; count: number }> {
+  const visits = buildBillingOverview(db, today, false, false, { allPaid: true }).items
+    .filter((i) => i.w2 && i.entity_id && i.date >= from && i.date <= to);
+  return Array.from(groupBy(visits, (i) => i.entity_id as number), ([entity_id, list]) => ({
+    entity_id, entity_name: list[0].org,
+    total: Math.round(list.reduce((t, i) => t + i.amount, 0) * 100) / 100,
+    count: list.reduce((t, i) => t + i.sessions, 0),
+  })).sort((a, b) => b.total - a.total);
 }

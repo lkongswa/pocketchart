@@ -9,6 +9,7 @@ import { ClaimMDProvider } from './providers/ClaimMDProvider';
 const PROVIDER_KEY = 'clearinghouse_provider';
 const credsKey = (type: string) => `secure_clearinghouse_creds_${type}`;
 const lastAnswerKey = (type: string) => `clearinghouse_last_answer_${type}`;
+const lastReportKey = (type: string) => `clearinghouse_last_report_${type}`;
 
 export class ClearinghouseRouter {
   private provider: ClearinghouseProvider | null = null;
@@ -61,7 +62,7 @@ export class ClearinghouseRouter {
       save.run(PROVIDER_KEY, type);
       save.run(credsKey(type), encryptSecure(JSON.stringify(credentials)));
       // Another account counts its answers from the start.
-      db.prepare('DELETE FROM settings WHERE key = ?').run(lastAnswerKey(type));
+      db.prepare('DELETE FROM settings WHERE key IN (?, ?)').run(lastAnswerKey(type), lastReportKey(type));
     })();
     this.provider = provider;
     this.type = type as ClearinghouseProviderType;
@@ -69,7 +70,7 @@ export class ClearinghouseRouter {
   }
 
   disconnect(db: Database.Database): void {
-    if (this.type) db.prepare('DELETE FROM settings WHERE key IN (?, ?)').run(credsKey(this.type), lastAnswerKey(this.type));
+    if (this.type) db.prepare('DELETE FROM settings WHERE key IN (?, ?, ?)').run(credsKey(this.type), lastAnswerKey(this.type), lastReportKey(this.type));
     db.prepare('DELETE FROM settings WHERE key = ?').run(PROVIDER_KEY);
     this.provider = null;
     this.type = null;
@@ -81,6 +82,20 @@ export class ClearinghouseRouter {
     const key = lastAnswerKey(this.type!);
     const after = (db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as any)?.value || '0';
     const news = await provider.getAnswers(after);
+    if (this.provider !== provider) throw new Error('The clearinghouse was changed. Check again.');
+    return db.transaction(() => {
+      const result = apply(news);
+      db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, news.lastId);
+      return result;
+    })();
+  }
+
+  /** The same for payment reports: fetch what is new, apply it, then remember how far it read. */
+  async collectPaymentReports<T>(db: Database.Database, apply: (news: Awaited<ReturnType<ClearinghouseProvider['getPaymentReports']>>) => T): Promise<T> {
+    const provider = this.getProvider();
+    const key = lastReportKey(this.type!);
+    const after = (db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as any)?.value || '0';
+    const news = await provider.getPaymentReports(after);
     if (this.provider !== provider) throw new Error('The clearinghouse was changed. Check again.');
     return db.transaction(() => {
       const result = apply(news);

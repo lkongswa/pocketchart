@@ -9,11 +9,12 @@ import { setupEncryption, unlockWithPassphrase, unlockWithRecoveryKey, changePas
 import type { KeystoreData } from './keystore';
 import { seedDemoData } from './seedDemoData';
 import { jsPDF } from 'jspdf';
-import { PDFDocument as PDFLibDocument } from 'pdf-lib';
+import { PDFDocument as PDFLibDocument, PDFTextField, PDFDropdown, PDFRadioGroup } from 'pdf-lib';
 import { v4 as uuidv4 } from 'uuid';
 import archiver from 'archiver';
 import AdmZip from 'adm-zip';
 import { addBackupFiles, extractBackupFiles, isDocumentFile, putBackFiles, storedFilePath } from './backupFiles';
+import { createAppZoom } from './appZoom';
 import { autoUpdater } from 'electron-updater';
 import Stripe from 'stripe';
 import { requiresReferral as checkDirectAccess, getAllRules as getDirectAccessRules } from '../shared/directAccessRules';
@@ -28,11 +29,12 @@ import { amendSignedNote, listNoteAmendments as listNoteAmendmentsFrom, reportGo
 import { generateIntakePdf } from './intakeFormGenerator';
 import { assembleIntakePacket, checkIntakePdf, listPdfFields, type PacketPart } from './intakeOwnPdf';
 import { CHART_FIELD_KEYS, buildFieldValues, guessFieldMap, type PdfFieldInfo, type PdfFieldMap } from '../shared/intakeAutofill';
+import { guessDocumentCategory, readIntakeAnswers, sharesFormBoxes, type IntakeAnswer } from '../shared/documentSort';
 import { abnProblems, fillAbn, readAbnTemplate } from './abnForm';
 import { buildNotePdf, buildEvalPdf, buildBulkNotesPdf, buildSignatureLogPdf } from './notePdfGenerator';
 import { allTimeSegments, totalSegmentMinutes } from '../shared/timeSegments';
 import { listUnbilledSessions } from './unbilledSessions';
-import { buildBillingOverview } from './billingOverview';
+import { buildBillingOverview, w2PayByEntity } from './billingOverview';
 import { readIcs } from './calendarFeed/icsParse';
 import { applyInstances, calendarOwner, refreshOverlap, reviewRows, reviewCount, overlappingVisits } from './calendarFeed/calendarSync';
 import { loadPricingContext, priceVisits, restoreDiscountUse } from './invoicePricing';
@@ -40,6 +42,8 @@ import { applyClaimNews,
   SQL_NOTE_CLAIM_COLUMNS, SQL_NOTE_ON_CLAIM_FORM, SQL_NOTE_ON_LIVE_CLAIM, SQL_NOTE_SIGNED, answerClaim, claimNoteIds, createClaim, fixDeniedClaim, invoicePatientShare, markClaimSent, refreshClaim, trackClaimForm, undoClaim,
 } from './billingClaims';
 import type { ClaimAnswer, ClaimMethod } from '../shared/billingOverview';
+import { applyPaymentReports, claimForReport, reportMismatch, type PaymentReportResult, type ReportedClaim } from './billingClaims';
+import { parse835, readClaim } from '../shared/paymentReport';
 import type { DenialFixField } from '../shared/denialCodes';
 import { recalcInvoiceStatus, suggestMatches as suggestPaymentMatches, applyMatches as applyPaymentMatches, planOldestFirst, applyOldestFirst } from './paymentMatching';
 import type { NoteRow, EvalRow, PatientInfo, EntityInfo, GoalInfo } from './notePdfGenerator';
@@ -140,6 +144,12 @@ function writeUiPrefs(prefs: UiPrefs) {
     fs.writeFileSync(uiPrefsPath(), JSON.stringify(prefs));
   } catch { /* non-critical */ }
 }
+
+// One zoom level for the whole app (see appZoom.ts for why it must be re-applied).
+const appZoom = createAppZoom(
+  readUiPrefs().zoomLevel ?? DEFAULT_ZOOM_LEVEL,
+  (zoomLevel) => writeUiPrefs({ ...readUiPrefs(), zoomLevel }),
+);
 
 const isDev = process.env.NODE_ENV === 'development';
 const FORCE_PRO = false;
@@ -451,22 +461,8 @@ function createWindow() {
     }
   });
 
-  // Ctrl + mouse wheel zooms the whole UI; the level persists across launches
-  // and starts at the standard DEFAULT_ZOOM_LEVEL for fresh installs.
-  const savedZoom = readUiPrefs().zoomLevel ?? DEFAULT_ZOOM_LEVEL;
-  if (savedZoom !== 0) {
-    mainWindow.webContents.once('did-finish-load', () => {
-      mainWindow?.webContents.setZoomLevel(savedZoom);
-    });
-  }
-  mainWindow.webContents.on('zoom-changed', (_event, direction) => {
-    const wc = mainWindow?.webContents;
-    if (!wc) return;
-    const next = Math.max(-3, Math.min(4, wc.getZoomLevel() + (direction === 'in' ? 0.5 : -0.5)));
-    wc.setZoomLevel(next);
-    writeUiPrefs({ ...readUiPrefs(), zoomLevel: next });
-    wc.send('zoom:changed', next); // keep the top-bar zoom control in sync
-  });
+  // Zoom persists across launches, page changes and switching windows.
+  appZoom.attach(mainWindow);
 
   // Closing the window quits the app. Close-to-tray is opt-in from the tray menu
   // ("Keep running in tray when window closes"): only then does X hide instead.
@@ -543,18 +539,12 @@ app.on('before-quit', () => {
   isQuitting = true;
 });
 
-// ── UI zoom control (top-bar buttons; ctrl+wheel handled in createWindow) ──
+// ── UI zoom control (top-bar buttons; ctrl+wheel and the View menu are in appZoom.ts) ──
 ipcMain.handle('zoom:get', () => ({
-  level: mainWindow?.webContents.getZoomLevel() ?? readUiPrefs().zoomLevel ?? DEFAULT_ZOOM_LEVEL,
+  level: appZoom.get(),
   defaultLevel: DEFAULT_ZOOM_LEVEL,
 }));
-ipcMain.handle('zoom:set', (_event, level: number) => {
-  const clamped = Math.max(-3, Math.min(4, level));
-  mainWindow?.webContents.setZoomLevel(clamped);
-  writeUiPrefs({ ...readUiPrefs(), zoomLevel: clamped });
-  mainWindow?.webContents.send('zoom:changed', clamped);
-  return clamped;
-});
+ipcMain.handle('zoom:set', (_event, level: number) => appZoom.set(level));
 
 // ── Pop-out windows (bulk note "bang out" flow) ──
 // Opens an app route in its own smaller window: same preload/session, DB stays in
@@ -592,9 +582,8 @@ ipcMain.handle('appWindows:open', (_event, route: string) => {
   win.webContents.once('did-finish-load', () => {
     // The one-shot db:ready broadcast happened at startup — replay it for late windows.
     if (dbStartupComplete) win.webContents.send('db:ready');
-    const z = readUiPrefs().zoomLevel ?? DEFAULT_ZOOM_LEVEL;
-    if (z !== 0) win.webContents.setZoomLevel(z);
   });
+  appZoom.attach(win);
   wireContextMenu(win);
   childWindows.add(win);
   win.on('closed', () => {
@@ -609,6 +598,7 @@ ipcMain.handle('appWindows:open', (_event, route: string) => {
 });
 
 app.whenReady().then(() => {
+  appZoom.installMenu();
   createSplashWindow();
 
   // Phase 1: Register encryption IPC handlers BEFORE the DB is open.
@@ -2540,6 +2530,7 @@ function registerIpcHandlers() {
       WHERE n.client_id = ? AND ${SQL_NOTE_SIGNED} AND n.deleted_at IS NULL
         AND n.charge_amount > 0
         AND n.id NOT IN (SELECT DISTINCT note_id FROM invoice_items WHERE note_id IS NOT NULL)
+        AND (n.entity_id IS NULL OR n.entity_id NOT IN (SELECT id FROM contracted_entities WHERE is_w2 = 1))
       ORDER BY n.date_of_service DESC
     `).all(clientId);
   });
@@ -3138,7 +3129,7 @@ function registerIpcHandlers() {
   const apptSelectQuery = `
     SELECT a.*,
       c.first_name, c.last_name, c.discipline as client_discipline,
-      e.name as entity_name, e.requires_notes as entity_requires_notes,
+      e.name as entity_name, e.requires_notes as entity_requires_notes, e.is_w2 as entity_is_w2,
       cp.name as contractor_patient_name,
       lt.color_index as location_color,
       c.insurance_payer as client_insurance_payer,
@@ -5741,6 +5732,77 @@ function registerIpcHandlers() {
     return db.prepare('SELECT * FROM client_documents WHERE id = ?').get(result.lastInsertRowid);
   });
 
+  // A file dropped anywhere on a chart. PocketChart files it under the kind it can tell it is
+  // (see shared/documentSort.ts) and, for a filled-in intake form, sends back the answers that
+  // differ from the chart. Those are only saved if the practice ticks them.
+  safeHandle('documents:dropIn', async (_event, data: { clientId: number; filePath: string; text?: string }) => {
+    checkDroppedFile(data.filePath);
+
+    const originalName = path.basename(data.filePath);
+    const ext = path.extname(data.filePath);
+    const fileStats = fs.statSync(data.filePath);
+    const fileType = ext.toLowerCase().replace('.', '');
+
+    // The PDF's fill-in boxes and what is typed in them (none for a scan or a locked PDF).
+    const fieldNames: string[] = [];
+    const boxValues: Record<string, string> = {};
+    if (fileType === 'pdf' && fileStats.size <= 25 * 1024 * 1024) {
+      try {
+        const pdf = await PDFLibDocument.load(new Uint8Array(fs.readFileSync(data.filePath)));
+        for (const field of pdf.getForm().getFields()) {
+          const name = field.getName();
+          if (!name) continue;
+          fieldNames.push(name);
+          try {
+            const typed = field instanceof PDFTextField ? field.getText()
+              : field instanceof PDFDropdown ? field.getSelected().join(', ')
+              : field instanceof PDFRadioGroup ? field.getSelected()
+              : '';
+            if (typed && typed.trim()) boxValues[name] = typed;
+          } catch { /* a box that can't be read is left out */ }
+        }
+      } catch { /* not readable as a form: sorted by its name and words only */ }
+    }
+
+    // Is it one of the practice's own intake forms? Then its checked box map is used to read it.
+    let formMap: PdfFieldMap | null = null;
+    if (fieldNames.length > 0) {
+      const forms = db.prepare('SELECT pdf_fields, pdf_field_map FROM intake_form_templates WHERE pdf_fields IS NOT NULL').all() as any[];
+      for (const form of forms) {
+        const boxes = parseJson<PdfFieldInfo[]>(form.pdf_fields, []).map((f) => f.name);
+        if (sharesFormBoxes(fieldNames, boxes)) formMap = { ...(formMap || {}), ...parseJson<PdfFieldMap>(form.pdf_field_map, {}) };
+      }
+    }
+
+    const guess = guessDocumentCategory({
+      fileName: originalName,
+      text: String(data.text || '').slice(0, 20000),
+      fieldNames,
+      matchesIntakeForm: !!formMap,
+    });
+
+    const uuidName = `${uuidv4()}${ext}`;
+    const clientDocsDir = path.join(getDataPath(), 'documents', String(data.clientId));
+    fs.mkdirSync(clientDocsDir, { recursive: true });
+    fs.copyFileSync(data.filePath, path.join(clientDocsDir, uuidName));
+    const result = db.prepare(`
+      INSERT INTO client_documents (client_id, filename, original_name, file_type, file_size, category)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(data.clientId, uuidName, originalName, fileType, fileStats.size, guess.category);
+
+    let answers: IntakeAnswer[] = [];
+    if (guess.category === 'intake_form' && Object.keys(boxValues).length > 0) {
+      const client = db.prepare('SELECT * FROM clients WHERE id = ?').get(data.clientId) as any;
+      if (client) answers = readIntakeAnswers(boxValues, client, formMap);
+    }
+
+    return {
+      document: db.prepare('SELECT * FROM client_documents WHERE id = ?').get(result.lastInsertRowid),
+      sortedFrom: guess.from,
+      answers,
+    };
+  });
+
   safeHandle('documents:updateMeta', (_event, data: {
     documentId: number;
     certification_period_start?: string;
@@ -6207,6 +6269,20 @@ function registerIpcHandlers() {
     return `${prefix}-${String(seq).padStart(3, '0')}`;
   };
 
+  /** A W-2 job pays through its payroll, so nothing for it can be put on a new invoice. */
+  const refuseW2Invoice = (entityId: unknown): void => {
+    if (!entityId) return;
+    const e = db.prepare('SELECT name, is_w2 FROM contracted_entities WHERE id = ?').get(entityId) as any;
+    if (e?.is_w2) throw new Error(`${e.name} is a W-2 job, so its visits aren't invoiced.`);
+  };
+  /** The same refusal, decided by the agency each note or visit itself belongs to, whatever the screen sent. */
+  const refuseW2Visits = (noteIds: unknown[] = [], appointmentIds: unknown[] = []): void => {
+    const ofNote = db.prepare('SELECT entity_id FROM notes WHERE id = ?');
+    const ofAppt = db.prepare('SELECT entity_id FROM appointments WHERE id = ?');
+    for (const id of noteIds) if (id) refuseW2Invoice((ofNote.get(id) as any)?.entity_id);
+    for (const id of appointmentIds) if (id) refuseW2Invoice((ofAppt.get(id) as any)?.entity_id);
+  };
+
   // ── Invoices ──
   safeHandle('invoices:list', (_event, filters?: { clientId?: number; entityId?: number; status?: string; startDate?: string; endDate?: string }) => {
     // first/last service date + line count let invoice cards show "Oct 2 – Nov 6 · 38 sessions"
@@ -6252,6 +6328,8 @@ function registerIpcHandlers() {
   });
 
   safeHandle('invoices:create', (_event, data: any, items: any[]) => {
+    refuseW2Invoice(data.entity_id);
+    refuseW2Visits((items || []).map((i) => i?.note_id), (items || []).map((i) => i?.appointment_id));
     const invoiceNumber = generateInvoiceNumber();
     const result = db.prepare(`
       INSERT INTO invoices (client_id, entity_id, invoice_number, invoice_date, due_date, subtotal, discount_amount, total_amount, status, notes)
@@ -6277,7 +6355,7 @@ function registerIpcHandlers() {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const markApptDone = db.prepare(
-      "UPDATE appointments SET status = 'completed' WHERE id = ? AND status = 'scheduled' AND scheduled_date <= date('now', 'localtime')"
+      "UPDATE appointments SET status = 'completed' WHERE id = ? AND status IN ('scheduled', 'confirmed', 'tentative') AND scheduled_date <= date('now', 'localtime')"
     );
     for (const item of items || []) {
       insertItem.run(
@@ -6681,6 +6759,8 @@ function registerIpcHandlers() {
   });
 
   safeHandle('invoices:generateFromNotes', (_event, clientId: number, noteIds: number[], entityId?: number) => {
+    refuseW2Invoice(entityId);
+    refuseW2Visits(noteIds);
     // Guard: check if any of these notes (or their linked appointments) already have an invoice
     for (const nid of noteIds) {
       // Check direct note linkage
@@ -6882,6 +6962,7 @@ function registerIpcHandlers() {
 
   // Create a fee invoice (late cancel / no-show)
   safeHandle('invoices:createFeeInvoice', (_event, data: { client_id?: number; entity_id?: number; description: string; amount: number; service_date: string }) => {
+    refuseW2Invoice(data.entity_id);
     const invoiceNumber = generateInvoiceNumber();
     const result = db.prepare(`
       INSERT INTO invoices (client_id, entity_id, invoice_number, invoice_date, subtotal, total_amount, status)
@@ -7116,6 +7197,8 @@ function registerIpcHandlers() {
     entityId?: number;
   }) => {
     const { clientId, noteIds, entityId } = data;
+    refuseW2Invoice(entityId);
+    refuseW2Visits(noteIds);
 
     if (clientId && !entityId) {
       db.prepare(`
@@ -7194,6 +7277,8 @@ function registerIpcHandlers() {
     cptCode?: string;
   }) => {
     const { appointmentId, clientId, entityId } = data;
+    refuseW2Invoice(entityId);
+    refuseW2Visits([], [appointmentId]);
 
     // Guard: check if this appointment already has an invoice
     const existingInvoice = db.prepare(`
@@ -7611,6 +7696,12 @@ function registerIpcHandlers() {
     `).get(id) as any;
     if (!claim) throw new Error('Claim not found');
     const lines = db.prepare('SELECT * FROM claim_lines WHERE claim_id = ? ORDER BY line_number').all(id);
+    // This claim's part of its payment report, with what it means.
+    try {
+      const kept = claim.payment_report ? JSON.parse(claim.payment_report) : null;
+      claim.report = kept ? { ...kept, reading: readClaim(kept.claim, kept.payer) } : null;
+    } catch { claim.report = null; }
+    delete claim.payment_report;
     return { ...claim, lines };
   });
 
@@ -7845,7 +7936,43 @@ function registerIpcHandlers() {
     requireTier('pro');
     const changed = await clearinghouseRouter.collectAnswers(db, (news) => applyClaimNews(db, news.claims));
     for (const c of [...changed.accepted, ...changed.rejected]) claimLog('claim_status_set', c, { status: c.status, from: 'clearinghouse' });
-    return { accepted: changed.accepted.length, rejected: changed.rejected.length };
+    // Payment reports come from a separate list. If that list can't be read, the status check still counts.
+    let reports: PaymentReportResult = { paid: [], denied: [], left: [], others: 0, reports: 0 };
+    let reportProblem = '';
+    try {
+      reports = await clearinghouseRouter.collectPaymentReports(db, (news) => applyPaymentReports(db, news.reports));
+    } catch (err: any) { reportProblem = String(err?.message || err); }
+    for (const r of [...reports.paid, ...reports.denied]) claimLog('claim_status_set', r.claim, { status: r.claim.status, paid: r.claim.paid_amount, patient: r.claim.patient_responsibility, from: 'payment_report' });
+    for (const r of reports.left) claimLog('claim_payment_report_attached', r.claim, { status: r.claim.status, outcome: 'left', from: 'payment_report' });
+    const who = (clientId: number) => { const c = db.prepare('SELECT first_name, last_name FROM clients WHERE id = ?').get(clientId) as any; return c ? `${c.first_name} ${c.last_name}`.trim() : ''; };
+    const told = (list: ReportedClaim[]) => list.map((r) => ({ who: who(r.claim.client_id), claimNumber: r.claim.claim_number || '', headline: r.headline, paid: r.paid, patientOwes: r.patientOwes }));
+    return {
+      accepted: changed.accepted.length, rejected: changed.rejected.length,
+      reports: reports.reports, paid: told(reports.paid), denied: told(reports.denied), left: told(reports.left), others: reports.others, reportProblem,
+    };
+  });
+
+  // The payment reports kept so far, newest first.
+  safeHandle('claims:paymentReports', () => {
+    requireTier('pro');
+    return db.prepare('SELECT id, payer, check_number, pay_date, total, received_at FROM payment_reports ORDER BY id DESC LIMIT 200').all();
+  });
+
+  // One report, claim by claim, in plain words. A claim PocketChart didn't make is listed too, so it can be posted by hand elsewhere.
+  safeHandle('claims:paymentReport', (_event, id: number) => {
+    requireTier('pro');
+    const row = db.prepare('SELECT * FROM payment_reports WHERE id = ?').get(id) as any;
+    if (!row) throw new Error('That payment report is no longer here.');
+    auditLog({ actionType: 'payment_report_viewed', entityType: 'payment_report', entityId: id, detail: { checkNumber: row.check_number } });
+    const payments = parse835(row.content).map((remit) => ({
+      payer: remit.payer, checkNumber: remit.checkNumber, payDate: remit.payDate, method: remit.method, total: remit.total,
+      claims: remit.claims.map((c) => {
+        const mine = claimForReport(db, c);
+        const client = mine && db.prepare('SELECT first_name, last_name FROM clients WHERE id = ?').get(mine.client_id) as any;
+        return { claim: c, reading: readClaim(c, remit.payer), mismatch: mine ? reportMismatch(db, mine, c) : '', claimId: mine?.id || null, clientId: mine?.client_id || null, who: client ? `${client.first_name} ${client.last_name}`.trim() : '' };
+      }),
+    }));
+    return { id: row.id, payer: row.payer, checkNumber: row.check_number, payDate: row.pay_date, total: row.total, receivedAt: row.received_at, payments };
   });
 
   safeHandle('claims:answer', (_event, claimId: number, answer: ClaimAnswer) => {
@@ -8429,8 +8556,8 @@ function registerIpcHandlers() {
       INSERT INTO contracted_entities (name, contact_name, contact_last_name, contact_email, contact_phone, additional_emails,
         billing_address_street, billing_address_city, billing_address_state, billing_address_zip,
         default_note_type, notes, requires_notes, billing_cycle, billing_day, invoice_columns,
-        baa_on_file, baa_signed_date, cancellation_fee, no_show_fee, goals_on_every_note, default_cpt_code)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        baa_on_file, baa_signed_date, cancellation_fee, no_show_fee, goals_on_every_note, default_cpt_code, is_w2)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       data.name, data.contact_name || '', data.contact_last_name || '', data.contact_email || '', data.contact_phone || '',
       data.additional_emails || '',
@@ -8442,7 +8569,8 @@ function registerIpcHandlers() {
       data.baa_on_file ? 1 : 0, data.baa_signed_date ?? null,
       data.cancellation_fee ?? null, data.no_show_fee ?? null,
       data.goals_on_every_note ? 1 : 0,
-      (data.default_cpt_code || '').trim()
+      (data.default_cpt_code || '').trim(),
+      data.is_w2 ? 1 : 0
     );
     return db.prepare('SELECT * FROM contracted_entities WHERE id = ?').get(result.lastInsertRowid);
   });
@@ -8454,17 +8582,21 @@ function registerIpcHandlers() {
     const allowed = ['name', 'contact_name', 'contact_last_name', 'contact_email', 'contact_phone', 'additional_emails',
       'billing_address_street', 'billing_address_city', 'billing_address_state', 'billing_address_zip',
       'default_note_type', 'notes', 'requires_notes', 'billing_cycle', 'billing_day', 'invoice_columns',
-      'baa_on_file', 'baa_signed_date', 'cancellation_fee', 'no_show_fee', 'goals_on_every_note', 'default_cpt_code'];
+      'baa_on_file', 'baa_signed_date', 'cancellation_fee', 'no_show_fee', 'goals_on_every_note', 'default_cpt_code', 'is_w2'];
     for (const key of allowed) {
       if (data[key] !== undefined) {
         fields.push(`${key} = ?`);
-        values.push(key === 'requires_notes' || key === 'baa_on_file' || key === 'goals_on_every_note' ? (data[key] ? 1 : 0) : data[key]);
+        values.push(key === 'requires_notes' || key === 'baa_on_file' || key === 'goals_on_every_note' || key === 'is_w2' ? (data[key] ? 1 : 0) : data[key]);
       }
     }
     if (fields.length === 0) throw new Error('No fields to update');
     fields.push('updated_at = CURRENT_TIMESTAMP');
     values.push(id);
+    const wasW2 = data.is_w2 !== undefined ? !!(db.prepare('SELECT is_w2 FROM contracted_entities WHERE id = ?').get(id) as any)?.is_w2 : false;
     db.prepare(`UPDATE contracted_entities SET ${fields.join(', ')} WHERE id = ?`).run(...values);
+    if (data.is_w2 !== undefined && wasW2 !== !!data.is_w2) {
+      auditLog({ actionType: data.is_w2 ? 'entity_marked_w2' : 'entity_unmarked_w2', entityType: 'contracted_entity', entityId: id });
+    }
     return db.prepare('SELECT * FROM contracted_entities WHERE id = ?').get(id);
   });
 
@@ -8547,6 +8679,8 @@ function registerIpcHandlers() {
   // Generate an invoice from a set of contractor appointments
   safeHandle('contractedEntities:createInvoiceFromAppointments', (_event, entityId: number, appointmentIds: number[], invoiceDate: string, dueDate?: string, noteIds: number[] = []) => {
     requireTier('pro');
+    refuseW2Invoice(entityId);
+    refuseW2Visits(noteIds, appointmentIds);
     if (!appointmentIds.length && !noteIds.length) throw new Error('No appointments selected');
     const onLiveInvoice = db.prepare(`
       SELECT i.invoice_number FROM invoices i LEFT JOIN invoice_items ii ON ii.invoice_id = i.id
@@ -8672,14 +8806,14 @@ function registerIpcHandlers() {
   // Cross-cutting view: all contractor patients in the system, joined with their entity
   // name + visit stats.
   //
-  // VISIT DEFINITION: a past (or today) appointment that's not cancelled/no-show. The
+  // VISIT DEFINITION: a past (or today) appointment that's not cancelled/no-show/tentative. The
   // date alone is the signal "did they show up" — we don't require status='completed'
   // (most contractor visits get billed without attaching a per-visit note, so they
   // stay in 'scheduled' status forever) and we don't require an invoice (the appt
   // happened whether you've billed it yet or not). This matches the user's mental
   // model: "person came to a session = visit".
   //
-  // UPCOMING DEFINITION: future appointment still in 'scheduled' status. Today's
+  // UPCOMING DEFINITION: future appointment still Scheduled or Confirmed. Today's
   // appointments fall in 'visit', not 'upcoming'.
   safeHandle('contractorPatients:listAll', () => {
     requireTier('pro');
@@ -8692,7 +8826,7 @@ function registerIpcHandlers() {
           FROM appointments a
           WHERE a.contractor_patient_id = cp.id
             AND a.deleted_at IS NULL
-            AND a.status NOT IN ('cancelled', 'no-show')
+            AND a.status NOT IN ('cancelled', 'no-show', 'tentative')
             AND a.scheduled_date <= date('now', 'localtime')
         ) as last_visit_date,
         (
@@ -8700,7 +8834,7 @@ function registerIpcHandlers() {
           FROM appointments a
           WHERE a.contractor_patient_id = cp.id
             AND a.deleted_at IS NULL
-            AND a.status NOT IN ('cancelled', 'no-show')
+            AND a.status NOT IN ('cancelled', 'no-show', 'tentative')
             AND a.scheduled_date <= date('now', 'localtime')
         ) as visit_count,
         (
@@ -8708,7 +8842,7 @@ function registerIpcHandlers() {
           FROM appointments a
           WHERE a.contractor_patient_id = cp.id
             AND a.deleted_at IS NULL
-            AND a.status = 'scheduled'
+            AND a.status IN ('scheduled', 'confirmed')
             AND a.scheduled_date > date('now', 'localtime')
         ) as upcoming_count
       FROM contractor_patients cp
@@ -9497,6 +9631,7 @@ function registerIpcHandlers() {
       SELECT COUNT(*) AS count, COALESCE(SUM(charge_amount), 0) AS amount
       FROM notes n
       WHERE n.deleted_at IS NULL AND n.signed_at IS NOT NULL AND n.client_id IS NOT NULL
+        AND (n.entity_id IS NULL OR n.entity_id NOT IN (SELECT id FROM contracted_entities WHERE is_w2 = 1))
         AND n.id NOT IN (
           SELECT ii.note_id FROM invoice_items ii
           JOIN invoices i ON i.id = ii.invoice_id
@@ -11280,11 +11415,12 @@ function registerIpcHandlers() {
 
     const norm = (p: string) => (p || '').replace(/\D/g, '').slice(-10);
 
-    // Candidate appointments: reminded + still scheduled (small set).
+    // Candidate appointments: reminded + not yet marked (small set). A Tentative visit only gets
+    // here when a reminder was sent to it by hand.
     const candidates = db.prepare(`
-      SELECT a.id, a.client_id, a.scheduled_date, a.scheduled_time, a.reminder_status, c.phone
+      SELECT a.id, a.client_id, a.scheduled_date, a.scheduled_time, a.reminder_status, a.status, c.phone
       FROM appointments a JOIN clients c ON c.id = a.client_id
-      WHERE a.reminder_status IN ('sent','confirmed') AND a.status = 'scheduled' AND a.deleted_at IS NULL
+      WHERE a.reminder_status IN ('sent','confirmed') AND a.status IN ('scheduled', 'confirmed', 'tentative') AND a.deleted_at IS NULL
     `).all() as any[];
 
     let confirmed = 0;
@@ -11320,7 +11456,8 @@ function registerIpcHandlers() {
         appt.reminder_status = 'cancelled';
         cancelled++;
       } else if (isConfirm && appt.reminder_status === 'sent') {
-        db.prepare(`UPDATE appointments SET reminder_status='confirmed', reminder_responded_at=? WHERE id=?`).run(nowIso, appt.id);
+        // A yes from the client also turns the visit itself Confirmed.
+        db.prepare(`UPDATE appointments SET reminder_status='confirmed', reminder_responded_at=?, status='confirmed' WHERE id=?`).run(nowIso, appt.id);
         auditLog({ actionType: 'appointment_confirmed_by_text', entityType: 'appointment', entityId: appt.id, clientId: appt.client_id, detail: {} });
         appt.reminder_status = 'confirmed';
         confirmed++;
@@ -11701,7 +11838,7 @@ function registerIpcHandlers() {
 
     // Visits by entity
     const visitsByEntity = db.prepare(`
-      SELECT n.entity_id, ce.name AS entity_name, COUNT(*) AS count
+      SELECT n.entity_id, ce.name AS entity_name, COUNT(*) AS count, COALESCE(ce.is_w2, 0) AS is_w2
       FROM notes n
       LEFT JOIN contracted_entities ce ON ce.id = n.entity_id
       WHERE n.deleted_at IS NULL AND n.signed_at IS NOT NULL
@@ -11718,6 +11855,7 @@ function registerIpcHandlers() {
       reimbursedMileage: mileageRow.reimbursedMileage,
       deductibleMileage: mileageRow.deductibleMileage,
       visitsByEntity,
+      w2PayByEntity: w2PayByEntity(db, startDate, endDate, localToday()),
     };
   });
 
@@ -11750,6 +11888,13 @@ function registerIpcHandlers() {
       `).all(startDate, endDate) as any[];
       for (const r of revenueByEntity) {
         lines.push(`"${r.name}",${r.total.toFixed(2)}`);
+      }
+
+      const w2Pay = w2PayByEntity(db, startDate, endDate, localToday());
+      if (w2Pay.length > 0) {
+        lines.push('', 'W-2 Jobs (expected pay; never invoiced)');
+        lines.push('Agency,Visits,Expected Pay');
+        for (const r of w2Pay) lines.push(`"${r.entity_name}",${r.count},${r.total.toFixed(2)}`);
       }
 
       // Private pay

@@ -11,7 +11,7 @@ import {
   endOfMonth,
 } from 'date-fns';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Copy, Clipboard, Edit3, Trash2, X, Ban, AlertTriangle, ListTodo, ChevronLeft, ChevronRight, GripVertical, CheckCircle2, Undo2, Plus, FileText, Link2, Check, UserPlus, Lock, PanelRightOpen, PanelRightClose, Clock, Send, Search, CalendarClock, Video, RefreshCw } from 'lucide-react';
+import { Copy, Clipboard, Edit3, Trash2, X, Ban, AlertTriangle, ListTodo, ChevronLeft, ChevronRight, GripVertical, CheckCircle2, Undo2, Plus, FileText, Link2, Check, UserPlus, Lock, PanelRightOpen, PanelRightClose, Clock, Send, Search, CalendarClock, Video, RefreshCw, CircleDashed, CheckCheck } from 'lucide-react';
 import type { Appointment, AppointmentStatus, Invoice, InvoiceItem, DashboardTodo, CalendarBlock, QuickLink, CalendarPendingEvent, CalendarEventDetail, CalendarSyncStatus } from '../../shared/types';
 import { calendarLabel, syncToast } from '../utils/calendarSyncMessage';
 import { useTier } from '../hooks/useTier';
@@ -943,7 +943,7 @@ export default function CalendarPage() {
     try {
       const feeStr = await window.api.settings.get('late_cancel_fee');
       const fee = parseFloat(feeStr || '0');
-      if (fee > 0) {
+      if (fee > 0 && !appt.entity_is_w2) {
         const charge = window.confirm(`Charge late cancellation fee of $${fee.toFixed(2)}?`);
         if (charge) {
           await window.api.invoices.createFeeInvoice({
@@ -974,7 +974,7 @@ export default function CalendarPage() {
     try {
       const feeStr = await window.api.settings.get('no_show_fee');
       const fee = parseFloat(feeStr || '0');
-      if (fee > 0) {
+      if (fee > 0 && !appt.entity_is_w2) {
         const charge = window.confirm(`Charge no-show fee of $${fee.toFixed(2)}?`);
         if (charge) {
           await window.api.invoices.createFeeInvoice({
@@ -1023,7 +1023,7 @@ export default function CalendarPage() {
   const weekStart = startOfWeek(currentDate, { weekStartsOn: 1 });
 
   return (
-    <div className="p-6 h-screen flex gap-3 overflow-hidden">
+    <div className="absolute inset-0 p-6 flex gap-3 overflow-hidden">
       {/* ── Left column: toolbar sized to the calendar + the calendar itself ── */}
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
       <CalendarToolbar
@@ -1165,7 +1165,7 @@ export default function CalendarPage() {
       <div className="flex flex-col shrink-0 overflow-hidden">
         {/* Search — its own little container above the panel */}
         {todoSidebarOpen && (
-          <div className="mb-2 bg-white border border-gray-300 rounded-xl px-2 py-1.5 shadow-sm">
+          <div className="mb-2 bg-white border border-gray-300 rounded-xl p-2 shadow-sm">
             <div className="relative">
               <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[var(--color-text-secondary)] pointer-events-none" />
               <input
@@ -1239,20 +1239,21 @@ export default function CalendarPage() {
                 {/* Tab bar — collapse control lives on the LEFT edge so it can never
                     scroll out of view when the window is narrow (it used to hide
                     off the right edge under the horizontal-scroll layout). */}
-                <div className="flex items-center gap-0.5 px-2 py-1.5 bg-[var(--dh-head)]">
+                <div className="flex items-stretch gap-1 px-2 py-2 bg-[var(--dh-head)]">
                   <button
                     type="button"
-                    className="p-1.5 rounded-md text-[#e2e8f0] hover:bg-white/15 hover:text-white transition-colors flex-shrink-0"
+                    className="px-1.5 rounded-md text-[#e2e8f0] hover:bg-white/15 hover:text-white transition-colors flex-shrink-0"
                     onClick={() => setTodoSidebarOpen(false)}
                     title="Collapse sidebar"
                   >
                     <PanelRightClose size={15} />
                   </button>
-                  <div className="w-px h-4 bg-white/30 mx-0.5 flex-shrink-0" />
+                  <div className="w-px my-2 bg-white/30 flex-shrink-0" />
+                  {/* Icon above label, four equal widths: every tab fits the panel at any zoom. */}
                   {sidebarTabs.map((tab) => (
                     <button
                       key={tab.key}
-                      className={`relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                      className={`flex-1 min-w-0 flex flex-col items-center gap-1 px-0.5 py-1.5 rounded-md text-xs leading-none font-medium transition-colors ${
                         sidebarTab === tab.key
                           ? 'bg-[var(--color-surface)] text-[var(--color-text)]'
                           : 'text-[#e2e8f0] hover:bg-white/15 hover:text-white'
@@ -1260,10 +1261,8 @@ export default function CalendarPage() {
                       onClick={() => setSidebarTab(tab.key)}
                       title={tab.label}
                     >
-                      {tab.icon}
-                      {/* Active tab always shows its label; inactive tabs go icon-only unless
-                          the window is very wide — keeps all 4 tabs inside the 288px panel. */}
-                      <span className={sidebarTab === tab.key ? 'inline' : 'hidden 2xl:inline'}>{tab.label}</span>
+                      <span className="relative">{tab.icon}</span>
+                      <span>{tab.label}</span>
                     </button>
                   ))}
                 </div>
@@ -1272,18 +1271,18 @@ export default function CalendarPage() {
                 {sidebarTab === 'tasks' && (
                   <>
                     {/* Add task input */}
-                    <div className="px-2.5 py-2 border-b border-[var(--color-border)]">
-                      <div className="flex items-center gap-1.5">
+                    <div className="p-3 border-b border-[var(--color-border)]">
+                      <div className="flex items-center gap-2">
                         <input
                           type="text"
-                          className="flex-1 text-xs border border-[var(--color-border)] rounded-md px-2.5 py-1.5 focus:outline-none focus:border-teal-400 focus:ring-1 focus:ring-teal-400/30"
+                          className="flex-1 min-w-0 text-sm border border-[var(--color-border)] rounded-md px-2.5 py-1.5 focus:outline-none focus:border-teal-400 focus:ring-1 focus:ring-teal-400/30"
                           placeholder="Add a task..."
                           value={newTodoText}
                           onChange={(e) => setNewTodoText(e.target.value)}
                           onKeyDown={(e) => e.key === 'Enter' && handleAddTodo()}
                         />
                         <button
-                          className="p-1.5 bg-teal-500 text-white rounded-md text-xs hover:bg-teal-600 transition-colors disabled:opacity-40"
+                          className="p-2 flex-shrink-0 bg-teal-500 text-white rounded-md text-xs hover:bg-teal-600 transition-colors disabled:opacity-40"
                           onClick={handleAddTodo}
                           disabled={!newTodoText.trim()}
                         >
@@ -1293,7 +1292,7 @@ export default function CalendarPage() {
                     </div>
 
                     {/* Task list with drag handles */}
-                    <div className="flex-1 overflow-y-auto px-1.5 py-2 space-y-0.5">
+                    <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-0.5">
                       {sidebarTodos.length === 0 ? (
                         <div className="text-center text-[var(--color-text-secondary)] text-xs py-8 px-4">
                           No pending tasks.
@@ -1304,7 +1303,7 @@ export default function CalendarPage() {
                           return (
                           <div
                             key={todo.id}
-                            className={`group flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-gray-50 transition-colors ${isEditing ? '' : 'cursor-grab'}`}
+                            className={`group flex items-center gap-2 px-1.5 py-2 rounded-md hover:bg-gray-50 transition-colors ${isEditing ? '' : 'cursor-grab'}`}
                             draggable={!isEditing}
                             onDragStart={(e) => {
                               e.dataTransfer.setData('application/todo-id', todo.id.toString());
@@ -1340,7 +1339,7 @@ export default function CalendarPage() {
                               />
                             ) : (
                               <span
-                                className="text-xs text-[var(--color-text)] leading-tight flex-1 truncate cursor-text"
+                                className="text-sm text-[var(--color-text)] leading-snug flex-1 min-w-0 break-words cursor-text"
                                 onDoubleClick={() => handleStartEditTodo(todo)}
                                 title={todo.text}
                               >
@@ -1377,7 +1376,7 @@ export default function CalendarPage() {
                     </div>
 
                     {/* Drag hint footer */}
-                    <div className="px-3 py-2 border-t border-[var(--color-border)] text-[10px] text-[var(--color-text-secondary)]">
+                    <div className="px-3 py-2.5 border-t border-[var(--color-border)] text-xs leading-snug text-center text-[var(--color-text-secondary)]">
                       Drag a task onto the calendar to block time
                     </div>
                   </>
@@ -1386,11 +1385,11 @@ export default function CalendarPage() {
                 {/* ── Scratchpad Tab ── */}
                 {sidebarTab === 'scratchpad' && (
                   <div className="flex-1 flex flex-col overflow-hidden">
-                    <div className="flex items-center justify-end px-3 py-1 text-[10px] text-[var(--color-text-secondary)]">
+                    <div className="flex items-center justify-end px-3 pt-2 pb-1 text-xs text-[var(--color-text-secondary)]">
                       {scratchpadSaving ? 'Saving...' : 'Saved'}
                     </div>
                     <textarea
-                      className="flex-1 w-full px-3 pb-3 text-xs text-[var(--color-text)] resize-none focus:outline-none leading-relaxed"
+                      className="flex-1 w-full px-3 pb-3 text-sm text-[var(--color-text)] resize-none focus:outline-none leading-relaxed"
                       placeholder="Quick notes, reminders, anything..."
                       value={scratchpadContent}
                       onChange={(e) => handleScratchpadChange(e.target.value)}
@@ -1401,32 +1400,32 @@ export default function CalendarPage() {
                 {/* ── Links Tab ── */}
                 {sidebarTab === 'links' && (
                   <div className="flex-1 flex flex-col overflow-hidden">
-                    <div className="px-2.5 py-2 border-b border-[var(--color-border)] space-y-1">
+                    <div className="p-3 border-b border-[var(--color-border)] space-y-2">
                       <input
                         type="text"
-                        className="w-full text-xs border border-[var(--color-border)] rounded-md px-2.5 py-1.5 focus:outline-none focus:border-teal-400 focus:ring-1 focus:ring-teal-400/30"
+                        className="w-full text-sm border border-[var(--color-border)] rounded-md px-2.5 py-1.5 focus:outline-none focus:border-teal-400 focus:ring-1 focus:ring-teal-400/30"
                         placeholder="Title (optional)"
                         value={newLinkTitle}
                         onChange={(e) => setNewLinkTitle(e.target.value)}
                       />
-                      <div className="flex gap-1.5">
+                      <div className="flex items-center gap-2">
                         <input
                           type="text"
-                          className="flex-1 text-xs border border-[var(--color-border)] rounded-md px-2.5 py-1.5 focus:outline-none focus:border-teal-400 focus:ring-1 focus:ring-teal-400/30"
+                          className="flex-1 min-w-0 text-sm border border-[var(--color-border)] rounded-md px-2.5 py-1.5 focus:outline-none focus:border-teal-400 focus:ring-1 focus:ring-teal-400/30"
                           placeholder="https://..."
                           value={newLinkUrl}
                           onChange={(e) => setNewLinkUrl(e.target.value)}
                           onKeyDown={(e) => e.key === 'Enter' && handleAddLink()}
                         />
                         <button
-                          className="p-1.5 bg-teal-500 text-white rounded-md text-xs hover:bg-teal-600 transition-colors"
+                          className="p-2 flex-shrink-0 bg-teal-500 text-white rounded-md text-xs hover:bg-teal-600 transition-colors"
                           onClick={handleAddLink}
                         >
                           <Plus size={14} />
                         </button>
                       </div>
                     </div>
-                    <div className="flex-1 overflow-y-auto px-2 py-1 space-y-0.5">
+                    <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-0.5">
                       {quickLinks.length === 0 ? (
                         <div className="text-center text-[var(--color-text-secondary)] text-xs py-8 px-4">
                           No saved links.
@@ -1438,7 +1437,7 @@ export default function CalendarPage() {
                             className="group flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-gray-50 transition-colors"
                           >
                             <button
-                              className="flex-1 text-left text-xs text-teal-600 hover:text-teal-700 truncate"
+                              className="flex-1 min-w-0 text-left text-sm text-teal-600 hover:text-teal-700 truncate"
                               onClick={() => window.api.shell.openExternal(link.url)}
                               title={link.url}
                             >
@@ -1545,7 +1544,9 @@ export default function CalendarPage() {
         }
         // Status — switch in any direction (e.g. Attended → Scheduled). Current one is marked.
         const STATUS_OPTIONS: { value: AppointmentStatus; label: string; icon: React.ReactNode; cls: string }[] = [
+          { value: 'tentative', label: 'Tentative', icon: <CircleDashed size={14} />, cls: 'hover:bg-slate-50 text-slate-600' },
           { value: 'scheduled', label: 'Scheduled', icon: <Clock size={14} />, cls: 'hover:bg-blue-50 text-blue-700' },
+          { value: 'confirmed', label: 'Confirmed', icon: <CheckCheck size={14} />, cls: 'hover:bg-emerald-50 text-emerald-700' },
           { value: 'completed', label: 'Attended', icon: <CheckCircle2 size={14} />, cls: 'hover:bg-emerald-50 text-emerald-700' },
           { value: 'no-show', label: 'No-Show', icon: <AlertTriangle size={14} />, cls: 'hover:bg-orange-50 text-orange-700' },
           { value: 'cancelled', label: 'Cancelled', icon: <Ban size={14} />, cls: 'hover:bg-amber-50 text-amber-700' },

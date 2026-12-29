@@ -191,7 +191,7 @@ export function MyDayCard({ data, onRun, onPop, onCalendar, onDocumentation, onS
                 return (
                   <div key={a.id} role="button" tabIndex={0} className="dash-ugrid" title="Open the calendar on this day" onClick={go} onKeyDown={onEnter(go)}>
                     <span className="time">{formatTime(a.scheduled_time)}</span>
-                    <span className="who">{appointmentName(a)}{a.entity_id != null && a.entity_name ? <small> · {a.entity_name}</small> : null}</span>
+                    <span className="who">{appointmentName(a)}{a.entity_id != null && a.entity_name ? <small> · {a.entity_name}</small> : null}{a.status === 'tentative' ? <small> · tentative</small> : a.status === 'confirmed' ? <small> · confirmed</small> : null}</span>
                     <span className={`dash-kind k-${kind}`}>{kind === 'eval' ? 'Evaluation' : kind === 'recert' ? 'Recert' : 'Treatment'}</span>
                     <ReminderIndicator appt={a} onSend={onSendReminder} />
                   </div>

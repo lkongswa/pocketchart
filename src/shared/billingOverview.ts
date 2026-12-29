@@ -41,7 +41,9 @@ export interface BillingItem {
   alreadyBilled?: boolean;
   /** 'Share after Medicare': what the patient owes once the insurance has paid. */
   share?: string;
-  /** Small extra words: 'Evaluation', 'No-show fee', 'Part paid'. */
+  /** A visit at a W-2 job: never invoiced. Its amount is the expected pay, counted as paid once the paperwork is done. */
+  w2?: boolean;
+  /** Small extra words: 'Evaluation', 'No-show fee', 'Part paid', 'W-2'. */
   label?: string;
   method?: ClaimMethod;
   /** Sent, Processing, Pending. */
@@ -68,6 +70,7 @@ export interface BillingEntityInfo {
   name: string;
   billing_cycle: string;
   billing_day: number;
+  is_w2: boolean;
 }
 
 export interface BillingOverview {
@@ -124,4 +127,34 @@ export function contractInvoiceDue(entity: { billing_cycle?: string | null; bill
     return d.toISOString().slice(0, 10);
   }
   return null;
+}
+
+// ── Payment reports ──
+
+/** One claim a check of the clearinghouse changed, for the "what came back" window. */
+export interface ReportedClaimLine { who: string; claimNumber: string; headline: string; paid: number; patientOwes: number }
+
+export interface ClaimCheckResult {
+  accepted: number;
+  rejected: number;
+  /** Payment reports that arrived. */
+  reports: number;
+  paid: ReportedClaimLine[];
+  denied: ReportedClaimLine[];
+  /** Reported on, but left as they were. */
+  left: ReportedClaimLine[];
+  /** Claims on the reports that PocketChart didn't make. */
+  others: number;
+  /** Why the payment reports could not be read this time (the status check still counted). */
+  reportProblem: string;
+}
+
+export interface PaymentReportRow { id: number; payer: string; check_number: string; pay_date: string; total: number; received_at: string }
+
+export interface PaymentReportView {
+  id: number; payer: string; checkNumber: string; payDate: string; total: number; receivedAt: string;
+  payments: Array<{
+    payer: string; checkNumber: string; payDate: string; method: string; total: number;
+    claims: Array<{ claim: import('./paymentReport').RemitClaim; reading: import('./paymentReport').ClaimReading; /** Why the report may not be about this claim ('' when it agrees). */ mismatch: string; claimId: number | null; clientId: number | null; who: string }>;
+  }>;
 }

@@ -12,9 +12,10 @@ import type { CMS1500ReadinessCheck, FeeScheduleEntry, Invoice, Practice } from 
 import { computeClaimReadiness, useClaimSigner } from '../../hooks/useClaimReadiness';
 import { useLocalPreference } from '../../hooks/useLocalPreference';
 import BulkInvoiceSendModal from '../BulkInvoiceSendModal';
-import { ClaimDialog, ClaimStatusDialog, FixClaimDialog, FixDenialDialog, LookUpCodeDialog, RecordPaymentDialog } from './BillingDialogs';
+import { ClaimDetailsDialog, ClaimDialog, ProblemDialog, PaymentReportsDialog, ClaimStatusDialog, FixClaimDialog, FixDenialDialog, LookUpCodeDialog, RecordPaymentDialog } from './BillingDialogs';
 import { stageTitle, type Landed } from './backToBilling';
 import PayerTab, { type LaneState } from './PayerTab';
+import ChartClaimsList from './ChartClaimsList';
 import RevenueDashboard, { type DashState } from './RevenueDashboard';
 import { FAMILIES, LANES, LANE_NAME, STEPS, errorText, lastStep, money, plural, shortDay, toRows, when, type BillingRow, type Family } from './billingView';
 
@@ -36,6 +37,8 @@ interface Props {
   onToast: (message: string, bad?: boolean) => void;
   onChanged: () => void;
   onOpenInvoice: (id: number) => void;
+  /** On a patient's chart: only this patient's insurance visits, shown small. */
+  clientId?: number;
 }
 
 type Open =
@@ -44,9 +47,10 @@ type Open =
   | { kind: 'denied' | 'pay'; row: BillingRow }
   | { kind: 'fix'; row: BillingRow; problems: CMS1500ReadinessCheck[] }
   | { kind: 'lookup' }
+  | { kind: 'details'; row: BillingRow }
   | { kind: 'email'; invoices: Invoice[] };
 
-export default function BillingHome({ tab, params, go, practice, fees, stripeConnected, reloadKey, guard, onToast, onChanged, onOpenInvoice }: Props) {
+export default function BillingHome({ tab, params, go, practice, fees, stripeConnected, reloadKey, guard, onToast, onChanged, onOpenInvoice, clientId }: Props) {
   const navigate = useNavigate();
   const location = useLocation();
   // The visit a note page just came back from: shown at the top with where it is now.
@@ -64,14 +68,14 @@ export default function BillingHome({ tab, params, go, practice, fees, stripeCon
   const load = useCallback(async () => {
     try {
       const [overview, unbilled] = await Promise.all([window.api.billing.getOverview(), window.api.cms1500.getUnbilledClients()]);
-      setData(overview);
+      setData(clientId ? { ...overview, items: overview.items.filter((i) => i.client_id === clientId && (i.lane === 'ins' || !!i.share)) } : overview);
       setWaiting(unbilled);
       setFailed(null);
     } catch (err) {
       console.error('Failed to load billing:', err);
       setFailed(errorText(err, 'Billing couldn’t load.'));
     }
-  }, []);
+  }, [clientId]);
   useEffect(() => { load(); }, [load, reloadKey]);
 
   // ── Problems that would get a claim sent back, by visit group ──
@@ -100,7 +104,7 @@ export default function BillingHome({ tab, params, go, practice, fees, stripeCon
   // ── Coming back from a note ──
   useEffect(() => {
     const from = (location.state as { landed?: Landed } | null)?.landed;
-    if (!from) return;
+    if (!from || clientId) return;
     setLanded(from);
     setMarked(from.noteId ? [from.noteId] : []);
     document.querySelector('main')?.scrollTo(0, 0);
@@ -131,18 +135,34 @@ export default function BillingHome({ tab, params, go, practice, fees, stripeCon
 
   // ── Actions ──
   const notesOf = (rows: BillingRow[]) => rows.flatMap((r) => r.items.map((i) => i.note_id)).filter((id): id is number => !!id);
+  // Something that didn't work stays on screen until it is closed. Good news is a passing message.
+  const [problem, setProblem] = useState<string | null>(null);
+  // News worth reading slowly (what the insurance said): stays up until it is closed.
+  const [news, setNews] = useState<string | null>(null);
+  const [showReports, setShowReports] = useState(false);
+  const say = (message: string, bad?: boolean) => { if (bad) setProblem(message); else onToast(message); };
   const done = (message: string, bad?: boolean) => {
     if (open && 'row' in open) setMarked(notesOf([open.row]));
     if (open?.kind === 'claim') setMarked(notesOf(open.rows));
     setOpen(null);
-    if (message) onToast(message, bad);
+    if (message) say(message, bad);
     load();
     onChanged();
   };
   const checkAnswers = () => run(async () => {
-    const { accepted, rejected } = await window.api.claims.checkAnswers();
-    if (accepted + rejected === 0) return 'Nothing new from Claim.MD.';
-    return [accepted > 0 && `${plural(accepted, 'claim')} accepted.`, rejected > 0 && `${plural(rejected, 'claim')} sent back. See Denied.`].filter(Boolean).join(' ');
+    const r = await window.api.claims.checkAnswers();
+    const { accepted, rejected } = r;
+    const lines = [
+      accepted > 0 && `${plural(accepted, 'claim')} accepted by the insurance. Now processing; payment usually follows in about two weeks.`,
+      rejected > 0 && `${plural(rejected, 'claim')} sent back. Each one is marked Denied, with Fix and Resend.`,
+      ...r.paid.map((c) => `${c.who}, ${c.claimNumber}: ${c.headline} Now marked Paid.`),
+      ...r.denied.map((c) => `${c.who}, ${c.claimNumber}: ${c.headline} Now marked Denied. Click its date to see why and what to do.`),
+      ...r.left.map((c) => `${c.who}, ${c.claimNumber}: a payment report arrived, and the claim was left as it is. ${c.headline}`),
+      r.others > 0 && `${plural(r.others, 'payment')} on the reports ${r.others === 1 ? 'is' : 'are'} for claims not made in PocketChart. Open Payment Reports to see ${r.others === 1 ? 'it' : 'them'}.`,
+      r.reportProblem && `Payment reports could not be read this time. ${r.reportProblem}`,
+    ].filter(Boolean) as string[];
+    setNews(lines.length > 0 ? lines.join('\n') : 'Nothing new from Claim.MD since the last check.');
+    if (r.paid.length + r.denied.length + r.left.length > 0) { load(); onChanged(); }
   });
   const run = async (work: () => Promise<string | void>, rows: BillingRow[] = []) => {
     if (busy) return;
@@ -152,7 +172,7 @@ export default function BillingHome({ tab, params, go, practice, fees, stripeCon
       const message = await work();
       if (message) onToast(message);
     } catch (err) {
-      onToast(errorText(err), true);
+      say(errorText(err), true);
     } finally {
       setBusy(false);
       load();
@@ -164,7 +184,7 @@ export default function BillingHome({ tab, params, go, practice, fees, stripeCon
     toRows((data?.items || []).filter((i) => i.stage === row.first.stage && i.group === row.first.group))[0] || row;
 
   // Note pages come back here when they are done.
-  const back = { state: { returnTo: `${location.pathname}${location.search}` } };
+  const back = { state: { returnTo: clientId ? `/clients/${clientId}?tab=billing` : `${location.pathname}${location.search}` } };
   const writeNote = (r: BillingRow) => {
     const i = r.first;
     navigate(i.entity_id ? `/contractor-note/new?appointmentId=${i.appointment_id}` : `/clients/${i.client_id}/note/new?date=${i.date}&appointmentId=${i.appointment_id}`, back);
@@ -314,6 +334,12 @@ export default function BillingHome({ tab, params, go, practice, fees, stripeCon
 
   const openRow = (r: BillingRow) => {
     const i = r.first;
+    if (clientId) {
+      // Already on the chart: a row opens its visit's note (or evaluation).
+      if (r.visits === 1 && i.note_id) navigate(`/clients/${clientId}/note/${i.note_id}`, back);
+      else if (r.visits === 1 && i.eval_id) navigate(`/clients/${clientId}/eval/${i.eval_id}`, back);
+      return;
+    }
     if (i.invoice_id && !i.entity_id) onOpenInvoice(i.invoice_id);
     else if (i.entity_id) navigate(`/entities/${i.entity_id}`);
     else if (i.client_id) navigate(`/clients/${i.client_id}`);
@@ -367,17 +393,32 @@ export default function BillingHome({ tab, params, go, practice, fees, stripeCon
     const asked = (param('step') || '').split(',');
     const steps = STEPS[lane].map(([k]) => k).filter((k) => asked.includes(k));
     const state: LaneState = { steps: steps.length > 0 ? steps : null, month, sort: param('sort') === 'new' ? 'new' : 'old' };
-    screen = (
+    const tools = lane === 'ins' ? <>
+          {data.clearinghouseConnected && <button type="button" className="bv-btn" disabled={busy} onClick={checkAnswers}>Check Claim Status</button>}
+          {data.clearinghouseConnected && <button type="button" className="bv-btn" onClick={() => setShowReports(true)}>Payment Reports</button>}
+          <button type="button" className="bv-btn" onClick={() => setOpen({ kind: 'lookup' })}>Look Up a Code</button>
+        </> : null;
+    const openVisit = (i: { note_id: number | null; eval_id: number | null }) => {
+      if (i.note_id) navigate(`/clients/${clientId}/note/${i.note_id}`, back);
+      else if (i.eval_id) navigate(`/clients/${clientId}/eval/${i.eval_id}`, back);
+    };
+    screen = clientId ? (
+      <ChartClaimsList
+        data={data} problemOf={problemOf} actions={(r) => buttons(r, true)} tools={tools}
+        onOpenVisit={openVisit} onOpenClaim={(r) => setOpen({ kind: 'details', row: whole(r) })}
+      />
+    ) : (
       <PayerTab
-        lane={lane} data={data} state={state} problemOf={problemOf} actions={(r) => buttons(r, false)} sectionAction={sectionAction} onOpenRow={openRow} isMarked={isMarked}
+        lane={lane} data={data} state={state} compact={!!clientId} problemOf={problemOf} actions={(r) => buttons(r, false)} sectionAction={sectionAction} onOpenRow={openRow} isMarked={isMarked}
         onChange={(next) => {
           const s = { ...state, ...next };
           go({ step: s.steps?.join(',') || null, month: s.month, sort: s.sort === 'new' ? 'new' : null }, true);
         }}
         tools={lane === 'ins' ? <>
-          {data.clearinghouseConnected && <button type="button" className="bv-btn" disabled={busy} onClick={checkAnswers}>Check for Answers</button>}
+          {data.clearinghouseConnected && <button type="button" className="bv-btn" disabled={busy} onClick={checkAnswers}>Check Claim Status</button>}
+          {data.clearinghouseConnected && <button type="button" className="bv-btn" onClick={() => setShowReports(true)}>Payment Reports</button>}
           <button type="button" className="bv-btn" onClick={() => setOpen({ kind: 'lookup' })}>Look Up a Code</button>
-          <button type="button" className="bv-btn" onClick={() => go({ tab: 'cms1500' })}>Claim Preview</button>
+          {!clientId && <button type="button" className="bv-btn" onClick={() => go({ tab: 'cms1500' })}>Claim Preview</button>}
         </> : lane === 'pp' ? <button type="button" className="bv-btn" onClick={() => go({ tab: 'stripe' })}>Stripe Payments</button> : null}
       />
     );
@@ -391,7 +432,7 @@ export default function BillingHome({ tab, params, go, practice, fees, stripeCon
   };
   const landedNote = landedRow?.items.find((i) => i.note_id === landed?.noteId) || landedRow?.first;
   const last = landedRow && lastStep(landedRow);
-  const strip = !landed || (!landedRow && !landed.done) ? null : (
+  const strip = clientId || !landed || (!landedRow && !landed.done) ? null : (
     <section className="bv-landed" role="status" data-testid="billing-landed">
       <div>
         {landedRow && landedNote ? <>
@@ -420,6 +461,15 @@ export default function BillingHome({ tab, params, go, practice, fees, stripeCon
       {open?.kind === 'fix' && (
         <FixClaimDialog row={open.row} problems={open.problems} onClose={() => setOpen(null)} onDone={done} onAnyway={() => setOpen({ kind: 'claim', rows: [open.row] })} />
       )}
+      {open?.kind === 'details' && (
+        <ClaimDetailsDialog
+          row={open.row} today={data.today} actions={buttons(open.row, false)} onClose={() => setOpen(null)}
+          onOpenVisit={(noteId) => { setOpen(null); navigate(`/clients/${open.row.first.client_id}/note/${noteId}`, back); }}
+        />
+      )}
+      {problem && <ProblemDialog text={problem} onClose={() => setProblem(null)} />}
+      {news && <ProblemDialog title="Claim Status" text={news} onClose={() => setNews(null)} />}
+      {showReports && <PaymentReportsDialog onClose={() => setShowReports(false)} onOpenClaim={(id) => { setShowReports(false); navigate(`/clients/${id}?tab=billing`); }} />}
       {open?.kind === 'lookup' && <LookUpCodeDialog onClose={() => setOpen(null)} />}
       {open?.kind === 'email' && <BulkInvoiceSendModal invoices={open.invoices} onClose={() => done('')} onSent={(sent) => { if (sent.length > 0) onToast(`${plural(sent.length, 'invoice')} sent (${money(open.invoices.filter((v) => sent.some((x) => x.id === v.id)).reduce((t, v) => t + v.total_amount, 0))}).`); }} />}
     </>

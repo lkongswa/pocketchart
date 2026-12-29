@@ -278,6 +278,8 @@ const api = {
       filePath: string;
       category?: string;
     }) => ipcRenderer.invoke('documents:uploadFromPath', data),
+    /** A file dropped on a chart: filed under the kind PocketChart can tell it is. */
+    dropIn: (data: { clientId: number; filePath: string; text?: string }) => ipcRenderer.invoke('documents:dropIn', data),
     /** Where a dropped file is on this computer ('' if it isn't on it). Electron no longer puts it on File.path. */
     pathForFile: (file: Parameters<typeof webUtils.getPathForFile>[0]) => webUtils.getPathForFile(file),
     updateMeta: (data: {
@@ -429,6 +431,8 @@ const api = {
     markSent: (claimIds: number[], method: string) => ipcRenderer.invoke('claims:markSent', claimIds, method),
     submitElectronic: (claimId: number) => ipcRenderer.invoke('claims:submitElectronic', claimId),
     checkAnswers: () => ipcRenderer.invoke('claims:checkAnswers'),
+    paymentReports: () => ipcRenderer.invoke('claims:paymentReports'),
+    paymentReport: (id: number) => ipcRenderer.invoke('claims:paymentReport', id),
     answer: (claimId: number, answer: any) => ipcRenderer.invoke('claims:answer', claimId, answer),
     fixDenied: (claimId: number, fix: any) => ipcRenderer.invoke('claims:fixDenied', claimId, fix),
     undo: (claimId: number) => ipcRenderer.invoke('claims:undo', claimId),

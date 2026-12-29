@@ -7,11 +7,12 @@
  * Never log what is sent or received: it holds patient details and the key.
  */
 import type { Claim837Envelope } from '../../edi837Generator';
-import type { ClaimAnswerNews, ClaimSubmissionResult, ClearinghouseProvider, ConnectionTestResult, CoverageAnswer, PayerInfo } from '../ClearinghouseProvider';
+import type { ClaimAnswerNews, ClaimSubmissionResult, ClearinghouseProvider, ConnectionTestResult, CoverageAnswer, PayerInfo, PaymentReportNews } from '../ClearinghouseProvider';
 import { parseXml, XmlNode } from '../xml';
 
 const HOST = 'https://svc.claim.md/services';
 const TIMEOUT_MS = 60_000;
+const MAX_REPORTS = 25;
 const NEVER_LEFT = ['ENOTFOUND', 'ECONNREFUSED', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT'];
 
 type Answer = { ok: true; root: XmlNode } | { ok: false; message: string; /** It may have arrived anyway. */ unsure?: boolean; /** Claim.MD answered with an <error>. */ said?: boolean };
@@ -108,6 +109,32 @@ export class ClaimMDProvider implements ClearinghouseProvider {
     const answer = await this.call('eligdata', this.form(fields));
     if (answer.ok) return { answered: true, root: answer.root };
     return { answered: false, refused: !!answer.said, message: answer.message };
+  }
+
+  /**
+   * Payment reports newer than `after` (eralist), each fetched as its 835 file (era835). At most
+   * MAX_REPORTS a time, oldest first, so a long backlog comes in over a few checks and nothing is skipped.
+   */
+  async getPaymentReports(after: string): Promise<PaymentReportNews> {
+    const list = await this.call('eralist', this.form({ ERAID: after || '0' }));
+    if (!list.ok) {
+      // An empty list can come back as an <error>: that is "nothing new", not a failure.
+      if (list.said && /no (new |matching )?(era|result|record|remit)|not found|none found/i.test(list.message)) return { lastId: after || '0', reports: [] };
+      throw new Error(list.message);
+    }
+    const ids = named(list.root, 'era').map((e) => e.attrs.eraid || '').filter((id) => /^\d+$/.test(id))
+      .sort((a, b) => Number(a) - Number(b)).filter((id) => Number(id) > Number(after || '0'));
+    const reports: PaymentReportNews['reports'] = [];
+    for (const id of ids.slice(0, MAX_REPORTS)) {
+      const one = await this.call('era835', this.form({ eraid: id }));
+      if (!one.ok) throw new Error(one.message);
+      const data = named(one.root, 'data')[0];
+      const file = ((data ? data.text : one.root.text) || '').trim();
+      // Reading on past an empty one would lose it for good.
+      if (!file) throw new Error(`Claim.MD sent payment report ${id} with nothing in it. Try again later.`);
+      reports.push({ id, file });
+    }
+    return { lastId: reports.length > 0 ? reports[reports.length - 1].id : after || '0', reports };
   }
 
   /** Everything Claim.MD has said about claims since the last time. `after` is the lastId it gave then. */

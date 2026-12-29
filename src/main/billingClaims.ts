@@ -6,6 +6,7 @@ import { claimModifiers, noteCptLines, splitVisitCharge } from '../shared/claimC
 import { parseDenialCodes } from '../shared/denialCodes';
 import type { DenialFixField } from '../shared/denialCodes';
 import type { ClaimAnswer, ClaimMethod } from '../shared/billingOverview';
+import { parse835, readClaim, type ClaimReport, type RemitClaim } from '../shared/paymentReport';
 
 /** SQL test for "this note is already on a claim" (n = notes alias). */
 export const SQL_NOTE_ON_LIVE_CLAIM = `EXISTS (
@@ -233,6 +234,99 @@ export function applyClaimNews(db: any, news: ClaimNews[]): { accepted: any[]; r
     }
   }
   return { accepted, rejected };
+}
+
+export interface ReportedClaim { claim: any; paid: number; patientOwes: number; headline: string }
+
+export interface PaymentReportResult {
+  paid: ReportedClaim[];
+  denied: ReportedClaim[];
+  /** Read and kept on the claim, but the claim was left as it is (already answered, taken back, or the patient already invoiced). */
+  left: ReportedClaim[];
+  /** Claims on the reports that PocketChart didn't make (sent from another program). */
+  others: number;
+  reports: number;
+}
+
+/** The claim a report line is about: the number PocketChart put on it comes back unchanged. */
+export function claimForReport(db: any, c: RemitClaim): any {
+  const number = c.claimNumber.trim();
+  if (!number) return null;
+  const found = db.prepare('SELECT * FROM claims WHERE deleted_at IS NULL AND UPPER(claim_number) = UPPER(?)').all(number) as any[];
+  // Two claims with one number: no telling which is meant, so neither is touched.
+  return found.length === 1 ? found[0] : null;
+}
+
+/**
+ * Why a report can't be trusted to mark this claim by itself ('' when it can): the number matched,
+ * but the amount charged or the patient's name is not what PocketChart sent.
+ */
+export function reportMismatch(db: any, claim: any, c: RemitClaim): string {
+  const total = Number(claim.total_charge) || 0;
+  if (Math.abs(total - c.charged) > 0.005) return `The report is for a $${c.charged.toFixed(2)} claim, and this claim is $${total.toFixed(2)}.`;
+  const client = db.prepare('SELECT last_name FROM clients WHERE id = ?').get(claim.client_id) as any;
+  // Letters only, so O'Brien and OBRIEN agree. No name on either side can't be checked, so it isn't trusted.
+  const letters = (v: unknown): string => String(v || '').toUpperCase().replace(/[^A-Z]/g, '');
+  const last = letters(client?.last_name);
+  const theirs = letters(c.patientLast);
+  if (!last || !theirs) return 'The report does not name the patient, so it could not be checked against this claim.';
+  if (last !== theirs) return 'The patient’s name on the report is not this patient’s.';
+  return '';
+}
+
+/**
+ * Keeps each payment report, and marks the claims it answers: paid (with what the patient owes) or
+ * denied (with the codes). Only a claim still waiting is changed, and never one whose patient share
+ * is already on an invoice. A report already kept is not read twice.
+ */
+export function applyPaymentReports(db: any, reports: Array<{ id: string; file: string }>): PaymentReportResult {
+  const out: PaymentReportResult = { paid: [], denied: [], left: [], others: 0, reports: 0 };
+  for (const report of reports) {
+    if (db.prepare('SELECT 1 AS x FROM payment_reports WHERE era_id = ?').get(report.id)) continue;
+    const remits = parse835(report.file);
+    // Kept as read only when it really was. Stopping here means the next check asks for it again.
+    if (remits.length === 0) throw new Error(`Payment report ${report.id} from Claim.MD came back empty or unreadable, so nothing was changed. Open it in Claim.MD, and send a problem report if it looks fine there.`);
+    const first = remits[0];
+    db.prepare('INSERT INTO payment_reports (era_id, payer, check_number, pay_date, total, content) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(report.id, first?.payer || '', first?.checkNumber || '', first?.payDate || '', cents(remits.reduce((t, r) => t + r.total, 0)), report.file);
+    out.reports += 1;
+    for (const remit of remits) {
+      for (const c of remit.claims) {
+        const claim = claimForReport(db, c);
+        if (!claim) { out.others += 1; continue; }
+        const reading = readClaim(c, remit.payer);
+        const kept: ClaimReport = { payer: remit.payer, checkNumber: remit.checkNumber, payDate: remit.payDate, method: remit.method, claim: c };
+        const said = (row: any, why = ''): ReportedClaim => ({ claim: row, paid: reading.paid, patientOwes: reading.patientOwes, headline: [why, reading.headline].filter(Boolean).join(' ') });
+        const waiting = ['submitted', 'acknowledged', 'pending'].includes(claim.status);
+        const total = Number(claim.total_charge) || 0;
+        // The same rule as typing it in: paid plus the patient's share can't be more than the claim.
+        // A report that may be for someone else is never put on this claim. It stays in Payment Reports.
+        const notTheirs = reportMismatch(db, claim, c);
+        if (!notTheirs) db.prepare('UPDATE claims SET payment_report = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(JSON.stringify(kept), claim.id);
+        const mismatch = notTheirs
+          || (reading.outcome === 'paid' && cents(Math.max(0, reading.paid) + Math.max(0, reading.patientOwes)) > total ? 'The report adds up to more than the claim.' : '');
+        if (!waiting || mismatch || reading.outcome === 'reversed' || liveInvoice(db, claim.patient_invoice_id)) {
+          out.left.push(said(getClaim(db, claim.id), mismatch && `${mismatch} Check it by hand with Update Status.`));
+          continue;
+        }
+        if (c.payerClaimNumber) db.prepare('UPDATE claims SET payer_claim_number = ? WHERE id = ?').run(c.payerClaimNumber, claim.id);
+        const when = remit.payDate ? `${remit.payDate}T12:00:00.000Z` : new Date().toISOString();
+        if (reading.outcome === 'denied') {
+          const codes = parseDenialCodes(reading.codes).map((t) => t.label);
+          db.prepare("UPDATE claims SET status = 'denied', denied_at = ?, rejection_codes = ?, rejection_reasons = ?, paid_amount = 0, patient_responsibility = 0, adjustment_amount = 0, paid_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .run(when, JSON.stringify(codes), codes.length > 0 ? '[]' : JSON.stringify([reading.headline]), claim.id);
+          out.denied.push(said(getClaim(db, claim.id)));
+        } else {
+          const paid = cents(Math.max(0, reading.paid));
+          const patient = cents(Math.max(0, reading.patientOwes));
+          db.prepare("UPDATE claims SET status = 'paid', paid_amount = ?, patient_responsibility = ?, adjustment_amount = ?, paid_at = ?, denied_at = NULL, rejection_codes = '[]', rejection_reasons = '[]', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .run(paid, patient, cents(Math.max(0, total - paid - patient)), when, claim.id);
+          out.paid.push(said(getClaim(db, claim.id)));
+        }
+      }
+    }
+  }
+  return out;
 }
 
 /** The chart fields a denial can be fixed in from Billing. Nothing else can be written this way. */

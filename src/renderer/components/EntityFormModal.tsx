@@ -38,6 +38,10 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
   const [defaultNoteType, setDefaultNoteType] = useState('soap');
   const [notes, setNotes] = useState('');
   const [requiresNotes, setRequiresNotes] = useState(false);
+  // W-2 job: the agency pays through payroll, so nothing is invoiced.
+  const [isW2, setIsW2] = useState(false);
+  // Visits that were waiting for an invoice, told to the user before an agency is switched to W-2.
+  const [waiting, setWaiting] = useState<number | null>(null);
   const [goalsEveryNote, setGoalsEveryNote] = useState(false);
   const [defaultCpt, setDefaultCpt] = useState('');
   const [baaOnFile, setBaaOnFile] = useState(false);
@@ -66,6 +70,7 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
       setDefaultNoteType(entity.default_note_type || 'soap');
       setNotes(entity.notes || '');
       setRequiresNotes(Boolean(entity.requires_notes));
+      setIsW2(Boolean(entity.is_w2));
       setGoalsEveryNote(Boolean(entity.goals_on_every_note));
       setDefaultCpt(entity.default_cpt_code || '');
       setBaaOnFile(Boolean(entity.baa_on_file));
@@ -89,6 +94,7 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
       setDefaultNoteType('soap');
       setNotes('');
       setRequiresNotes(false);
+      setIsW2(false);
       setGoalsEveryNote(false);
       setDefaultCpt('');
       setBaaOnFile(false);
@@ -101,6 +107,16 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
     }
     setError('');
   }, [entity, isOpen]);
+
+  useEffect(() => {
+    setWaiting(null);
+    if (!isOpen || !entity || entity.is_w2 || !isW2) return;
+    let stale = false;
+    window.api.billing.getOverview()
+      .then((o) => { if (!stale) setWaiting(o.items.filter((i) => i.entity_id === entity.id && i.lane === 'con' && i.stage === 'bill').reduce((t, i) => t + (i.sessions || 1), 0)); })
+      .catch(() => { /* the count is only a courtesy */ });
+    return () => { stale = true; };
+  }, [isOpen, entity, isW2]);
 
   const toggleCol = (key: InvoiceColumnKey) => {
     setInvoiceCols((prev) =>
@@ -134,6 +150,7 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
         default_note_type: defaultNoteType as ContractedEntity['default_note_type'],
         notes: notes.trim(),
         requires_notes: requiresNotes ? 1 : 0,
+        is_w2: isW2 ? 1 : 0,
         goals_on_every_note: goalsEveryNote ? 1 : 0,
         default_cpt_code: defaultCpt.trim(),
         baa_on_file: baaOnFile ? 1 : 0,
@@ -208,7 +225,7 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
             </div>
           </div>
 
-          <div>
+          {!isW2 && <div>
             <label className="label">Additional emails (CC on invoices)</label>
             <p className="text-xs text-[var(--color-text-secondary)] -mt-1 mb-2">
               Extra addresses copied on every invoice email to this agency (e.g. accounts payable or a second coordinator).
@@ -234,7 +251,7 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
               onClick={() => setCcEmails((prev) => [...prev, ''])}>
               <Plus size={14} /> Add email
             </button>
-          </div>
+          </div>}
 
           <div className="border-t border-[var(--color-border)] pt-4">
             <p className="text-xs font-medium text-[var(--color-text-secondary)] mb-3 uppercase tracking-wide">
@@ -307,6 +324,39 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
               Billing Settings
             </p>
             <div className="space-y-3">
+              <div className="flex items-center justify-between gap-4" data-testid="entity-w2">
+                <div>
+                  <div className="text-sm font-medium text-[var(--color-text)]">W-2 job (no invoices)</div>
+                  <div className="text-xs text-[var(--color-text-secondary)]">
+                    You are this agency's employee and they pay you through payroll. Visits are scheduled, documented and counted, but never invoiced.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isW2}
+                  aria-label="W-2 job (no invoices)"
+                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none flex-shrink-0 ${isW2 ? 'bg-purple-500' : 'bg-gray-300'}`}
+                  onClick={() => setIsW2(!isW2)}
+                >
+                  <span className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${isW2 ? 'translate-x-6' : 'translate-x-1'}`} />
+                </button>
+              </div>
+              {isW2 && (
+                <div className="text-xs rounded-lg px-3 py-2 bg-purple-50 text-purple-800">
+                  The rate on each visit (or in this agency's fee schedule) is your expected pay. It counts in your Billing totals once the visit's paperwork is done.
+                  {entity && !entity.is_w2 && (
+                    <>
+                      {' '}
+                      {waiting === null ? '' : waiting > 0
+                        ? `${waiting} visit${waiting === 1 ? '' : 's'} waiting for an invoice will stop asking for one.`
+                        : 'No visits are waiting for an invoice.'}
+                      {' '}Invoices already made stay as they are.
+                    </>
+                  )}
+                </div>
+              )}
+
               <div className="flex items-center justify-between">
                 <div>
                   <div className="text-sm font-medium text-[var(--color-text)]">Document in PocketChart</div>
@@ -324,7 +374,7 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <div className="text-sm font-medium text-[var(--color-text)]">Default CPT code</div>
-                  <div className="text-xs text-[var(--color-text-secondary)]">If this contract requires a specific code, it fills in on every note and invoice line (still editable)</div>
+                  <div className="text-xs text-[var(--color-text-secondary)]">{isW2 ? 'If this job requires a specific code, it fills in on every note (still editable)' : 'If this contract requires a specific code, it fills in on every note and invoice line (still editable)'}</div>
                 </div>
                 <input
                   type="text"
@@ -352,7 +402,7 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-3">
+              {!isW2 && <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="label">Invoice Cycle</label>
                   <select className="select w-full" value={billingCycle} onChange={(e) => setBillingCycle(e.target.value as BillingCycle)}>
@@ -379,10 +429,10 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
                     </select>
                   </div>
                 )}
-              </div>
+              </div>}
 
               {/* Cancellation / no-show fees — blank means those visits bill $0 */}
-              <div className="grid grid-cols-2 gap-3 mt-3">
+              {!isW2 && <div className="grid grid-cols-2 gap-3 mt-3">
                 <div>
                   <label className="label">Cancellation Fee</label>
                   <div className="relative">
@@ -402,11 +452,11 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
                 <p className="col-span-2 text-[11px] text-[var(--color-text-secondary)] -mt-1">
                   Leave blank to bill nothing for cancelled / no-show visits.
                 </p>
-              </div>
+              </div>}
             </div>
           </div>
 
-          <div className="border-t border-[var(--color-border)] pt-4">
+          {!isW2 && <div className="border-t border-[var(--color-border)] pt-4">
             <p className="text-xs font-medium text-[var(--color-text-secondary)] mb-1 uppercase tracking-wide">
               Invoice Template
             </p>
@@ -444,7 +494,7 @@ export default function EntityFormModal({ isOpen, onClose, onSave, entity }: Ent
                 );
               })}
             </div>
-          </div>
+          </div>}
 
           <div>
             <label className="label">Internal Notes</label>

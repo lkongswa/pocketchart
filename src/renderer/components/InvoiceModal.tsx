@@ -462,7 +462,7 @@ export default function InvoiceModal({
             <div>
               <label className="label">Bill To</label>
               {/* Type toggle */}
-              {!invoice && entities.length > 0 && (
+              {!invoice && entities.some((e) => !e.is_w2) && (
                 <div className="flex gap-1 mb-2">
                   <button
                     type="button"
@@ -506,7 +506,7 @@ export default function InvoiceModal({
                   disabled={!!invoice}
                 >
                   <option value="">Select agency...</option>
-                  {entities.map((e) => (
+                  {entities.filter((e) => !e.is_w2 || e.id === entityId).map((e) => (
                     <option key={e.id} value={e.id}>
                       {e.name}
                     </option>
@@ -695,10 +695,10 @@ export default function InvoiceModal({
                         {invoiceClientInsured && (isInsuranceSession(s)
                           ? <span className="text-[10px] px-1.5 py-0.5 rounded whitespace-nowrap bg-slate-100 text-slate-600" title="This session goes on the insurance claim">Insurance claim</span>
                           : <PrivatePayTag />)}
-                        {s.appt_status === 'scheduled' && (
+                        {(s.appt_status === 'scheduled' || s.appt_status === 'confirmed') && (
                           <span
                             className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 whitespace-nowrap"
-                            title="Appointment still marked Scheduled. It will be marked Completed when you create the invoice."
+                            title="Appointment not marked Completed yet. It will be marked Completed when you create the invoice."
                           >
                             not marked done
                           </span>

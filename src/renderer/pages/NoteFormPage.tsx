@@ -59,7 +59,7 @@ import { billingReturn, placeOfNote, useScrollToSign, type Landed } from '../com
 import { errorText } from '../components/billing/billingView';
 import { PLACE_OF_SERVICE_OPTIONS, parseModifiers, effectivePayer, hasInsuranceOnFile, type PayerChoice } from '../../shared/billingOptions';
 import ModifierChips from '../components/ModifierChips';
-import { withTherapyModifier } from '../../shared/claimChecks';
+import { splitVisitCharge, withTherapyModifier } from '../../shared/claimChecks';
 import WhoPaysField from '../components/WhoPaysField';
 import AbnSheetModal from '../components/AbnSheetModal';
 import PriceInput from '../components/PriceInput';
@@ -772,6 +772,21 @@ export default function NoteFormPage() {
       return () => clearTimeout(timer);
     }
   }, [toast]);
+
+  // What a blank charge will bill: each code's price from the fee schedule.
+  const [feeList, setFeeList] = useState<any[]>([]);
+  useEffect(() => { window.api.feeSchedule.list().then((f: any[]) => setFeeList(f || [])).catch(() => { /* the hint is optional */ }); }, []);
+  const feeHint = useMemo(() => {
+    if (chargeAmount > 0) return null;
+    const lines = cptLines.filter((l) => l.code?.trim() && l.code.trim().length >= 4).map((l) => ({ code: l.code.trim().toUpperCase(), units: Number(l.units) || 1 }));
+    if (lines.length === 0) return null;
+    const each = splitVisitCharge({ charge_amount: 0 }, lines as any, feeList as any);
+    const total = Math.round(each.reduce((a, b) => a + b, 0) * 100) / 100;
+    if (total <= 0) return null;
+    const usd = (n: number) => '$' + (Number.isInteger(n) ? String(n) : n.toFixed(2));
+    const parts = lines.map((l, i) => l.code + ' ' + (each[i] > 0 ? usd(each[i]) : 'no price')).join(' + ');
+    return { total: total.toFixed(2), text: usd(total) + ' from your fee schedule' + (lines.length > 1 ? ' (' + parts + ')' : '') + '. Type an amount to charge something else.' };
+  }, [chargeAmount, cptLines, feeList]);
 
   // ── Auto-populate charge amount from fee schedule ──
   useEffect(() => {
@@ -2624,8 +2639,9 @@ export default function NoteFormPage() {
                 variant="field"
                 value={chargeAmount ? String(chargeAmount) : ''}
                 onChange={(v) => setChargeAmount(parseFloat(v) || 0)}
+                placeholder={feeHint && !isContractedVisit ? feeHint.total : undefined}
               />
-              <p className="text-xs text-[var(--color-text-tertiary)] mt-1">For billing purposes</p>
+              <p className="text-xs text-[var(--color-text-tertiary)] mt-1" data-testid="charge-hint">{feeHint && !isContractedVisit ? feeHint.text : 'For billing purposes'}</p>
             </div>
           </div>
           </fieldset>

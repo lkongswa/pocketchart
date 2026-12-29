@@ -19,7 +19,7 @@ export interface Landed {
 /** The Billing address a note was opened from, or null when it was opened from anywhere else. */
 export function billingReturn(state: unknown): string | null {
   const to = (state as { returnTo?: unknown } | null)?.returnTo;
-  return typeof to === 'string' && to.startsWith('/billing') ? to : null;
+  return typeof to === 'string' && (to.startsWith('/billing') || /^\/clients\/\d+\?tab=billing$/.test(to)) ? to : null;
 }
 
 /** "Sign" in Billing opens the note down at its signature. "Edit" opens it at the top. */

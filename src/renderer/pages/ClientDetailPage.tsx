@@ -116,9 +116,13 @@ import { buildCertTimeline, doctorName, type CertSpan } from '../../shared/certP
 import { evalSteps } from '../components/CertSteps';
 import { recertStage } from '../components/RecertTrack';
 import { PrivatePayTag } from '../components/WhoPaysField';
-import { hasInsuranceOnFile, isPrivatePayException } from '../../shared/billingOptions';
+import { effectivePayer, hasInsuranceOnFile, isPrivatePayException } from '../../shared/billingOptions';
+import BillingHome from '../components/billing/BillingHome';
+import { useTier } from '../hooks/useTier';
 import { openPdf, isPdfFile } from '../components/pdf/openPdf';
-import { uploadDroppedFiles } from '../utils/droppedFiles';
+import { dropIntoChart, type FiledDrop } from '../utils/droppedFiles';
+import IntakeAnswersModal from '../components/IntakeAnswersModal';
+import type { IntakeAnswer } from '../../shared/documentSort';
 
 // --- Badge helpers ---
 
@@ -293,6 +297,16 @@ const ClientDetailPage: React.FC = () => {
   const [checkingPaymentStatus, setCheckingPaymentStatus] = useState<number | null>(null);
   const [billingToast, setBillingToast] = useState<string | null>(null);
   const [dropProblem, setDropProblem] = useState('');
+  const [dropNote, setDropNote] = useState('');
+  // Filled-in intake forms just dropped whose answers are waiting to be checked, one at a time.
+  const [intakeReviews, setIntakeReviews] = useState<FiledDrop[]>([]);
+  // The chart on screen right now. A drop that finishes after you move to another chart must not touch it.
+  const shownClientRef = useRef(clientId);
+  shownClientRef.current = clientId;
+  // What a drop left behind belongs to the chart it was dropped on.
+  useEffect(() => { setIntakeReviews([]); setDropNote(''); setDropProblem(''); }, [clientId]);
+  // Only ever the review of a file filed in this chart.
+  const intakeReview = intakeReviews.find((r) => r.document.client_id === clientId) || null;
   const [showInvoiceModal, setShowInvoiceModal] = useState(false);
   const [editingInvoice, setEditingInvoice] = useState<(Invoice & { items: any[] }) | null>(null);
   // Billing pipeline cards: which invoice is expanded to show its sessions + lazily loaded line items
@@ -408,6 +422,16 @@ const ClientDetailPage: React.FC = () => {
   const [billedNoteIds, setBilledNoteIds] = useState<Set<number>>(new Set());
   // Ready to invoice: every unbilled session (signed note / draft note / calendar-only), one list.
   const [readySessions, setReadySessions] = useState<UnbilledSession[]>([]);
+  // Insurance claims on the chart (the Billing screen's insurance list, for this patient only).
+  const { hasFeature } = useTier();
+  const [claimQuery, setClaimQuery] = useState(() => new URLSearchParams());
+  const claimGo = useCallback((changes: Record<string, string | null>) => {
+    setClaimQuery((prev) => {
+      const next = new URLSearchParams(prev);
+      for (const [k, v] of Object.entries(changes)) { if (v === null) next.delete(k); else next.set(k, v); }
+      return next;
+    });
+  }, []);
   useEffect(() => {
     if (!clientId) return;
     window.api.billing.unbilledSessions(clientId).then((r) => setReadySessions(r.sessions || [])).catch(() => setReadySessions([]));
@@ -446,7 +470,7 @@ const ClientDetailPage: React.FC = () => {
   type ClientTab = 'clinical' | 'billing' | 'documents';
   const [, setSavedTab] = useLocalPreference<ClientTab>('client-detail-tab', 'clinical');
   const [activeTab, setActiveTab] = useState<ClientTab>(
-    routeState.defaultTab || 'clinical'
+    routeState.defaultTab || (new URLSearchParams(location.search).get('tab') === 'billing' ? 'billing' : 'clinical')
   );
   const handleTabChange = (tab: ClientTab) => {
     setActiveTab(tab);
@@ -637,6 +661,12 @@ const ClientDetailPage: React.FC = () => {
       return () => clearTimeout(timer);
     }
   }, [billingToast]);
+
+  useEffect(() => {
+    if (!dropNote) return;
+    const timer = setTimeout(() => setDropNote(''), 9000);
+    return () => clearTimeout(timer);
+  }, [dropNote]);
 
   // Close goal status menu on outside click
   useEffect(() => {
@@ -941,44 +971,94 @@ const ClientDetailPage: React.FC = () => {
     ];
   };
 
-  // --- Drag-and-drop handlers (Phase E) ---
+  // --- Drag-and-drop: a file dropped anywhere on the chart is filed for this client ---
+
+  // Only files from outside the app count; dragging things around inside PocketChart is left alone.
+  const isFileDrag = (e: React.DragEvent) => Array.from(e.dataTransfer?.types || []).includes('Files');
 
   const handleDocDragEnter = (e: React.DragEvent) => {
+    if (!isFileDrag(e)) return;
     e.preventDefault();
-    e.stopPropagation();
     dragCounterRef.current += 1;
     if (dragCounterRef.current === 1) setIsDraggingFile(true);
   };
 
   const handleDocDragLeave = (e: React.DragEvent) => {
+    if (!isFileDrag(e)) return;
     e.preventDefault();
-    e.stopPropagation();
-    dragCounterRef.current -= 1;
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
     if (dragCounterRef.current === 0) setIsDraggingFile(false);
   };
 
   const handleDocDragOver = (e: React.DragEvent) => {
+    if (!isFileDrag(e)) return;
     e.preventDefault();
-    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
   };
 
-  const handleDocDrop = async (e: React.DragEvent, category: string = 'other') => {
+  const handleDocDrop = async (e: React.DragEvent) => {
+    if (!isFileDrag(e)) return;
     e.preventDefault();
-    e.stopPropagation();
     setIsDraggingFile(false);
     dragCounterRef.current = 0;
 
     const files = e.dataTransfer.files;
     if (!files || files.length === 0) return;
 
-    const { problem } = await uploadDroppedFiles(files, (filePath) => window.api.documents.uploadFromPath({ clientId, filePath, category }));
+    const droppedOn = clientId;
+    const { filed, problem } = await dropIntoChart(files, droppedOn);
+    // Moved to another chart while it was filing: the files are in the first chart, and nothing here changes.
+    if (shownClientRef.current !== droppedOn) return;
     setDropProblem(problem);
 
-    // Refresh documents list
     try {
-      const docsData = await window.api.documents.list({ clientId });
+      const docsData = await window.api.documents.list({ clientId: droppedOn });
+      if (shownClientRef.current !== droppedOn) return;
       setDocuments(docsData);
     } catch {}
+    if (filed.length === 0) return;
+
+    // A list filtered to another kind would hide what was just added.
+    setDocCategoryFilter((current) => (current === 'all' || filed.every((f) => f.document.category === current) ? current : 'all'));
+
+    const kind = (f: FiledDrop) => (CLIENT_DOCUMENT_CATEGORY_LABELS as any)[f.document.category] || f.document.category;
+    if (filed.length === 1) {
+      setDropNote(filed[0].sortedFrom === 'none'
+        ? `Added ${filed[0].name} under Other. PocketChart couldn't tell what kind it is; you can change that on its row in Documents.`
+        : `Filed ${filed[0].name} under ${kind(filed[0])}.`);
+    } else {
+      const counts = new Map<string, number>();
+      filed.forEach((f) => counts.set(kind(f), (counts.get(kind(f)) || 0) + 1));
+      setDropNote(`Added ${filed.length} files: ${[...counts].map(([label, n]) => `${n} ${label}`).join(', ')}.`);
+    }
+
+    const toCheck = filed.filter((f) => f.answers.length > 0 && f.document.client_id === droppedOn);
+    if (toCheck.length > 0) setIntakeReviews((prev) => [...prev, ...toCheck]);
+  };
+
+  /** Save the ticked intake answers to the chart, then move on to the next form waiting (if any). */
+  const handleSaveIntakeAnswers = async (picked: IntakeAnswer[]) => {
+    const review = intakeReview;
+    // The answers go to the patient whose form it is, and only while that chart is the one open.
+    if (!client || !review || review.document.client_id !== client.id || client.id !== clientId) {
+      setIntakeReviews([]);
+      setDropProblem('Those answers were not saved: the intake form belongs to a different chart. Drop the form on the right chart to try again.');
+      return;
+    }
+    const forClient = client.id;
+    const changes: Record<string, string | null> = {};
+    for (const a of picked) changes[a.column] = a.value;
+    // A new payer or physician name must not keep the old one's ID numbers.
+    if ('insurance_payer' in changes) changes.insurance_payer_id = '';
+    if ('referring_physician' in changes) { changes.referring_npi = ''; changes.referring_fax = ''; changes.referring_physician_id = null; }
+    const latest = await window.api.clients.get(forClient).catch(() => client);
+    if (latest && latest.id !== forClient) return;
+    const updated = await window.api.clients.update(forClient, { ...(latest || client), ...changes } as Client);
+    // Moved to another chart while it saved: the save went to the right patient; leave this screen alone.
+    if (shownClientRef.current !== forClient) return;
+    setClient(updated);
+    setDropNote(`Saved ${picked.length} ${picked.length === 1 ? 'answer' : 'answers'} from the intake form to the chart.`);
+    setIntakeReviews((prev) => prev.filter((r) => r !== review));
   };
 
   // --- Billing Handlers ---
@@ -1196,7 +1276,7 @@ const ClientDetailPage: React.FC = () => {
   const missingNoteAppts = [...appointments]
     .sort((a, b) => a.scheduled_date.localeCompare(b.scheduled_date) || (a.scheduled_time || '').localeCompare(b.scheduled_time || ''))
     .filter(appt => {
-      if (appt.status === 'cancelled') return false;
+      if (appt.status === 'cancelled' || appt.status === 'tentative') return false;
       if (new Date(appt.scheduled_date + 'T00:00:00') > today) return false;
       if (linkedNote(appt) || linkedEval(appt)) return false;
       const sameDayNote = notes.find(n => n.date_of_service === appt.scheduled_date && !usedNotes.has(n.id));
@@ -1266,7 +1346,7 @@ const ClientDetailPage: React.FC = () => {
   const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   const visitDates = [
     ...notes.map((n) => n.date_of_service),
-    ...appointments.filter((a) => a.status !== 'cancelled' && a.scheduled_date <= todayIso).map((a) => a.scheduled_date),
+    ...appointments.filter((a) => a.status !== 'cancelled' && a.status !== 'tentative' && a.scheduled_date <= todayIso).map((a) => a.scheduled_date),
   ];
   const certSpans = buildCertTimeline(evaluations as any, compliance?.recert_day_threshold, compliance, visitDates, todayIso);
   // An unfinished recert: a gap in the list opens it rather than starting a second one.
@@ -1415,6 +1495,11 @@ const ClientDetailPage: React.FC = () => {
       if (guardAction()) setShowInvoiceModal(true);
     }
   };
+
+  // An insured patient's visits go on a claim (the Insurance claims section), not an invoice.
+  // Only visits set to private pay are left to invoice.
+  const insuredChart = !!client && hasInsuranceOnFile(client) && hasFeature('insurance_billing');
+  const readyToInvoice = insuredChart ? readySessions.filter((s) => effectivePayer(s.payer_type, true) !== 'insurance') : readySessions;
 
   const READY_TAG: Record<UnbilledSession['source'], { label: string; cls: string }> = {
     signed:   { label: 'note',     cls: 'bg-emerald-50 text-emerald-700' },
@@ -1571,7 +1656,8 @@ const ClientDetailPage: React.FC = () => {
       {/* Click the top of the card to show/hide the sessions on this invoice */}
       <button type="button" className="w-full text-left" onClick={() => toggleInvoiceSessions(invoice.id)}>
         <div className="flex items-center justify-between gap-2">
-          <div className="font-medium text-xs text-[var(--color-text)]">{formatDate(invoice.invoice_date)}</div>
+          {/* Named for the visit, not the day the invoice was made: that is the date people look for. */}
+          <div className="font-medium text-xs text-[var(--color-text)]">{span || formatDate(invoice.invoice_date)}</div>
           {isPartial ? (
             <div className="text-xs font-semibold shrink-0 text-amber-700" title={`${formatCurrency(paidAmt)} of ${formatCurrency(invoice.total_amount)} paid`}>
               {formatCurrency(due)} due
@@ -1594,7 +1680,7 @@ const ClientDetailPage: React.FC = () => {
           <div className="flex items-center gap-1 mt-0.5 text-[10.5px] text-[var(--color-text-secondary)]">
             {expanded ? <ChevronDown size={11} className="shrink-0" /> : <ChevronRight size={11} className="shrink-0" />}
             <span className="truncate">
-              {span ? `Service ${span}` : 'Sessions'}
+              {span ? `Invoiced ${formatDate(invoice.invoice_date)}` : 'Sessions'}
               {count > 0 && ` · ${count} session${count !== 1 ? 's' : ''}`}
               {isPartial && invoiceItemsCache[invoice.id] && owedCount > 0 && ` · ${owedCount} unpaid`}
             </span>
@@ -1684,7 +1770,53 @@ const ClientDetailPage: React.FC = () => {
   // --- Render ---
 
   return (
-    <div className="p-6 space-y-6">
+    <div
+      className="p-6 space-y-6 relative min-h-full"
+      onDragEnter={handleDocDragEnter}
+      onDragLeave={handleDocDragLeave}
+      onDragOver={handleDocDragOver}
+      onDrop={handleDocDrop}
+      data-testid="chart-drop-zone"
+    >
+      {/* A file dragged in from the computer can be dropped anywhere on the chart */}
+      {isDraggingFile && (
+        <div className="fixed inset-0 z-40 bg-blue-50/90 border-4 border-dashed border-blue-400 flex flex-col items-center justify-center gap-3 pointer-events-none" data-testid="chart-drop-overlay">
+          <Upload size={40} className="text-blue-500" />
+          <p className="text-base font-semibold text-blue-700">Drop to add to {client.first_name} {client.last_name}&rsquo;s chart</p>
+          <p className="text-sm text-blue-600">PocketChart files it under the right kind of document.</p>
+        </div>
+      )}
+
+      {dropNote && (
+        <div className="fixed top-4 right-4 z-50 flex items-start gap-3 max-w-md bg-emerald-600 text-white px-4 py-3 rounded-lg shadow-lg" role="status" data-testid="drop-note">
+          <CheckCircle className="w-4 h-4 mt-0.5 shrink-0" />
+          <span className="text-sm font-medium break-words min-w-0">{dropNote}</span>
+          {activeTab !== 'documents' && (
+            <button type="button" className="text-sm font-semibold underline shrink-0" onClick={() => { handleTabChange('documents'); setDropNote(''); }}>
+              Show
+            </button>
+          )}
+        </div>
+      )}
+
+      {dropProblem && (
+        <div className="px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700 flex items-start justify-between gap-3" role="alert" data-testid="drop-problem">
+          <span>{dropProblem}</span>
+          <button type="button" className="font-medium hover:underline shrink-0" onClick={() => setDropProblem('')}>Close</button>
+        </div>
+      )}
+
+      {intakeReview && (
+        <IntakeAnswersModal
+          key={intakeReview.document.id}
+          fileName={intakeReview.name}
+          clientName={`${client.first_name} ${client.last_name}`.trim()}
+          answers={intakeReview.answers}
+          onSave={handleSaveIntakeAnswers}
+          onClose={() => setIntakeReviews((prev) => prev.filter((r) => r !== intakeReview))}
+        />
+      )}
+
       {/* Billing Toast */}
       {billingToast && (
         <div className="fixed top-4 right-4 z-50 flex items-center gap-2 bg-emerald-600 text-white px-4 py-3 rounded-lg shadow-lg">
@@ -2469,6 +2601,28 @@ const ClientDetailPage: React.FC = () => {
         </ProFeatureGate>
       )}
 
+      {/* ══════════ INSURANCE CLAIMS ══════════ */}
+      {insuredChart && (
+        <StoryBar icon={<FileText size={16} />} title="Insurance claims" stats={[]} defaultExpanded>
+          <div className="bv p-3" style={{ paddingBottom: 12, maxWidth: 'none' }} data-testid="chart-claims">
+            <BillingHome
+              tab="insurance"
+              clientId={clientId}
+              params={claimQuery}
+              go={claimGo}
+              practice={practice}
+              fees={feeSchedule}
+              stripeConnected={false}
+              reloadKey={invoices.length + billedNoteIds.size}
+              guard={guardAction}
+              onToast={(message) => setBillingToast(message)}
+              onChanged={() => loadData({ background: true })}
+              onOpenInvoice={() => {}}
+            />
+          </div>
+        </StoryBar>
+      )}
+
       {/* ══════════ DISCOUNTS & PACKAGES ══════════ */}
       <StoryBar
         icon={<Receipt size={16} />}
@@ -2622,19 +2776,21 @@ const ClientDetailPage: React.FC = () => {
             {/* Ready to invoice — every unbilled session: signed notes, drafts, calendar-only */}
             <div className="min-w-[160px] flex-1 bg-gray-50 border border-[var(--color-border)] rounded-lg p-1.5">
               <div className="pipe-head a">
-                Ready to invoice <span className="ml-auto">{readySessions.length}</span>
+                Ready to invoice <span className="ml-auto">{readyToInvoice.length}</span>
               </div>
-              {readySessions.length > 1 && (
+              {readyToInvoice.length > 1 && (
                 <button
                   className="w-full mb-1.5 px-2 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700"
                   onClick={() => { if (guardAction()) setShowInvoiceModal(true); }}
                 >
-                  Invoice all {readySessions.length} sessions →
+                  Invoice all {readyToInvoice.length} sessions →
                 </button>
               )}
-              {readySessions.length === 0 ? (
-                <div className="flex items-center justify-center py-4 text-[var(--color-text-tertiary)] opacity-40" title="Every session is billed"><CheckCircle size={20} /></div>
-              ) : <div className="max-h-72 overflow-y-auto">{readySessions.map(renderReadyCard)}</div>}
+              {readyToInvoice.length === 0 ? (
+                insuredChart && readySessions.length > 0
+                  ? <div className="text-[11px] text-[var(--color-text-tertiary)] px-1 py-2">Insurance visits are under Insurance claims, above.</div>
+                  : <div className="flex items-center justify-center py-4 text-[var(--color-text-tertiary)] opacity-40" title="Every session is billed"><CheckCircle size={20} /></div>
+              ) : <div className="max-h-72 overflow-y-auto">{readyToInvoice.map(renderReadyCard)}</div>}
             </div>
 
             {/* Awaiting payment — unpaid invoices */}
@@ -2851,29 +3007,7 @@ const ClientDetailPage: React.FC = () => {
         </div>
       </SectionCard>
 
-        <div
-          className="relative"
-          onDragEnter={handleDocDragEnter}
-          onDragLeave={handleDocDragLeave}
-          onDragOver={handleDocDragOver}
-          onDrop={(e) => handleDocDrop(e)}
-        >
-          {/* Drop overlay */}
-          {isDraggingFile && (
-            <div className="absolute inset-0 z-40 bg-blue-50/90 border-2 border-dashed border-blue-400 rounded-xl flex flex-col items-center justify-center gap-3 pointer-events-none">
-              <Upload size={36} className="text-blue-500" />
-              <p className="text-sm font-semibold text-blue-700">Drop files to upload</p>
-              <p className="text-xs text-blue-500">Files will be categorized as &quot;Other&quot;</p>
-            </div>
-          )}
-
-          {dropProblem && (
-            <div className="mb-3 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700 flex items-start justify-between gap-3" role="alert" data-testid="drop-problem">
-              <span>{dropProblem}</span>
-              <button type="button" className="font-medium hover:underline shrink-0" onClick={() => setDropProblem('')}>Close</button>
-            </div>
-          )}
-
+        <div className="relative">
         <SectionCard
           icon={<FolderOpen size={18} />}
           title="Documents"

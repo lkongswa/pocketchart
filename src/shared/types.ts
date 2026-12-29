@@ -2,7 +2,7 @@ export type Discipline = 'PT' | 'OT' | 'ST' | 'MFT';
 export type ClientStatus = 'active' | 'discharged' | 'hold';
 export type GoalType = 'STG' | 'LTG';
 export type GoalStatus = 'active' | 'met' | 'discontinued' | 'modified';
-export type AppointmentStatus = 'scheduled' | 'completed' | 'cancelled' | 'no-show';
+export type AppointmentStatus = 'tentative' | 'scheduled' | 'confirmed' | 'completed' | 'cancelled' | 'no-show';
 export type ReminderChannel = 'sms' | 'email' | 'both';
 export type ReminderStatus = 'none' | 'sent' | 'confirmed' | 'cancelled' | 'failed';
 
@@ -590,6 +590,7 @@ export interface Appointment {
   client_discipline?: Discipline;
   entity_name?: string;
   entity_requires_notes?: number;
+  entity_is_w2?: number;        // 1 = the agency is a W-2 job (never invoiced)
   contractor_patient_id?: number | null;
   contractor_patient_name?: string;
 }
@@ -896,6 +897,7 @@ export interface ContractedEntity {
   default_note_type: 'soap' | 'evaluation' | 'progress_report';
   notes: string;
   requires_notes: number;   // 1 = therapists document in PocketChart; 0 = external
+  is_w2?: number;           // 1 = W-2 job: visits are tracked and counted, never invoiced (pay comes through payroll)
   goals_on_every_note?: number; // 1 = every eval goal prints on every session note, addressed or not
   default_cpt_code?: string;    // contract-required CPT; auto-fills contract notes + invoice lines
   billing_cycle: BillingCycle;
@@ -1715,7 +1717,9 @@ export interface YearEndSummary {
   totalMileage: number;
   reimbursedMileage: number;
   deductibleMileage: number;
-  visitsByEntity: { entity_id: number; entity_name: string; count: number }[];
+  visitsByEntity: { entity_id: number; entity_name: string; count: number; is_w2?: number }[];
+  /** Expected pay for visits at W-2 jobs (never invoiced), by agency. */
+  w2PayByEntity: { entity_id: number; entity_name: string; total: number; count: number }[];
 }
 
 // V2 Billing Interfaces
@@ -2472,6 +2476,11 @@ export interface PocketChartAPI {
       filePath: string;
       category?: string;
     }) => Promise<ClientDocument>;
+    dropIn: (data: { clientId: number; filePath: string; text?: string }) => Promise<{
+      document: ClientDocument;
+      sortedFrom: 'name' | 'form' | 'words' | 'none';
+      answers: import('./documentSort').IntakeAnswer[];
+    }>;
     pathForFile: (file: File) => string;
     list: (data: { clientId: number }) => Promise<ClientDocument[]>;
     open: (data: { documentId: number }) => Promise<string>;
@@ -2674,7 +2683,9 @@ export interface PocketChartAPI {
     saveFiles: (claimIds: number[]) => Promise<number[]>;
     markSent: (claimIds: number[], method: import('./billingOverview').ClaimMethod) => Promise<boolean>;
     submitElectronic: (claimId: number) => Promise<{ success: boolean; message: string }>;
-    checkAnswers: () => Promise<{ accepted: number; rejected: number }>;
+    checkAnswers: () => Promise<import('./billingOverview').ClaimCheckResult>;
+    paymentReports: () => Promise<import('./billingOverview').PaymentReportRow[]>;
+    paymentReport: (id: number) => Promise<import('./billingOverview').PaymentReportView>;
     answer: (claimId: number, answer: import('./billingOverview').ClaimAnswer) => Promise<Claim>;
     fixDenied: (claimId: number, fix: { field?: import('./denialCodes').DenialFixField; value?: string }) => Promise<Claim>;
     undo: (claimId: number) => Promise<boolean>;

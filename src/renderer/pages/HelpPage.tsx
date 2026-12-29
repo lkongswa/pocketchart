@@ -638,7 +638,7 @@ const allSections: HelpSectionData[] = [
     id: 'client-documents',
     icon: <FolderOpen className="w-5 h-5 text-[var(--color-primary)]" />,
     title: 'Client Documents',
-    keywords: ['upload', 'file', 'pdf', 'image', 'document', 'attachment', 'intake', 'referral', 'prescription'],
+    keywords: ['upload', 'file', 'pdf', 'image', 'document', 'attachment', 'intake', 'referral', 'prescription', 'drag', 'drop', 'sort'],
     content: (
       <ul className="list-disc list-inside space-y-1.5 ml-1">
         <li>
@@ -646,11 +646,22 @@ const allSections: HelpSectionData[] = [
           such as referral letters, prescriptions, intake forms, and imaging reports.
         </li>
         <li>
+          <B>Or drop a file anywhere on the chart</B>, from any tab. PocketChart files it under the
+          kind it looks like (from its name and, for a PDF, its words) and tells you where it went.
+          If it can't tell, the file goes under <B>Other</B>.
+        </li>
+        <li>
+          <B>A filled-in intake form</B> — when you drop one of your own PDF forms that a client
+          typed into, PocketChart offers the answers it found that the chart doesn't have yet.
+          Tick the ones to keep; nothing is saved until you do. A scanned or handwritten form is
+          filed but can't be read this way.
+        </li>
+        <li>
           Supported file types include PDFs, images (PNG, JPG), and common document formats.
           Files are stored locally alongside your database.
         </li>
         <li>
-          A new upload is filed as <B>Other</B>. Use the dropdown on its row to change the kind
+          A file added with <B>Upload</B> is filed as <B>Other</B>. Use the dropdown on its row to change the kind
           (for example Orders / Referrals, Intake / Consent Forms, Correspondence). For a signed
           plan of care, use <B>Upload POC</B> instead, so it is tracked under{' '}
           <B>Orders & Certifications</B>.
@@ -669,13 +680,22 @@ const allSections: HelpSectionData[] = [
     id: 'calendar-appointments',
     icon: <Calendar className="w-5 h-5 text-[var(--color-primary)]" />,
     title: 'Calendar & Appointments',
-    keywords: ['schedule', 'appointment', 'drag', 'drop', 'day', 'week', 'month', 'view', 'session', 'reschedule', 'no-show', 'cancelled'],
+    keywords: ['schedule', 'appointment', 'drag', 'drop', 'day', 'week', 'month', 'view', 'session', 'reschedule', 'no-show', 'cancelled', 'confirmed', 'tentative', 'pencilled', 'status'],
     content: (
       <div className="space-y-3">
         <ul className="list-disc list-inside space-y-1.5 ml-1">
           <li>
             Open the <B>Calendar</B> page to see appointments in day, week, or month view. Switch
             views with the <B>Day</B>, <B>Week</B> and <B>Month</B> buttons at the top.
+          </li>
+          <li>
+            Right-click a visit to set its status. <B>Confirmed</B> works like Scheduled and shows a
+            green check; a visit also turns Confirmed when the client texts back yes to a reminder.
+            <B> Tentative</B> is a pencilled-in hold with a dashed outline: it keeps the time slot,
+            but sends no reminder and asks for no note or bill until you change its status.
+          </li>
+          <li>
+            A visit and an admin block at the same time sit side by side, so neither hides the other.
           </li>
           <li>
             To jump to another date, click the date at the top of the calendar (or press <B>G</B>).
@@ -1017,7 +1037,8 @@ const allSections: HelpSectionData[] = [
           <li>
             <B>Claims</B> — On the <B>Insurance</B> tab, click <B>Create Claim</B>, then choose paper
             (CMS-1500) or electronic. When the insurance answers, click <B>Update Status</B>. A denied
-            claim shows what its code means and how to fix it.
+            claim shows what its code means and how to fix it. See{' '}
+            <B>Insurance Claims & Payment Reports</B> for each step.
           </li>
           <li>
             <B>Full lists</B> — <B>All Invoices</B>, <B>All Payments</B>, and <B>Analytics</B> are at the
@@ -1060,12 +1081,163 @@ const allSections: HelpSectionData[] = [
     ),
   },
 
+  /* 13b — Insurance claims and payment reports (Pro) ----------------- */
+  {
+    id: 'insurance-claims',
+    icon: <ClipboardList className="w-5 h-5 text-[var(--color-primary)]" />,
+    title: 'Insurance Claims & Payment Reports',
+    keywords: ['claim', 'insurance', 'medicare', 'claim.md', 'clearinghouse', 'electronic', 'cms-1500', 'payer id', 'denied', 'denial', 'era', '835', 'payment report', 'remittance', 'check claim status', 'approve transmit', 'pending approval', 'coinsurance', 'deductible', 'written off', 'resend'],
+    content: (
+      <div className="space-y-3">
+        <p>
+          Every insurance visit moves through five steps: <B>note</B>, <B>signature</B>,{' '}
+          <B>claim made</B>, <B>sent</B>, and <B>answered</B>. PocketChart shows where each visit is
+          and gives you one button for what comes next.
+        </p>
+
+        <p><B>Where to work</B></p>
+        <ul className="list-disc pl-5 space-y-1">
+          <li>
+            <B>On a client's chart</B> — open the <B>Billing</B> tab. <B>Insurance claims</B> lists
+            one row per visit, newest first, with five dots for the steps, the status in words, and
+            the next button. <B>Next up</B> at the top counts what is waiting.
+          </li>
+          <li>
+            <B>For every client at once</B> — go to <B>Billing</B>, then the <B>Insurance</B> tab.
+          </li>
+        </ul>
+
+        <p><B>Making and sending a claim</B></p>
+        <ul className="list-disc pl-5 space-y-1">
+          <li>
+            <B>Create Claim</B> — a client's visits from the same month that are ready go on one
+            claim. The window lists each visit with a tick box and its amount. Untick any visit you
+            want to leave off; it stays under <B>Ready for a claim</B>.
+          </li>
+          <li>
+            <B>Paper or electronic</B> — choose in the same window. Paper opens the CMS-1500 to
+            print and mail. Electronic sends it through Claim.MD. <B>Save for Later</B> makes the
+            claim without sending it.
+          </li>
+          <li>
+            <B>Look before you send</B> — click a visit's date to open the claim. It lists the
+            visits, codes and charges. <B>View Claim Form</B> shows the CMS-1500 as it would print
+            today; looking at it sends nothing. To change something, click a visit's date to open
+            its note. Closing the note brings you back to the Billing tab.
+          </li>
+          <li>
+            <B>If something is missing</B> — a window in the middle of the screen lists each
+            problem on its own line and stays until you close it. Nothing is sent until the list is
+            clear.
+          </li>
+          <li>
+            <B>Payer ID</B> — electronic claims need the insurance's Payer ID. Open the client,
+            click <B>Edit</B>, and type the insurance's name in the Insurance section. PocketChart
+            suggests matching Payer IDs from Claim.MD; click one to fill it in.
+          </li>
+          <li>
+            <B>The amount billed</B> — a note's <B>Charge Amount</B> is what goes on the claim. If
+            you leave it blank, the claim uses your fee schedule, and the note shows that amount
+            under the box.
+          </li>
+        </ul>
+
+        <p><B>Sending through Claim.MD</B></p>
+        <ul className="list-disc pl-5 space-y-1">
+          <li>
+            Connect your Claim.MD account once in <B>Settings &gt; Electronic Claims</B>.
+          </li>
+          <li>
+            <B>Claim.MD may hold your claim for approval.</B> A new claim can show in Claim.MD as{' '}
+            <B>Pending Approval</B> until you click <B>Approve Transmit</B> there. Until you do,{' '}
+            <B>Sent</B> in PocketChart means "at Claim.MD", not yet at the insurance. Use{' '}
+            <B>View Claim</B> in Claim.MD to check it first. The hold is a Claim.MD account setting;
+            their support can tell you how to turn it off if you want claims to go straight through.
+          </li>
+          <li>
+            <B>Sent the wrong thing?</B> While a claim is still held, archive it in Claim.MD (for a
+            claim that was never transmitted, that removes it). In PocketChart, click{' '}
+            <B>Update Status</B>, choose <B>I haven't sent it yet</B>, then open the claim and click{' '}
+            <B>Undo</B>. The visits go back to <B>Ready for a claim</B>.
+          </li>
+          <li>
+            <B>One program per visit.</B> Never send the same visit from PocketChart and from
+            another billing program. The insurance treats the second one as a duplicate.
+          </li>
+        </ul>
+
+        <p><B>Hearing back</B></p>
+        <ul className="list-disc pl-5 space-y-1">
+          <li>
+            <B>Check Claim Status</B> — asks Claim.MD what is new. The answer opens in a window
+            that stays until you close it. <B>Accepted</B> means the insurance has the claim and is
+            processing it; payment usually follows in about two weeks for Medicare.
+          </li>
+          <li>
+            <B>Paper claims, or no payment reports yet</B> — click <B>Update Status</B> and choose
+            what happened. For a paid claim, type what the insurance paid and what the patient owes.
+          </li>
+        </ul>
+
+        <p><B>Payment reports</B></p>
+        <ul className="list-disc pl-5 space-y-1">
+          <li>
+            A payment report (also called an ERA or 835) is the insurance's statement of what it
+            paid and why. The money goes to your bank either way; the report only explains it.
+          </li>
+          <li>
+            <B>Turning them on</B> — in Claim.MD, under <B>Prov. Enrollment</B>, sign up for ERA with
+            each insurance. An insurance sends your reports to one place only, so if another program
+            receives them now, they stop arriving there once you switch.
+          </li>
+          <li>
+            <B>What PocketChart does with one</B> — <B>Check Claim Status</B> picks up new reports. A
+            waiting claim is marked <B>Paid</B>, with the patient's share, or <B>Denied</B>, with its
+            codes. A claim you already answered by hand, or whose patient is already invoiced, is
+            left as it is.
+          </li>
+          <li>
+            <B>Reading one</B> — click the visit's date. <B>What the insurance said</B> gives one
+            sentence, then <B>What to do</B> as numbered steps, then why each amount was paid, owed
+            by the patient (deductible, coinsurance, copay), or written off. Write-offs marked
+            "nothing to fix" are how insurance always works, such as the difference between your
+            fee and their rate.
+          </li>
+          <li>
+            <B>When a report doesn't match</B> — if the amount charged or the patient's name on the
+            report differs from your claim, PocketChart changes nothing and tells you. Check it and
+            use <B>Update Status</B>.
+          </li>
+          <li>
+            <B>Payment Reports</B> — the button next to Check Claim Status lists every report.
+            Claims sent from another program appear there marked <B>Not made in PocketChart</B>, so
+            you can record them in that program.
+          </li>
+        </ul>
+
+        <p><B>After the answer</B></p>
+        <ul className="list-disc pl-5 space-y-1">
+          <li>
+            <B>The patient's share</B> — a paid claim shows what the patient owes with an{' '}
+            <B>Invoice</B> button. If a second insurance is involved, wait for it before you bill
+            the patient.
+          </li>
+          <li>
+            <B>A denied claim</B> — shows what its codes mean in plain words. <B>Fix and Resend</B>{' '}
+            lets you correct the missing detail (or opens the visit or chart to fix it) and sends the
+            same claim again.
+          </li>
+        </ul>
+      </div>
+    ),
+  },
+
   /* 14 — Contracted Entities (Pro) ---------------------------------- */
   {
     id: 'contracted-entities',
     icon: <Briefcase className="w-5 h-5 text-[var(--color-primary)]" />,
     title: 'Contracted Agencies',
-    keywords: ['contractor', 'contracted agency', 'contracted agencies', 'entity', 'agency', 'contracts', 'home health', 'hospice', 'contract', 'batch invoice'],
+    keywords: ['contractor', 'contracted agency', 'contracted agencies', 'entity', 'agency', 'contracts', 'home health', 'hospice', 'contract', 'batch invoice', 'w-2', 'w2', 'employee', 'payroll'],
     content: (
       <div className="space-y-3">
         <p>
@@ -1101,6 +1273,13 @@ const allSections: HelpSectionData[] = [
           <li>
             <B>Batch invoicing</B> — Generate a single invoice covering multiple visits for a
             contracted agency over a date range.
+          </li>
+          <li>
+            <B>W-2 jobs</B> — If an agency pays you through its payroll, open the agency, click{' '}
+            <B>Edit</B>, and turn on <B>W-2 job (no invoices)</B>. Its visits still ask for their
+            notes and signatures but never for an invoice. Each visit's rate counts as expected
+            pay in Billing and in the <B>W-2 Jobs</B> table on the Year-End Summary. PocketChart
+            does not track the paychecks themselves.
           </li>
         </ul>
       </div>
@@ -1405,7 +1584,7 @@ const allSections: HelpSectionData[] = [
 const TOPIC_GROUPS: Array<{ title: string; ids: string[] }> = [
   { title: 'Clients and visits', ids: ['managing-clients', 'client-documents', 'calendar-appointments', 'communication-log'] },
   { title: 'Notes and goals', ids: ['soap-notes', 'evaluations', 'goals', 'documentation-banks', 'notes-overview', 'compliance-tracking'] },
-  { title: 'Getting paid', ids: ['billing-invoices', 'superbills', 'contracted-entities', 'mileage-tracking', 'year-end-summary'] },
+  { title: 'Getting paid', ids: ['billing-invoices', 'insurance-claims', 'superbills', 'contracted-entities', 'mileage-tracking', 'year-end-summary'] },
   { title: 'Privacy and your data', ids: ['security-privacy', 'data-backup-uninstall', 'regulatory-compliance'] },
   { title: 'Your account and settings', ids: ['settings-data', 'licensing-devices', 'professional-vault', 'updates', 'support-scope'] },
 ];

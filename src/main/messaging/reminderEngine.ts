@@ -242,7 +242,7 @@ export async function sendDueReminders(opts: SendDueRemindersOptions): Promise<R
            c.first_name, c.last_name, c.phone, c.email, c.reminder_channel, c.additional_emails
     FROM appointments a
     JOIN clients c ON c.id = a.client_id
-    WHERE a.status = 'scheduled'
+    WHERE a.status IN ('scheduled', 'confirmed')
       AND a.reminder_status = 'none'
       AND a.deleted_at IS NULL
       AND a.client_id IS NOT NULL

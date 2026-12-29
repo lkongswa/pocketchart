@@ -33,7 +33,9 @@ interface MonthViewProps {
 }
 
 const STATUS_BORDER: Record<AppointmentStatus, string> = {
+  tentative: 'border-l-2 border-l-blue-400 border-dashed bg-white italic',
   scheduled: 'border-l-2 border-l-blue-500 bg-blue-50',
+  confirmed: 'border-l-2 border-l-blue-500 bg-blue-50',
   completed: 'border-l-2 border-l-emerald-500 bg-emerald-50',
   cancelled: 'border-l-2 border-l-gray-400 bg-gray-50 opacity-60',
   'no-show': 'border-l-2 border-l-red-500 bg-red-50',
@@ -238,6 +240,8 @@ export default function MonthView({
                       }}
                       title={`${formatTime12Long(appt.scheduled_time)} - ${clientName}${(appt.location_note || '').trim() ? ` - ${(appt.location_note || '').trim()}` : ''}`}
                     >
+                      {appt.status === 'confirmed' && <span className="text-emerald-600 font-bold flex-shrink-0" title="Confirmed">✓</span>}
+                      {appt.status === 'tentative' && <span className="text-slate-500 font-bold not-italic flex-shrink-0" title="Tentative: pencilled in, not confirmed yet">?</span>}
                       <span className="font-medium whitespace-nowrap">
                         {formatTime12(appt.scheduled_time)}
                       </span>

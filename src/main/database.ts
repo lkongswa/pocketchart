@@ -3056,6 +3056,27 @@ function runMigrations(): void {
         if (!columnExists('authorizations', 'approved_by')) db.exec("ALTER TABLE authorizations ADD COLUMN approved_by TEXT DEFAULT ''");
       },
     },
+    {
+      version: 94,
+      description: 'Payment reports (ERA) read from the clearinghouse',
+      up: () => {
+        // content: the 835 file as it came. A report can pay claims PocketChart never made, so it is kept whole.
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS payment_reports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            era_id TEXT UNIQUE,
+            payer TEXT DEFAULT '',
+            check_number TEXT DEFAULT '',
+            pay_date TEXT DEFAULT '',
+            total REAL DEFAULT 0,
+            content TEXT DEFAULT '',
+            received_at DATETIME DEFAULT CURRENT_TIMESTAMP
+          )
+        `);
+        // payment_report: JSON ClaimReport (src/shared/paymentReport.ts), this claim's part of its newest report.
+        if (!columnExists('claims', 'payment_report')) db.exec('ALTER TABLE claims ADD COLUMN payment_report TEXT DEFAULT NULL');
+      },
+    },
   ];
 
   const pendingMigrations = migrations.filter((m) => m.version > currentVersion);
@@ -3072,6 +3093,19 @@ function runMigrations(): void {
 
   // Every start, whatever the version says (see ensureCalendarImportTables).
   ensureCalendarImportTables();
+  ensureW2Column();
+}
+
+/**
+ * contracted_entities.is_w2: 1 = the therapist is this agency's employee (paid through its payroll),
+ * so its visits are scheduled, documented and counted but never invoiced. Existing agencies stay 0.
+ * Run at every start instead of as a numbered upgrade, so it can never push the version past an
+ * upgrade from another branch that this database has not had yet.
+ */
+function ensureW2Column(): void {
+  if (!columnExists('contracted_entities', 'is_w2')) {
+    db.exec('ALTER TABLE contracted_entities ADD COLUMN is_w2 INTEGER DEFAULT 0');
+  }
 }
 
 function createIndexes(): void {
@@ -3318,7 +3352,7 @@ function createTables(): void {
 // Must equal the highest migration version above: bump it with every new migration. If it lags,
 // the restore check refuses backups made by this same version of the app.
 // test/schema-version.check.js fails when the two disagree.
-const LATEST_SCHEMA_VERSION = 93;
+const LATEST_SCHEMA_VERSION = 94;
 
 /**
  * Run PRAGMA quick_check — a fast consistency check on every launch.
@@ -3734,12 +3768,13 @@ export function importSelectedClients(
           const result = db.prepare(`
             INSERT INTO contracted_entities (name, contact_name, contact_email, contact_phone,
               billing_address_street, billing_address_city, billing_address_state, billing_address_zip,
-              default_note_type, notes, created_at, updated_at, deleted_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              default_note_type, notes, created_at, updated_at, deleted_at, is_w2)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `).run(
             entity.name, entity.contact_name || '', entity.contact_email || '', entity.contact_phone || '',
             entity.billing_address_street || '', entity.billing_address_city || '', entity.billing_address_state || '', entity.billing_address_zip || '',
-            entity.default_note_type || 'soap', entity.notes || '', entity.created_at, entity.updated_at, entity.deleted_at
+            entity.default_note_type || 'soap', entity.notes || '', entity.created_at, entity.updated_at, entity.deleted_at,
+            entity.is_w2 ? 1 : 0 // a W-2 job must not come back asking for invoices
           );
           entityIdMap.set(oldEntityId, Number(result.lastInsertRowid));
           counts.entities++;
