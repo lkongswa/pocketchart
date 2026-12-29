@@ -6275,6 +6275,13 @@ function registerIpcHandlers() {
     const e = db.prepare('SELECT name, is_w2 FROM contracted_entities WHERE id = ?').get(entityId) as any;
     if (e?.is_w2) throw new Error(`${e.name} is a W-2 job, so its visits aren't invoiced.`);
   };
+  /** The same refusal, decided by the agency each note or visit itself belongs to, whatever the screen sent. */
+  const refuseW2Visits = (noteIds: unknown[] = [], appointmentIds: unknown[] = []): void => {
+    const ofNote = db.prepare('SELECT entity_id FROM notes WHERE id = ?');
+    const ofAppt = db.prepare('SELECT entity_id FROM appointments WHERE id = ?');
+    for (const id of noteIds) if (id) refuseW2Invoice((ofNote.get(id) as any)?.entity_id);
+    for (const id of appointmentIds) if (id) refuseW2Invoice((ofAppt.get(id) as any)?.entity_id);
+  };
 
   // ── Invoices ──
   safeHandle('invoices:list', (_event, filters?: { clientId?: number; entityId?: number; status?: string; startDate?: string; endDate?: string }) => {
@@ -6322,6 +6329,7 @@ function registerIpcHandlers() {
 
   safeHandle('invoices:create', (_event, data: any, items: any[]) => {
     refuseW2Invoice(data.entity_id);
+    refuseW2Visits((items || []).map((i) => i?.note_id), (items || []).map((i) => i?.appointment_id));
     const invoiceNumber = generateInvoiceNumber();
     const result = db.prepare(`
       INSERT INTO invoices (client_id, entity_id, invoice_number, invoice_date, due_date, subtotal, discount_amount, total_amount, status, notes)
@@ -6752,6 +6760,7 @@ function registerIpcHandlers() {
 
   safeHandle('invoices:generateFromNotes', (_event, clientId: number, noteIds: number[], entityId?: number) => {
     refuseW2Invoice(entityId);
+    refuseW2Visits(noteIds);
     // Guard: check if any of these notes (or their linked appointments) already have an invoice
     for (const nid of noteIds) {
       // Check direct note linkage
@@ -7189,6 +7198,7 @@ function registerIpcHandlers() {
   }) => {
     const { clientId, noteIds, entityId } = data;
     refuseW2Invoice(entityId);
+    refuseW2Visits(noteIds);
 
     if (clientId && !entityId) {
       db.prepare(`
@@ -7268,6 +7278,7 @@ function registerIpcHandlers() {
   }) => {
     const { appointmentId, clientId, entityId } = data;
     refuseW2Invoice(entityId);
+    refuseW2Visits([], [appointmentId]);
 
     // Guard: check if this appointment already has an invoice
     const existingInvoice = db.prepare(`
@@ -8669,6 +8680,7 @@ function registerIpcHandlers() {
   safeHandle('contractedEntities:createInvoiceFromAppointments', (_event, entityId: number, appointmentIds: number[], invoiceDate: string, dueDate?: string, noteIds: number[] = []) => {
     requireTier('pro');
     refuseW2Invoice(entityId);
+    refuseW2Visits(noteIds, appointmentIds);
     if (!appointmentIds.length && !noteIds.length) throw new Error('No appointments selected');
     const onLiveInvoice = db.prepare(`
       SELECT i.invoice_number FROM invoices i LEFT JOIN invoice_items ii ON ii.invoice_id = i.id
