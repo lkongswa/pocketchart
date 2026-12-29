@@ -3352,7 +3352,7 @@ function createTables(): void {
 // Must equal the highest migration version above: bump it with every new migration. If it lags,
 // the restore check refuses backups made by this same version of the app.
 // test/schema-version.check.js fails when the two disagree.
-const LATEST_SCHEMA_VERSION = 93;
+const LATEST_SCHEMA_VERSION = 94;
 
 /**
  * Run PRAGMA quick_check — a fast consistency check on every launch.

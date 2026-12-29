@@ -695,6 +695,9 @@ const allSections: HelpSectionData[] = [
             but sends no reminder and asks for no note or bill until you change its status.
           </li>
           <li>
+            A visit and an admin block at the same time sit side by side, so neither hides the other.
+          </li>
+          <li>
             To jump to another date, click the date at the top of the calendar (or press <B>G</B>).
             Type a date like 3/14, or click a day. <B>Today</B> brings you back.
           </li>
@@ -1234,7 +1237,7 @@ const allSections: HelpSectionData[] = [
     id: 'contracted-entities',
     icon: <Briefcase className="w-5 h-5 text-[var(--color-primary)]" />,
     title: 'Contracted Agencies',
-    keywords: ['contractor', 'contracted agency', 'contracted agencies', 'entity', 'agency', 'contracts', 'home health', 'hospice', 'contract', 'batch invoice'],
+    keywords: ['contractor', 'contracted agency', 'contracted agencies', 'entity', 'agency', 'contracts', 'home health', 'hospice', 'contract', 'batch invoice', 'w-2', 'w2', 'employee', 'payroll'],
     content: (
       <div className="space-y-3">
         <p>
@@ -1270,6 +1273,13 @@ const allSections: HelpSectionData[] = [
           <li>
             <B>Batch invoicing</B> — Generate a single invoice covering multiple visits for a
             contracted agency over a date range.
+          </li>
+          <li>
+            <B>W-2 jobs</B> — If an agency pays you through its payroll, open the agency, click{' '}
+            <B>Edit</B>, and turn on <B>W-2 job (no invoices)</B>. Its visits still ask for their
+            notes and signatures but never for an invoice. Each visit's rate counts as expected
+            pay in Billing and in the <B>W-2 Jobs</B> table on the Year-End Summary. PocketChart
+            does not track the paychecks themselves.
           </li>
         </ul>
       </div>
