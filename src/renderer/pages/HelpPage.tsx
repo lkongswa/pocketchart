@@ -669,13 +669,19 @@ const allSections: HelpSectionData[] = [
     id: 'calendar-appointments',
     icon: <Calendar className="w-5 h-5 text-[var(--color-primary)]" />,
     title: 'Calendar & Appointments',
-    keywords: ['schedule', 'appointment', 'drag', 'drop', 'day', 'week', 'month', 'view', 'session', 'reschedule', 'no-show', 'cancelled'],
+    keywords: ['schedule', 'appointment', 'drag', 'drop', 'day', 'week', 'month', 'view', 'session', 'reschedule', 'no-show', 'cancelled', 'confirmed', 'tentative', 'pencilled', 'status'],
     content: (
       <div className="space-y-3">
         <ul className="list-disc list-inside space-y-1.5 ml-1">
           <li>
             Open the <B>Calendar</B> page to see appointments in day, week, or month view. Switch
             views with the <B>Day</B>, <B>Week</B> and <B>Month</B> buttons at the top.
+          </li>
+          <li>
+            Right-click a visit to set its status. <B>Confirmed</B> works like Scheduled and shows a
+            green check; a visit also turns Confirmed when the client texts back yes to a reminder.
+            <B> Tentative</B> is a pencilled-in hold with a dashed outline: it keeps the time slot,
+            but sends no reminder and asks for no note or bill until you change its status.
           </li>
           <li>
             To jump to another date, click the date at the top of the calendar (or press <B>G</B>).

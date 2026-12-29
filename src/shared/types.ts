@@ -2,7 +2,7 @@ export type Discipline = 'PT' | 'OT' | 'ST' | 'MFT';
 export type ClientStatus = 'active' | 'discharged' | 'hold';
 export type GoalType = 'STG' | 'LTG';
 export type GoalStatus = 'active' | 'met' | 'discontinued' | 'modified';
-export type AppointmentStatus = 'scheduled' | 'completed' | 'cancelled' | 'no-show';
+export type AppointmentStatus = 'tentative' | 'scheduled' | 'confirmed' | 'completed' | 'cancelled' | 'no-show';
 export type ReminderChannel = 'sms' | 'email' | 'both';
 export type ReminderStatus = 'none' | 'sent' | 'confirmed' | 'cancelled' | 'failed';
 

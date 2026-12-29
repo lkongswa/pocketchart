@@ -1196,7 +1196,7 @@ const ClientDetailPage: React.FC = () => {
   const missingNoteAppts = [...appointments]
     .sort((a, b) => a.scheduled_date.localeCompare(b.scheduled_date) || (a.scheduled_time || '').localeCompare(b.scheduled_time || ''))
     .filter(appt => {
-      if (appt.status === 'cancelled') return false;
+      if (appt.status === 'cancelled' || appt.status === 'tentative') return false;
       if (new Date(appt.scheduled_date + 'T00:00:00') > today) return false;
       if (linkedNote(appt) || linkedEval(appt)) return false;
       const sameDayNote = notes.find(n => n.date_of_service === appt.scheduled_date && !usedNotes.has(n.id));
@@ -1266,7 +1266,7 @@ const ClientDetailPage: React.FC = () => {
   const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   const visitDates = [
     ...notes.map((n) => n.date_of_service),
-    ...appointments.filter((a) => a.status !== 'cancelled' && a.scheduled_date <= todayIso).map((a) => a.scheduled_date),
+    ...appointments.filter((a) => a.status !== 'cancelled' && a.status !== 'tentative' && a.scheduled_date <= todayIso).map((a) => a.scheduled_date),
   ];
   const certSpans = buildCertTimeline(evaluations as any, compliance?.recert_day_threshold, compliance, visitDates, todayIso);
   // An unfinished recert: a gap in the list opens it rather than starting a second one.

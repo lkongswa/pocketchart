@@ -11,7 +11,7 @@ import {
   endOfMonth,
 } from 'date-fns';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Copy, Clipboard, Edit3, Trash2, X, Ban, AlertTriangle, ListTodo, ChevronLeft, ChevronRight, GripVertical, CheckCircle2, Undo2, Plus, FileText, Link2, Check, UserPlus, Lock, PanelRightOpen, PanelRightClose, Clock, Send, Search, CalendarClock, Video, RefreshCw } from 'lucide-react';
+import { Copy, Clipboard, Edit3, Trash2, X, Ban, AlertTriangle, ListTodo, ChevronLeft, ChevronRight, GripVertical, CheckCircle2, Undo2, Plus, FileText, Link2, Check, UserPlus, Lock, PanelRightOpen, PanelRightClose, Clock, Send, Search, CalendarClock, Video, RefreshCw, CircleDashed, CheckCheck } from 'lucide-react';
 import type { Appointment, AppointmentStatus, Invoice, InvoiceItem, DashboardTodo, CalendarBlock, QuickLink, CalendarPendingEvent, CalendarEventDetail, CalendarSyncStatus } from '../../shared/types';
 import { calendarLabel, syncToast } from '../utils/calendarSyncMessage';
 import { useTier } from '../hooks/useTier';
@@ -1545,7 +1545,9 @@ export default function CalendarPage() {
         }
         // Status — switch in any direction (e.g. Attended → Scheduled). Current one is marked.
         const STATUS_OPTIONS: { value: AppointmentStatus; label: string; icon: React.ReactNode; cls: string }[] = [
+          { value: 'tentative', label: 'Tentative', icon: <CircleDashed size={14} />, cls: 'hover:bg-slate-50 text-slate-600' },
           { value: 'scheduled', label: 'Scheduled', icon: <Clock size={14} />, cls: 'hover:bg-blue-50 text-blue-700' },
+          { value: 'confirmed', label: 'Confirmed', icon: <CheckCheck size={14} />, cls: 'hover:bg-emerald-50 text-emerald-700' },
           { value: 'completed', label: 'Attended', icon: <CheckCircle2 size={14} />, cls: 'hover:bg-emerald-50 text-emerald-700' },
           { value: 'no-show', label: 'No-Show', icon: <AlertTriangle size={14} />, cls: 'hover:bg-orange-50 text-orange-700' },
           { value: 'cancelled', label: 'Cancelled', icon: <Ban size={14} />, cls: 'hover:bg-amber-50 text-amber-700' },

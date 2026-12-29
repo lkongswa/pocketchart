@@ -172,7 +172,7 @@ function describePattern(attended: Appointment[], dischargeDates: string[], inCa
 
 // ── rows: one per visit, with its note; plus any note that has no visit ──
 
-type RowState = 'signed' | 'draft' | 'missing' | 'not-needed' | 'cancelled' | 'no-show' | 'upcoming';
+type RowState = 'signed' | 'draft' | 'missing' | 'not-needed' | 'cancelled' | 'no-show' | 'upcoming' | 'tentative';
 
 interface ChartRow {
   key: string;
@@ -190,7 +190,7 @@ interface ChartRow {
 
 /** Order for sorting by the Note column: what needs you first. */
 const STATE_ORDER: Record<RowState, number> = {
-  missing: 0, draft: 1, upcoming: 2, signed: 3, 'not-needed': 4, 'no-show': 5, cancelled: 6,
+  missing: 0, draft: 1, upcoming: 2, tentative: 2, signed: 3, 'not-needed': 4, 'no-show': 5, cancelled: 6,
 };
 
 type SortColumn = 'date' | 'time' | 'minutes' | 'type' | 'state';
@@ -245,6 +245,7 @@ function NoteStatus({ row }: { row: ChartRow }) {
     case 'not-needed': return <span className={`${base} bg-gray-100 text-gray-600`}>No note needed</span>;
     case 'cancelled': return <span className={`${base} bg-gray-100 text-gray-500`}>Cancelled</span>;
     case 'no-show': return <span className={`${base} bg-gray-100 text-gray-500`}>No-show</span>;
+    case 'tentative': return <span className={`${base} border border-dashed border-slate-400 text-slate-600`}>Tentative</span>;
     default: return <span className={`${base} bg-blue-50 text-blue-700`}>Scheduled</span>;
   }
 }
@@ -300,9 +301,10 @@ function MiniCalendar({ rows, today, endMonth, onOpen }: {
             const off = row && (row.state === 'cancelled' || row.state === 'no-show');
             let look = 'bg-slate-100 text-slate-400';
             if (row && row.state === 'upcoming') look = 'bg-blue-200 text-blue-900 font-semibold';
+            else if (row && row.state === 'tentative') look = 'border border-dashed border-slate-400 text-slate-600';
             else if (row && !off) look = 'bg-emerald-300 text-emerald-900 font-semibold';
             const clickable = !!row && !off;
-            const what = !row ? '' : row.state === 'upcoming' ? ' · scheduled'
+            const what = !row ? '' : row.state === 'upcoming' ? ' · scheduled' : row.state === 'tentative' ? ' · tentative'
               : row.state === 'cancelled' ? ' · cancelled' : row.state === 'no-show' ? ' · no-show' : ' · visit';
             cells.push(
               <div
@@ -388,8 +390,9 @@ export default function ContractPatientChartPage() {
     const dated = appts.filter((a) => !!a.scheduled_date).sort(byWhen);
     const live = (a: Appointment) => a.status !== 'cancelled' && a.status !== 'no-show';
 
-    const upcoming = dated.filter((a) => a.scheduled_date > today && a.status === 'scheduled');
-    const attended = dated.filter((a) => a.scheduled_date <= today && live(a));
+    const upcoming = dated.filter((a) => a.scheduled_date > today && (a.status === 'scheduled' || a.status === 'confirmed'));
+    // A pencilled-in hold is not a visit that happened: it asks for no note.
+    const attended = dated.filter((a) => a.scheduled_date <= today && live(a) && (a.status !== 'tentative' || !!a.note_id));
 
     // Match each visit that happened to its note: the linked one first, then one
     // written for the same day without the link (same rule as the Documentation page).
@@ -412,6 +415,7 @@ export default function ContractPatientChartPage() {
       let state: RowState;
       if (a.status === 'cancelled') state = 'cancelled';
       else if (a.status === 'no-show') state = 'no-show';
+      else if (a.status === 'tentative' && !note) state = 'tentative';
       else if (a.scheduled_date > today) state = 'upcoming';
       else if (note) state = isSigned(note) ? 'signed' : 'draft';
       else state = a.entity_requires_notes === 0 ? 'not-needed' : 'missing';
@@ -514,14 +518,14 @@ export default function ContractPatientChartPage() {
   /** What clicking a row (or its day on the mini calendar) does; undefined = nothing to open. */
   const rowAction = (row: ChartRow): (() => void) | undefined => {
     if (row.state === 'cancelled' || row.state === 'no-show') return undefined;
-    if (row.state === 'upcoming') return () => navigate('/calendar', { state: { date: row.date } });
+    if (row.state === 'upcoming' || row.state === 'tentative') return () => navigate('/calendar', { state: { date: row.date } });
     if (row.note) { const noteId = row.note.id; return () => navigate(`/contractor-note/${noteId}`); }
     if (row.appt) { const appt = row.appt; return () => { void openAppointmentDoc(appt, navigate); }; }
     return undefined;
   };
   const rowHint = (row: ChartRow): string | undefined => {
     if (row.state === 'cancelled' || row.state === 'no-show') return undefined;
-    if (row.state === 'upcoming') return 'Open the calendar on this day';
+    if (row.state === 'upcoming' || row.state === 'tentative') return 'Open the calendar on this day';
     return row.note ? 'Open the note for this visit' : 'Write the note for this visit';
   };
 

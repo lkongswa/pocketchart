@@ -72,7 +72,9 @@ function splitName(raw: string): { first: string; last: string } {
 }
 
 const STATUS_OPTIONS: Array<{ value: AppointmentStatus; label: string }> = [
+  { value: 'tentative', label: 'Tentative (pencilled in)' },
   { value: 'scheduled', label: 'Scheduled' },
+  { value: 'confirmed', label: 'Confirmed' },
   { value: 'completed', label: 'Completed' },
   { value: 'cancelled', label: 'Cancelled' },
   { value: 'no-show', label: 'No Show' },

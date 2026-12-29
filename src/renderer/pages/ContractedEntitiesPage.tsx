@@ -138,7 +138,7 @@ function computeMonths(appts: Appointment[], invoices: Invoice[], keys: string[]
     const cell = out[key];
     if (!cell) continue;
     const rate = a.entity_rate || 0;
-    if (a.status === 'scheduled') {
+    if (a.status === 'scheduled' || a.status === 'confirmed') {
       cell.scheduledCount++;
       cell.planned += rate;
       // Already happened but never ticked done, and not on an invoice: easy to lose.

@@ -6277,7 +6277,7 @@ function registerIpcHandlers() {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const markApptDone = db.prepare(
-      "UPDATE appointments SET status = 'completed' WHERE id = ? AND status = 'scheduled' AND scheduled_date <= date('now', 'localtime')"
+      "UPDATE appointments SET status = 'completed' WHERE id = ? AND status IN ('scheduled', 'confirmed', 'tentative') AND scheduled_date <= date('now', 'localtime')"
     );
     for (const item of items || []) {
       insertItem.run(
@@ -8672,14 +8672,14 @@ function registerIpcHandlers() {
   // Cross-cutting view: all contractor patients in the system, joined with their entity
   // name + visit stats.
   //
-  // VISIT DEFINITION: a past (or today) appointment that's not cancelled/no-show. The
+  // VISIT DEFINITION: a past (or today) appointment that's not cancelled/no-show/tentative. The
   // date alone is the signal "did they show up" — we don't require status='completed'
   // (most contractor visits get billed without attaching a per-visit note, so they
   // stay in 'scheduled' status forever) and we don't require an invoice (the appt
   // happened whether you've billed it yet or not). This matches the user's mental
   // model: "person came to a session = visit".
   //
-  // UPCOMING DEFINITION: future appointment still in 'scheduled' status. Today's
+  // UPCOMING DEFINITION: future appointment still Scheduled or Confirmed. Today's
   // appointments fall in 'visit', not 'upcoming'.
   safeHandle('contractorPatients:listAll', () => {
     requireTier('pro');
@@ -8692,7 +8692,7 @@ function registerIpcHandlers() {
           FROM appointments a
           WHERE a.contractor_patient_id = cp.id
             AND a.deleted_at IS NULL
-            AND a.status NOT IN ('cancelled', 'no-show')
+            AND a.status NOT IN ('cancelled', 'no-show', 'tentative')
             AND a.scheduled_date <= date('now', 'localtime')
         ) as last_visit_date,
         (
@@ -8700,7 +8700,7 @@ function registerIpcHandlers() {
           FROM appointments a
           WHERE a.contractor_patient_id = cp.id
             AND a.deleted_at IS NULL
-            AND a.status NOT IN ('cancelled', 'no-show')
+            AND a.status NOT IN ('cancelled', 'no-show', 'tentative')
             AND a.scheduled_date <= date('now', 'localtime')
         ) as visit_count,
         (
@@ -8708,7 +8708,7 @@ function registerIpcHandlers() {
           FROM appointments a
           WHERE a.contractor_patient_id = cp.id
             AND a.deleted_at IS NULL
-            AND a.status = 'scheduled'
+            AND a.status IN ('scheduled', 'confirmed')
             AND a.scheduled_date > date('now', 'localtime')
         ) as upcoming_count
       FROM contractor_patients cp
@@ -11280,11 +11280,12 @@ function registerIpcHandlers() {
 
     const norm = (p: string) => (p || '').replace(/\D/g, '').slice(-10);
 
-    // Candidate appointments: reminded + still scheduled (small set).
+    // Candidate appointments: reminded + not yet marked (small set). A Tentative visit only gets
+    // here when a reminder was sent to it by hand.
     const candidates = db.prepare(`
-      SELECT a.id, a.client_id, a.scheduled_date, a.scheduled_time, a.reminder_status, c.phone
+      SELECT a.id, a.client_id, a.scheduled_date, a.scheduled_time, a.reminder_status, a.status, c.phone
       FROM appointments a JOIN clients c ON c.id = a.client_id
-      WHERE a.reminder_status IN ('sent','confirmed') AND a.status = 'scheduled' AND a.deleted_at IS NULL
+      WHERE a.reminder_status IN ('sent','confirmed') AND a.status IN ('scheduled', 'confirmed', 'tentative') AND a.deleted_at IS NULL
     `).all() as any[];
 
     let confirmed = 0;
@@ -11320,7 +11321,8 @@ function registerIpcHandlers() {
         appt.reminder_status = 'cancelled';
         cancelled++;
       } else if (isConfirm && appt.reminder_status === 'sent') {
-        db.prepare(`UPDATE appointments SET reminder_status='confirmed', reminder_responded_at=? WHERE id=?`).run(nowIso, appt.id);
+        // A yes from the client also turns the visit itself Confirmed.
+        db.prepare(`UPDATE appointments SET reminder_status='confirmed', reminder_responded_at=?, status='confirmed' WHERE id=?`).run(nowIso, appt.id);
         auditLog({ actionType: 'appointment_confirmed_by_text', entityType: 'appointment', entityId: appt.id, clientId: appt.client_id, detail: {} });
         appt.reminder_status = 'confirmed';
         confirmed++;

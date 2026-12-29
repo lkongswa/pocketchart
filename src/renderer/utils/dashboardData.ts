@@ -1,3 +1,4 @@
+import { isUnmarked } from '../../shared/appointmentStatus';
 import type { Appointment, BasicAlerts, ComplianceAlert } from '../../shared/types';
 import {
   DOC_TYPE_LABEL, loadDocumentation, shortDate,
@@ -272,6 +273,9 @@ export function buildDashboard({ doc, appts, alerts, nowMinutes }: DashboardSour
     let title = 'Nothing to document for this visit. Click to see it on the calendar.';
     if (a.status === 'cancelled' || a.status === 'no-show') {
       stage = 'off'; label = a.status === 'cancelled' ? 'Cancelled' : 'No-show';
+    } else if (a.status === 'tentative' && !type) {
+      label = 'Tentative';
+      title = 'Pencilled in. Change it to Scheduled, Confirmed or Attended on the calendar.';
     } else if (cell && type) {
       if (cell.state === 'done') { stage = 'done'; label = 'Signed'; title = `Open the signed ${full}`; }
       else if (cell.state === 'due' || cell.state === 'overdue') { stage = 'new'; label = `Start ${word}`; title = `Start the ${full} for this visit`; }
@@ -312,7 +316,7 @@ export function buildDashboard({ doc, appts, alerts, nowMinutes }: DashboardSour
   // 4. The days after today.
   const upcoming: DashboardData['upcoming'] = [];
   for (const a of appts) {
-    if (a.scheduled_date <= today || a.status !== 'scheduled') continue;
+    if (a.scheduled_date <= today || !isUnmarked(a.status)) continue;
     const last = upcoming[upcoming.length - 1];
     if (last && last.date === a.scheduled_date) last.appts.push(a);
     else upcoming.push({ date: a.scheduled_date, appts: [a] });

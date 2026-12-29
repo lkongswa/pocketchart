@@ -6,6 +6,7 @@ import {
   FileCheck, RefreshCw, Receipt, ChevronDown, ChevronRight, Download, Send,
   UserPlus, Pencil, Paperclip, ShieldAlert,
 } from 'lucide-react';
+import { isPlanned, isUnmarked } from '@shared/appointmentStatus';
 import type { ContractedEntity, EntityFeeSchedule, EntityDocument, EntityDocumentCategory, Appointment, AppointmentStatus, Invoice, InvoiceItem, InvoiceStatus, ContractorPatient } from '@shared/types';
 import EntityFormModal from '../components/EntityFormModal';
 import AppointmentModal from '../components/AppointmentModal';
@@ -761,12 +762,14 @@ const EntityDetailPage: React.FC = () => {
   // (they're under "All visits"), and neither do cancelled / no-show visits this contract doesn't
   // charge for. A past visit still marked scheduled stays in — it needs a status.
   const todayIso = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
-  const isUpcoming = (a: Appointment): boolean => a.status === 'scheduled' && (a.scheduled_date || '') > todayIso;
+  const isUpcoming = (a: Appointment): boolean => isUnmarked(a.status) && (a.scheduled_date || '') > todayIso;
+  // A pencilled-in hold whose day has passed: nothing to invoice until it gets another status.
+  const isPastHold = (a: Appointment): boolean => a.status === 'tentative' && !isUpcoming(a);
   const isNoCharge = (a: Appointment): boolean =>
     (a.status === 'cancelled' || a.status === 'no-show') && effectiveRate(a) === 0;
   const inDateRange = filterApptsByTime(appointments, apptTimeFilter, apptRangeStart, apptRangeEnd);
   const visibleAppointments = inDateRange
-    .filter((a) => apptFilter !== 'unbilled' || !(isUpcoming(a) || isNoCharge(a)));
+    .filter((a) => apptFilter !== 'unbilled' || !(isUpcoming(a) || isNoCharge(a) || isPastHold(a)));
   const uninvoicedAppts = visibleAppointments.filter((a) => !a.contract_invoice_id);
   const selectedTotal = visibleAppointments
     .filter((a) => selectedApptIds.has(a.id))
@@ -828,7 +831,7 @@ const EntityDetailPage: React.FC = () => {
         const parts: string[] = [];
         const invoicedCount = appts.filter((a) => a.contract_invoice_id).length;
         const upcomingCount = appts.filter(isUpcoming).length;
-        const notMarkedCount = appts.filter((a) => a.status === 'scheduled' && !isUpcoming(a)).length;
+        const notMarkedCount = appts.filter((a) => isPlanned(a.status) && !isUpcoming(a)).length;
         const skippedCount = appts.filter((a) =>
           !a.contract_invoice_id && (a.status === 'cancelled' || a.status === 'no-show') && effectiveRate(a) === 0).length;
         if (billable.length) parts.push(`${billable.length} to invoice`);
@@ -841,7 +844,7 @@ const EntityDetailPage: React.FC = () => {
           appts,
           billable,
           // Past visits still marked scheduled — they need a status before they can be invoiced.
-          notMarked: appts.filter((a) => a.status === 'scheduled' && !isUpcoming(a)),
+          notMarked: appts.filter((a) => isPlanned(a.status) && !isUpcoming(a)),
           // Invoices that already hold visits from this month.
           invoicesHere: Array.from((invoicesByMonth.get(key) || new Map<number, number>()).entries())
             .map(([invId, count]) => ({ inv: invoices.find((i) => i.id === invId), count }))
@@ -992,7 +995,7 @@ const EntityDetailPage: React.FC = () => {
         const todayStr = new Date().toISOString().slice(0, 10);
         const patientsWithFutureAppts = new Set(
           overviewAppts
-            .filter((a) => a.status === 'scheduled' && a.scheduled_date >= todayStr && a.contractor_patient_id != null)
+            .filter((a) => isUnmarked(a.status) && a.scheduled_date >= todayStr && a.contractor_patient_id != null)
             .map((a) => a.contractor_patient_id as number)
         );
         const unscheduledPatients = contractorPatients.filter((p) => !patientsWithFutureAppts.has(p.id));
@@ -1097,7 +1100,9 @@ const EntityDetailPage: React.FC = () => {
                     title="Set a status for the selected appointments"
                   >
                     <option value="">Set status…</option>
+                    <option value="tentative">Tentative</option>
                     <option value="scheduled">Scheduled</option>
+                    <option value="confirmed">Confirmed</option>
                     <option value="completed">Completed</option>
                     <option value="cancelled">Cancelled</option>
                     <option value="no-show">No-Show</option>
@@ -1258,7 +1263,7 @@ const EntityDetailPage: React.FC = () => {
                                 <Receipt size={13} />
                                 Invoice {group.monthName} · {formatCurrency(group.billableTotal)}
                               </button>
-                            ) : group.appts.some((a) => a.contract_invoice_id) && !group.appts.some((a) => a.status === 'scheduled') ? (
+                            ) : group.appts.some((a) => a.contract_invoice_id) && !group.appts.some((a) => isPlanned(a.status)) ? (
                               <span className="ml-auto text-xs font-medium text-emerald-600">All invoiced</span>
                             ) : null}
                           </div>
@@ -1301,6 +1306,7 @@ const EntityDetailPage: React.FC = () => {
                           <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium capitalize ${
                             appt.status === 'completed' ? 'bg-emerald-100 text-emerald-700' :
                             appt.status === 'cancelled' ? 'bg-gray-100 text-gray-500' :
+                            appt.status === 'tentative' ? 'bg-white text-slate-600 border border-dashed border-slate-400' :
                             'bg-blue-100 text-blue-700'
                           }`}>
                             {appt.status}
