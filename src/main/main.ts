@@ -14,6 +14,7 @@ import { v4 as uuidv4 } from 'uuid';
 import archiver from 'archiver';
 import AdmZip from 'adm-zip';
 import { addBackupFiles, extractBackupFiles, isDocumentFile, putBackFiles, storedFilePath } from './backupFiles';
+import { createAppZoom } from './appZoom';
 import { autoUpdater } from 'electron-updater';
 import Stripe from 'stripe';
 import { requiresReferral as checkDirectAccess, getAllRules as getDirectAccessRules } from '../shared/directAccessRules';
@@ -143,6 +144,12 @@ function writeUiPrefs(prefs: UiPrefs) {
     fs.writeFileSync(uiPrefsPath(), JSON.stringify(prefs));
   } catch { /* non-critical */ }
 }
+
+// One zoom level for the whole app (see appZoom.ts for why it must be re-applied).
+const appZoom = createAppZoom(
+  readUiPrefs().zoomLevel ?? DEFAULT_ZOOM_LEVEL,
+  (zoomLevel) => writeUiPrefs({ ...readUiPrefs(), zoomLevel }),
+);
 
 const isDev = process.env.NODE_ENV === 'development';
 const FORCE_PRO = false;
@@ -454,22 +461,8 @@ function createWindow() {
     }
   });
 
-  // Ctrl + mouse wheel zooms the whole UI; the level persists across launches
-  // and starts at the standard DEFAULT_ZOOM_LEVEL for fresh installs.
-  const savedZoom = readUiPrefs().zoomLevel ?? DEFAULT_ZOOM_LEVEL;
-  if (savedZoom !== 0) {
-    mainWindow.webContents.once('did-finish-load', () => {
-      mainWindow?.webContents.setZoomLevel(savedZoom);
-    });
-  }
-  mainWindow.webContents.on('zoom-changed', (_event, direction) => {
-    const wc = mainWindow?.webContents;
-    if (!wc) return;
-    const next = Math.max(-3, Math.min(4, wc.getZoomLevel() + (direction === 'in' ? 0.5 : -0.5)));
-    wc.setZoomLevel(next);
-    writeUiPrefs({ ...readUiPrefs(), zoomLevel: next });
-    wc.send('zoom:changed', next); // keep the top-bar zoom control in sync
-  });
+  // Zoom persists across launches, page changes and switching windows.
+  appZoom.attach(mainWindow);
 
   // Closing the window quits the app. Close-to-tray is opt-in from the tray menu
   // ("Keep running in tray when window closes"): only then does X hide instead.
@@ -546,18 +539,12 @@ app.on('before-quit', () => {
   isQuitting = true;
 });
 
-// ── UI zoom control (top-bar buttons; ctrl+wheel handled in createWindow) ──
+// ── UI zoom control (top-bar buttons; ctrl+wheel and the View menu are in appZoom.ts) ──
 ipcMain.handle('zoom:get', () => ({
-  level: mainWindow?.webContents.getZoomLevel() ?? readUiPrefs().zoomLevel ?? DEFAULT_ZOOM_LEVEL,
+  level: appZoom.get(),
   defaultLevel: DEFAULT_ZOOM_LEVEL,
 }));
-ipcMain.handle('zoom:set', (_event, level: number) => {
-  const clamped = Math.max(-3, Math.min(4, level));
-  mainWindow?.webContents.setZoomLevel(clamped);
-  writeUiPrefs({ ...readUiPrefs(), zoomLevel: clamped });
-  mainWindow?.webContents.send('zoom:changed', clamped);
-  return clamped;
-});
+ipcMain.handle('zoom:set', (_event, level: number) => appZoom.set(level));
 
 // ── Pop-out windows (bulk note "bang out" flow) ──
 // Opens an app route in its own smaller window: same preload/session, DB stays in
@@ -595,9 +582,8 @@ ipcMain.handle('appWindows:open', (_event, route: string) => {
   win.webContents.once('did-finish-load', () => {
     // The one-shot db:ready broadcast happened at startup — replay it for late windows.
     if (dbStartupComplete) win.webContents.send('db:ready');
-    const z = readUiPrefs().zoomLevel ?? DEFAULT_ZOOM_LEVEL;
-    if (z !== 0) win.webContents.setZoomLevel(z);
   });
+  appZoom.attach(win);
   wireContextMenu(win);
   childWindows.add(win);
   win.on('closed', () => {
@@ -612,6 +598,7 @@ ipcMain.handle('appWindows:open', (_event, route: string) => {
 });
 
 app.whenReady().then(() => {
+  appZoom.installMenu();
   createSplashWindow();
 
   // Phase 1: Register encryption IPC handlers BEFORE the DB is open.
