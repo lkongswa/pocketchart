@@ -70,6 +70,7 @@ export default function CaseloadDashboardPage() {
                     <span className={`badge text-xs ${
                       appt.status === 'completed' ? 'bg-green-100 text-green-700' :
                       appt.status === 'cancelled' ? 'bg-red-100 text-red-700' :
+                      appt.status === 'tentative' ? 'bg-white text-slate-600 border border-dashed border-slate-400' :
                       'bg-blue-100 text-blue-700'
                     }`}>
                       {appt.status}

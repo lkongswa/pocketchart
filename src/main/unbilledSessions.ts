@@ -75,7 +75,7 @@ export function listUnbilledSessions(db: any, clientId: number): { sessions: Unb
     SELECT id, scheduled_date, scheduled_time, status, note_id, payer_type
     FROM appointments
     WHERE client_id = ? AND deleted_at IS NULL AND entity_id IS NULL AND evaluation_id IS NULL
-      AND status IN ('completed', 'scheduled') AND scheduled_date <= ?
+      AND status IN ('completed', 'scheduled', 'confirmed') AND scheduled_date <= ?
     ORDER BY scheduled_date, scheduled_time, id
   `).all(clientId, today) as any[];
 

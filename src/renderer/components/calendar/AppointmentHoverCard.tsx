@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { FileText, Clock, DollarSign, CheckCircle2, Ban, AlertTriangle, X, Send, MapPin } from 'lucide-react';
+import { FileText, Clock, DollarSign, CheckCircle2, Ban, AlertTriangle, X, Send, MapPin, Check, CircleDashed } from 'lucide-react';
 import type { Appointment, AppointmentStatus } from '../../../shared/types';
 
 interface AppointmentHoverCardProps {
@@ -19,7 +19,9 @@ const CARD_MAX_HEIGHT = 240;
 const GAP = 8;
 
 const STATUS_META: Record<AppointmentStatus, { label: string; icon: React.ReactNode; chip: string }> = {
+  tentative:   { label: 'Tentative', icon: <CircleDashed size={11} />,    chip: 'bg-white text-slate-600 border border-dashed border-slate-400' },
   scheduled:   { label: 'Scheduled', icon: <Clock size={11} />,           chip: 'bg-blue-100 text-blue-700' },
+  confirmed:   { label: 'Confirmed', icon: <Check size={11} />,           chip: 'bg-emerald-100 text-emerald-700' },
   completed:   { label: 'Completed', icon: <CheckCircle2 size={11} />,    chip: 'bg-emerald-100 text-emerald-700' },
   cancelled:   { label: 'Cancelled', icon: <Ban size={11} />,             chip: 'bg-gray-100 text-gray-500' },
   'no-show':   { label: 'No-Show',   icon: <AlertTriangle size={11} />,   chip: 'bg-red-100 text-red-700' },

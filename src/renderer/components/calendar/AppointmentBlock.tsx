@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { FilePlus2, FileText, Send, Video } from 'lucide-react';
+import { Check, FilePlus2, FileText, Send, Video } from 'lucide-react';
 import type { Appointment, AppointmentStatus, VisitType, SessionType } from '../../../shared/types';
 import { VISIT_TYPE_LABELS, SESSION_TYPE_LABELS } from '../../../shared/types';
 import { isPrivatePayException } from '../../../shared/billingOptions';
@@ -28,7 +28,9 @@ const RESIZE_SNAP_MIN = 15; // minutes
 const MIN_DURATION = 15;
 
 const STATUS_CLASSES: Record<AppointmentStatus, string> = {
+  tentative: 'border-l-4 border-l-blue-400 border-dashed bg-white',
   scheduled: 'border-l-4 border-l-blue-500 bg-blue-50',
+  confirmed: 'border-l-4 border-l-blue-500 bg-blue-50',
   completed: 'border-l-4 border-l-emerald-500 bg-emerald-50',
   cancelled: 'border-l-4 border-l-gray-400 bg-gray-50 opacity-60',
   'no-show': 'border-l-4 border-l-red-500 bg-red-50',
@@ -37,21 +39,27 @@ const STATUS_CLASSES: Record<AppointmentStatus, string> = {
 // Session type color overrides (eval=violet, recert=amber)
 // Completed/cancelled/no-show use universal colors across all types
 const EVAL_STATUS_CLASSES: Record<AppointmentStatus, string> = {
+  tentative: 'border-l-4 border-l-violet-400 border-dashed bg-white',
   scheduled: 'border-l-4 border-l-violet-500 bg-violet-50',
+  confirmed: 'border-l-4 border-l-violet-500 bg-violet-50',
   completed: 'border-l-4 border-l-emerald-500 bg-emerald-50',
   cancelled: 'border-l-4 border-l-gray-400 bg-gray-50 opacity-60',
   'no-show': 'border-l-4 border-l-red-500 bg-red-50',
 };
 
 const RECERT_STATUS_CLASSES: Record<AppointmentStatus, string> = {
+  tentative: 'border-l-4 border-l-amber-400 border-dashed bg-white',
   scheduled: 'border-l-4 border-l-amber-500 bg-amber-50',
+  confirmed: 'border-l-4 border-l-amber-500 bg-amber-50',
   completed: 'border-l-4 border-l-emerald-500 bg-emerald-50',
   cancelled: 'border-l-4 border-l-gray-400 bg-gray-50 opacity-60',
   'no-show': 'border-l-4 border-l-red-500 bg-red-50',
 };
 
 const CONSULT_STATUS_CLASSES: Record<AppointmentStatus, string> = {
+  tentative: 'border-l-4 border-l-sky-400 border-dashed bg-white',
   scheduled: 'border-l-4 border-l-sky-500 bg-sky-50',
+  confirmed: 'border-l-4 border-l-sky-500 bg-sky-50',
   completed: 'border-l-4 border-l-emerald-500 bg-emerald-50',
   cancelled: 'border-l-4 border-l-gray-400 bg-gray-50 opacity-60',
   'no-show': 'border-l-4 border-l-red-500 bg-red-50',
@@ -59,7 +67,9 @@ const CONSULT_STATUS_CLASSES: Record<AppointmentStatus, string> = {
 
 // Override colors for contractor appointments
 const CONTRACTOR_STATUS_CLASSES: Record<AppointmentStatus, string> = {
+  tentative: 'border-l-4 border-l-purple-400 border-dashed bg-white',
   scheduled: 'border-l-4 border-l-purple-500 bg-purple-50',
+  confirmed: 'border-l-4 border-l-purple-500 bg-purple-50',
   completed: 'border-l-4 border-l-emerald-500 bg-emerald-50',
   cancelled: 'border-l-4 border-l-gray-400 bg-gray-50 opacity-60',
   'no-show': 'border-l-4 border-l-red-500 bg-red-50',
@@ -320,6 +330,21 @@ export default function AppointmentBlock({
     </span>
   ) : null;
 
+  // Status mark: a green check for Confirmed, a dashed "?" for Tentative (pencilled in).
+  // Colour stays with the visit type, so these two are told apart by the mark and the outline.
+  const statusMark = appointment.status === 'confirmed' ? (
+    <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-emerald-500 flex-shrink-0" title="Confirmed">
+      <Check className="w-2.5 h-2.5 text-white" strokeWidth={4} />
+    </span>
+  ) : appointment.status === 'tentative' ? (
+    <span
+      className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border border-dashed border-slate-500 text-[9px] leading-none font-bold text-slate-600 flex-shrink-0"
+      title="Tentative: pencilled in, not confirmed yet"
+    >
+      ?
+    </span>
+  ) : null;
+
   // Reminder status glyph (paper airplane). Shown once a reminder has been sent;
   // green = confirmed by client, amber = send failed. Cancelled is conveyed by the block style.
   const reminderStatus = (appointment as any).reminder_status as string | undefined;
@@ -407,10 +432,11 @@ export default function AppointmentBlock({
         }}
         title={`${formatTime12Long(appointment.scheduled_time)} - ${clientName}${locationNote ? ` - ${locationNote}` : ''}`}
       >
+        {statusMark}
         <span className="font-medium whitespace-nowrap">
           {formatTime12(appointment.scheduled_time)}
         </span>
-        <span className="truncate">{clientName}</span>
+        <span className={`truncate ${appointment.status === 'tentative' ? 'italic' : ''}`}>{clientName}</span>
         {privatePayTag}
         {locationTag && <span className="min-w-0 flex-shrink-[2] flex">{locationTag}</span>}
         {sessionBadge}
@@ -445,6 +471,7 @@ export default function AppointmentBlock({
     >
       <div className="flex items-center justify-between gap-1">
         <div className={`flex items-center gap-1 text-xs leading-tight whitespace-nowrap min-w-0 ${isResizing ? 'text-blue-600 font-semibold' : 'text-[var(--color-text-secondary)]'}`}>
+          {!isResizing && statusMark}
           <span className="truncate flex-shrink-0">
             {isResizing
               ? `${formatTime12(appointment.scheduled_time)} → ${computeEndTimeCompact(appointment.scheduled_time, effectiveDuration)}`
@@ -465,7 +492,9 @@ export default function AppointmentBlock({
         className={`text-sm font-medium truncate leading-tight ${
           appointment.status === 'cancelled'
             ? 'line-through text-gray-400'
-            : 'text-[var(--color-text)]'
+            : appointment.status === 'tentative'
+              ? 'italic text-[var(--color-text-secondary)]'
+              : 'text-[var(--color-text)]'
         }`}
       >
         {clientName}

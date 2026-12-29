@@ -65,7 +65,7 @@ export type CellState =
   | 'late'      // started, not signed, past its deadline
   | 'signed'    // signed — the next step (fax to MD) is yours
   | 'sent'      // faxed — waiting on the physician
-  | 'skip'      // asks for nothing (no-show, cancelled, too old)
+  | 'skip'      // asks for nothing (no-show, cancelled, tentative, too old)
   | 'none';     // nothing to show
 
 export type DocAction =
@@ -396,6 +396,9 @@ export function buildDocumentation(src: DocSources): DocumentationData {
       }
       if (ev) { claimedEvals.add(ev.id); add(evalCellFor(ev, date, key)); continue; }
       if (note) { claimedNotes.add(note.id); add(noteCell(note, date, key)); continue; }
+
+      // A pencilled-in hold asks for nothing until it is given another status.
+      if (a.status === 'tentative') { add({ key, state: 'skip', date, text: 'Tentative' }); continue; }
 
       // Nothing written. Agencies that don't want notes ask for nothing.
       if (s.contract && a.entity_requires_notes === 0) {
