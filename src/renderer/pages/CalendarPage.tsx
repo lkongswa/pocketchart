@@ -943,7 +943,7 @@ export default function CalendarPage() {
     try {
       const feeStr = await window.api.settings.get('late_cancel_fee');
       const fee = parseFloat(feeStr || '0');
-      if (fee > 0) {
+      if (fee > 0 && !appt.entity_is_w2) {
         const charge = window.confirm(`Charge late cancellation fee of $${fee.toFixed(2)}?`);
         if (charge) {
           await window.api.invoices.createFeeInvoice({
@@ -974,7 +974,7 @@ export default function CalendarPage() {
     try {
       const feeStr = await window.api.settings.get('no_show_fee');
       const fee = parseFloat(feeStr || '0');
-      if (fee > 0) {
+      if (fee > 0 && !appt.entity_is_w2) {
         const charge = window.confirm(`Charge no-show fee of $${fee.toFixed(2)}?`);
         if (charge) {
           await window.api.invoices.createFeeInvoice({

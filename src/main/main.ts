@@ -34,7 +34,7 @@ import { abnProblems, fillAbn, readAbnTemplate } from './abnForm';
 import { buildNotePdf, buildEvalPdf, buildBulkNotesPdf, buildSignatureLogPdf } from './notePdfGenerator';
 import { allTimeSegments, totalSegmentMinutes } from '../shared/timeSegments';
 import { listUnbilledSessions } from './unbilledSessions';
-import { buildBillingOverview } from './billingOverview';
+import { buildBillingOverview, w2PayByEntity } from './billingOverview';
 import { readIcs } from './calendarFeed/icsParse';
 import { applyInstances, calendarOwner, refreshOverlap, reviewRows, reviewCount, overlappingVisits } from './calendarFeed/calendarSync';
 import { loadPricingContext, priceVisits, restoreDiscountUse } from './invoicePricing';
@@ -2530,6 +2530,7 @@ function registerIpcHandlers() {
       WHERE n.client_id = ? AND ${SQL_NOTE_SIGNED} AND n.deleted_at IS NULL
         AND n.charge_amount > 0
         AND n.id NOT IN (SELECT DISTINCT note_id FROM invoice_items WHERE note_id IS NOT NULL)
+        AND (n.entity_id IS NULL OR n.entity_id NOT IN (SELECT id FROM contracted_entities WHERE is_w2 = 1))
       ORDER BY n.date_of_service DESC
     `).all(clientId);
   });
@@ -3128,7 +3129,7 @@ function registerIpcHandlers() {
   const apptSelectQuery = `
     SELECT a.*,
       c.first_name, c.last_name, c.discipline as client_discipline,
-      e.name as entity_name, e.requires_notes as entity_requires_notes,
+      e.name as entity_name, e.requires_notes as entity_requires_notes, e.is_w2 as entity_is_w2,
       cp.name as contractor_patient_name,
       lt.color_index as location_color,
       c.insurance_payer as client_insurance_payer,
@@ -6268,6 +6269,13 @@ function registerIpcHandlers() {
     return `${prefix}-${String(seq).padStart(3, '0')}`;
   };
 
+  /** A W-2 job pays through its payroll, so nothing for it can be put on a new invoice. */
+  const refuseW2Invoice = (entityId: unknown): void => {
+    if (!entityId) return;
+    const e = db.prepare('SELECT name, is_w2 FROM contracted_entities WHERE id = ?').get(entityId) as any;
+    if (e?.is_w2) throw new Error(`${e.name} is a W-2 job, so its visits aren't invoiced.`);
+  };
+
   // ── Invoices ──
   safeHandle('invoices:list', (_event, filters?: { clientId?: number; entityId?: number; status?: string; startDate?: string; endDate?: string }) => {
     // first/last service date + line count let invoice cards show "Oct 2 – Nov 6 · 38 sessions"
@@ -6313,6 +6321,7 @@ function registerIpcHandlers() {
   });
 
   safeHandle('invoices:create', (_event, data: any, items: any[]) => {
+    refuseW2Invoice(data.entity_id);
     const invoiceNumber = generateInvoiceNumber();
     const result = db.prepare(`
       INSERT INTO invoices (client_id, entity_id, invoice_number, invoice_date, due_date, subtotal, discount_amount, total_amount, status, notes)
@@ -6742,6 +6751,7 @@ function registerIpcHandlers() {
   });
 
   safeHandle('invoices:generateFromNotes', (_event, clientId: number, noteIds: number[], entityId?: number) => {
+    refuseW2Invoice(entityId);
     // Guard: check if any of these notes (or their linked appointments) already have an invoice
     for (const nid of noteIds) {
       // Check direct note linkage
@@ -6943,6 +6953,7 @@ function registerIpcHandlers() {
 
   // Create a fee invoice (late cancel / no-show)
   safeHandle('invoices:createFeeInvoice', (_event, data: { client_id?: number; entity_id?: number; description: string; amount: number; service_date: string }) => {
+    refuseW2Invoice(data.entity_id);
     const invoiceNumber = generateInvoiceNumber();
     const result = db.prepare(`
       INSERT INTO invoices (client_id, entity_id, invoice_number, invoice_date, subtotal, total_amount, status)
@@ -7177,6 +7188,7 @@ function registerIpcHandlers() {
     entityId?: number;
   }) => {
     const { clientId, noteIds, entityId } = data;
+    refuseW2Invoice(entityId);
 
     if (clientId && !entityId) {
       db.prepare(`
@@ -7255,6 +7267,7 @@ function registerIpcHandlers() {
     cptCode?: string;
   }) => {
     const { appointmentId, clientId, entityId } = data;
+    refuseW2Invoice(entityId);
 
     // Guard: check if this appointment already has an invoice
     const existingInvoice = db.prepare(`
@@ -8532,8 +8545,8 @@ function registerIpcHandlers() {
       INSERT INTO contracted_entities (name, contact_name, contact_last_name, contact_email, contact_phone, additional_emails,
         billing_address_street, billing_address_city, billing_address_state, billing_address_zip,
         default_note_type, notes, requires_notes, billing_cycle, billing_day, invoice_columns,
-        baa_on_file, baa_signed_date, cancellation_fee, no_show_fee, goals_on_every_note, default_cpt_code)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        baa_on_file, baa_signed_date, cancellation_fee, no_show_fee, goals_on_every_note, default_cpt_code, is_w2)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       data.name, data.contact_name || '', data.contact_last_name || '', data.contact_email || '', data.contact_phone || '',
       data.additional_emails || '',
@@ -8545,7 +8558,8 @@ function registerIpcHandlers() {
       data.baa_on_file ? 1 : 0, data.baa_signed_date ?? null,
       data.cancellation_fee ?? null, data.no_show_fee ?? null,
       data.goals_on_every_note ? 1 : 0,
-      (data.default_cpt_code || '').trim()
+      (data.default_cpt_code || '').trim(),
+      data.is_w2 ? 1 : 0
     );
     return db.prepare('SELECT * FROM contracted_entities WHERE id = ?').get(result.lastInsertRowid);
   });
@@ -8557,17 +8571,21 @@ function registerIpcHandlers() {
     const allowed = ['name', 'contact_name', 'contact_last_name', 'contact_email', 'contact_phone', 'additional_emails',
       'billing_address_street', 'billing_address_city', 'billing_address_state', 'billing_address_zip',
       'default_note_type', 'notes', 'requires_notes', 'billing_cycle', 'billing_day', 'invoice_columns',
-      'baa_on_file', 'baa_signed_date', 'cancellation_fee', 'no_show_fee', 'goals_on_every_note', 'default_cpt_code'];
+      'baa_on_file', 'baa_signed_date', 'cancellation_fee', 'no_show_fee', 'goals_on_every_note', 'default_cpt_code', 'is_w2'];
     for (const key of allowed) {
       if (data[key] !== undefined) {
         fields.push(`${key} = ?`);
-        values.push(key === 'requires_notes' || key === 'baa_on_file' || key === 'goals_on_every_note' ? (data[key] ? 1 : 0) : data[key]);
+        values.push(key === 'requires_notes' || key === 'baa_on_file' || key === 'goals_on_every_note' || key === 'is_w2' ? (data[key] ? 1 : 0) : data[key]);
       }
     }
     if (fields.length === 0) throw new Error('No fields to update');
     fields.push('updated_at = CURRENT_TIMESTAMP');
     values.push(id);
+    const wasW2 = data.is_w2 !== undefined ? !!(db.prepare('SELECT is_w2 FROM contracted_entities WHERE id = ?').get(id) as any)?.is_w2 : false;
     db.prepare(`UPDATE contracted_entities SET ${fields.join(', ')} WHERE id = ?`).run(...values);
+    if (data.is_w2 !== undefined && wasW2 !== !!data.is_w2) {
+      auditLog({ actionType: data.is_w2 ? 'entity_marked_w2' : 'entity_unmarked_w2', entityType: 'contracted_entity', entityId: id });
+    }
     return db.prepare('SELECT * FROM contracted_entities WHERE id = ?').get(id);
   });
 
@@ -8650,6 +8668,7 @@ function registerIpcHandlers() {
   // Generate an invoice from a set of contractor appointments
   safeHandle('contractedEntities:createInvoiceFromAppointments', (_event, entityId: number, appointmentIds: number[], invoiceDate: string, dueDate?: string, noteIds: number[] = []) => {
     requireTier('pro');
+    refuseW2Invoice(entityId);
     if (!appointmentIds.length && !noteIds.length) throw new Error('No appointments selected');
     const onLiveInvoice = db.prepare(`
       SELECT i.invoice_number FROM invoices i LEFT JOIN invoice_items ii ON ii.invoice_id = i.id
@@ -9600,6 +9619,7 @@ function registerIpcHandlers() {
       SELECT COUNT(*) AS count, COALESCE(SUM(charge_amount), 0) AS amount
       FROM notes n
       WHERE n.deleted_at IS NULL AND n.signed_at IS NOT NULL AND n.client_id IS NOT NULL
+        AND (n.entity_id IS NULL OR n.entity_id NOT IN (SELECT id FROM contracted_entities WHERE is_w2 = 1))
         AND n.id NOT IN (
           SELECT ii.note_id FROM invoice_items ii
           JOIN invoices i ON i.id = ii.invoice_id
@@ -11804,7 +11824,7 @@ function registerIpcHandlers() {
 
     // Visits by entity
     const visitsByEntity = db.prepare(`
-      SELECT n.entity_id, ce.name AS entity_name, COUNT(*) AS count
+      SELECT n.entity_id, ce.name AS entity_name, COUNT(*) AS count, COALESCE(ce.is_w2, 0) AS is_w2
       FROM notes n
       LEFT JOIN contracted_entities ce ON ce.id = n.entity_id
       WHERE n.deleted_at IS NULL AND n.signed_at IS NOT NULL
@@ -11821,6 +11841,7 @@ function registerIpcHandlers() {
       reimbursedMileage: mileageRow.reimbursedMileage,
       deductibleMileage: mileageRow.deductibleMileage,
       visitsByEntity,
+      w2PayByEntity: w2PayByEntity(db, startDate, endDate, localToday()),
     };
   });
 
@@ -11853,6 +11874,13 @@ function registerIpcHandlers() {
       `).all(startDate, endDate) as any[];
       for (const r of revenueByEntity) {
         lines.push(`"${r.name}",${r.total.toFixed(2)}`);
+      }
+
+      const w2Pay = w2PayByEntity(db, startDate, endDate, localToday());
+      if (w2Pay.length > 0) {
+        lines.push('', 'W-2 Jobs (expected pay; never invoiced)');
+        lines.push('Agency,Visits,Expected Pay');
+        for (const r of w2Pay) lines.push(`"${r.entity_name}",${r.count},${r.total.toFixed(2)}`);
       }
 
       // Private pay

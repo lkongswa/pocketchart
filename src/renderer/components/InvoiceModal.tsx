@@ -462,7 +462,7 @@ export default function InvoiceModal({
             <div>
               <label className="label">Bill To</label>
               {/* Type toggle */}
-              {!invoice && entities.length > 0 && (
+              {!invoice && entities.some((e) => !e.is_w2) && (
                 <div className="flex gap-1 mb-2">
                   <button
                     type="button"
@@ -506,7 +506,7 @@ export default function InvoiceModal({
                   disabled={!!invoice}
                 >
                   <option value="">Select agency...</option>
-                  {entities.map((e) => (
+                  {entities.filter((e) => !e.is_w2 || e.id === entityId).map((e) => (
                     <option key={e.id} value={e.id}>
                       {e.name}
                     </option>

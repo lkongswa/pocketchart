@@ -41,7 +41,9 @@ export interface BillingItem {
   alreadyBilled?: boolean;
   /** 'Share after Medicare': what the patient owes once the insurance has paid. */
   share?: string;
-  /** Small extra words: 'Evaluation', 'No-show fee', 'Part paid'. */
+  /** A visit at a W-2 job: never invoiced. Its amount is the expected pay, counted as paid once the paperwork is done. */
+  w2?: boolean;
+  /** Small extra words: 'Evaluation', 'No-show fee', 'Part paid', 'W-2'. */
   label?: string;
   method?: ClaimMethod;
   /** Sent, Processing, Pending. */
@@ -68,6 +70,7 @@ export interface BillingEntityInfo {
   name: string;
   billing_cycle: string;
   billing_day: number;
+  is_w2: boolean;
 }
 
 export interface BillingOverview {

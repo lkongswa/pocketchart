@@ -241,6 +241,10 @@ const EntityDetailPage: React.FC = () => {
     }
   }, [tab, loadAppointments, loadContractorPatients]);
 
+  // A W-2 job has nothing waiting for an invoice, so its list always shows every visit.
+  const isW2 = !!entity?.is_w2;
+  useEffect(() => { if (isW2) setApptFilter('all'); }, [isW2]);
+
   // Clear selection when the time filter changes — selected rows may scroll out of view,
   // and we don't want a hidden selection silently rolled into a generated invoice.
   useEffect(() => {
@@ -921,8 +925,8 @@ const EntityDetailPage: React.FC = () => {
               <p className="text-sm text-[var(--color-text-secondary)] mt-0.5">{entity.contact_name}</p>
             )}
             <div className="flex items-center flex-wrap gap-2 mt-2">
-              <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-purple-100 text-purple-700">
-                {BILLING_CYCLE_LABELS[entity.billing_cycle] || 'Monthly'} billing
+              <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-purple-100 text-purple-700" data-entity={entity.is_w2 ? 'w2' : undefined}>
+                {entity.is_w2 ? 'W-2 job · no invoices' : `${BILLING_CYCLE_LABELS[entity.billing_cycle] || 'Monthly'} billing`}
               </span>
               <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium ${entity.requires_notes ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-600'}`}>
                 {entity.requires_notes ? 'Docs in PocketChart' : 'External docs'}
@@ -1015,7 +1019,7 @@ const EntityDetailPage: React.FC = () => {
           <div className="flex items-center justify-between mb-4 gap-3 flex-wrap">
             <div className="flex items-center gap-3">
               <h3 className="section-title">Appointments</h3>
-              <div className="inline-flex items-center rounded-full border border-[var(--color-border)] bg-[var(--color-bg)] p-0.5">
+              {!isW2 && <div className="inline-flex items-center rounded-full border border-[var(--color-border)] bg-[var(--color-bg)] p-0.5">
                 {(['unbilled', 'all'] as const).map((opt) => (
                   <button
                     key={opt}
@@ -1032,7 +1036,7 @@ const EntityDetailPage: React.FC = () => {
                     {opt === 'unbilled' ? 'Not invoiced' : 'All visits'}
                   </button>
                 ))}
-              </div>
+              </div>}
               {/* Time-range filter — narrow to a month (e.g. last month, to invoice it) or a custom range */}
               <div className="inline-flex items-center rounded-full border border-[var(--color-border)] bg-[var(--color-bg)] p-0.5">
                 {([['all', 'All time'], ['this_month', 'This month'], ['last_month', 'Last month'], ['custom', 'Custom']] as const).map(([key, label]) => (
@@ -1110,20 +1114,20 @@ const EntityDetailPage: React.FC = () => {
                     {applyingBulk ? 'Applying…' : 'Apply'}
                   </button>
                 </div>
-                <input
+                {!isW2 && <input
                   type="date"
                   className="input text-sm"
                   value={invoiceDate}
                   onChange={(e) => setInvoiceDate(e.target.value)}
-                />
-                <button
+                />}
+                {!isW2 && <button
                   className="btn-primary btn-sm gap-1.5"
                   onClick={handleGenerateInvoice}
                   disabled={generatingInvoice}
                 >
                   <Receipt size={14} />
                   {generatingInvoice ? 'Generating…' : `Generate Invoice (${formatCurrency(selectedTotal)})`}
-                </button>
+                </button>}
               </div>
               );
             })()}
@@ -1248,7 +1252,7 @@ const EntityDetailPage: React.FC = () => {
                                 {applyingBulk ? 'Marking…' : `Mark ${group.notMarked.length} as completed`}
                               </button>
                             )}
-                            {billableIds.length > 0 ? (
+                            {isW2 ? null : billableIds.length > 0 ? (
                               <button
                                 className={`btn-primary btn-sm gap-1.5 whitespace-nowrap ${group.notMarked.length > 0 ? '' : 'ml-auto'}`}
                                 onClick={() => createInvoiceFor(billableIds)}

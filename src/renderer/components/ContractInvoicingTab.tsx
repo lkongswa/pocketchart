@@ -49,7 +49,7 @@ export default function ContractInvoicingTab() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const entities: ContractedEntity[] = await window.api.contractedEntities.list().catch(() => []);
+      const entities: ContractedEntity[] = (await window.api.contractedEntities.list().catch(() => [] as ContractedEntity[])).filter((e) => !e.is_w2);
       const results = await Promise.all(
         entities.map(async (entity) => {
           const appts: Appointment[] = await window.api.contractedEntities

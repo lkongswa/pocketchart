@@ -24,7 +24,7 @@ interface EntityStats {
 }
 
 // Per-entity, per-month rollup that powers the month matrix.
-type CellStatus = 'none' | 'planned' | 'unbilled' | 'draft' | 'sent' | 'partial' | 'paid' | 'overdue' | 'void';
+type CellStatus = 'none' | 'planned' | 'unbilled' | 'w2' | 'draft' | 'sent' | 'partial' | 'paid' | 'overdue' | 'void';
 
 interface MonthCell {
   earned: number;         // sum of completed-visit value
@@ -121,7 +121,8 @@ const leftoverDetail = (cell: MonthCell) => [
   cell.notMarkedCount ? `${cell.notMarkedCount} past visit${cell.notMarkedCount === 1 ? '' : 's'} still marked scheduled` : '',
 ].filter(Boolean).join(' · ');
 
-function computeMonths(appts: Appointment[], invoices: Invoice[], keys: string[]): Record<string, MonthCell> {
+/** w2: the agency is a W-2 job, so a visit on no invoice is not waiting for one. */
+function computeMonths(appts: Appointment[], invoices: Invoice[], keys: string[], w2 = false): Record<string, MonthCell> {
   const now = new Date();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const invById = new Map(invoices.map((i) => [i.id, i]));
@@ -142,7 +143,7 @@ function computeMonths(appts: Appointment[], invoices: Invoice[], keys: string[]
       cell.scheduledCount++;
       cell.planned += rate;
       // Already happened but never ticked done, and not on an invoice: easy to lose.
-      if ((a.scheduled_date || '') <= today && !(a.contract_invoice_id && invById.has(a.contract_invoice_id))) {
+      if (!w2 && (a.scheduled_date || '') <= today && !(a.contract_invoice_id && invById.has(a.contract_invoice_id))) {
         cell.notMarkedCount++;
         cell.notMarkedValue += rate;
       }
@@ -152,7 +153,7 @@ function computeMonths(appts: Appointment[], invoices: Invoice[], keys: string[]
       if (a.contract_invoice_id && invById.has(a.contract_invoice_id)) {
         cellInvoiceIds[key].add(a.contract_invoice_id);
         referenced.add(a.contract_invoice_id);
-      } else {
+      } else if (!w2) {
         cell.unbilledCount++;
         cell.unbilledValue += rate;
       }
@@ -171,6 +172,7 @@ function computeMonths(appts: Appointment[], invoices: Invoice[], keys: string[]
     cell.invoices = [...cellInvoiceIds[key]].map((id) => invById.get(id)!).filter(Boolean);
     cell.invoiced = cell.invoices.reduce((s, i) => s + (i.total_amount || 0), 0);
     cell.status = deriveCellStatus(cell);
+    if (w2 && !cell.invoices.length && cell.completedCount > 0) cell.status = 'w2';
   }
   return out;
 }
@@ -179,6 +181,7 @@ const CELL_STYLES: Record<CellStatus, { label: string; cls: string }> = {
   none:     { label: '—',             cls: 'text-[var(--color-text-secondary)]' },
   planned:  { label: 'Planned',       cls: 'bg-blue-50 text-blue-600 border border-blue-200' },
   unbilled: { label: 'Not invoiced',  cls: 'bg-amber-50 text-amber-700 border border-amber-300' },
+  w2:       { label: 'W-2 pay',       cls: 'bg-purple-50 text-purple-700 border border-purple-200' },
   draft:    { label: 'Draft',         cls: 'bg-gray-100 text-gray-700 border border-gray-300' },
   sent:     { label: 'Sent',          cls: 'bg-blue-100 text-blue-700 border border-blue-300' },
   partial:  { label: 'Partial',       cls: 'bg-amber-100 text-amber-800 border border-amber-400' },
@@ -289,7 +292,7 @@ const ContractedEntitiesPage: React.FC = () => {
   const monthDataMap = useMemo(() => {
     const out: Record<number, Record<string, MonthCell>> = {};
     for (const entity of entities) {
-      out[entity.id] = computeMonths(apptsMap[entity.id] || [], invoicesMap[entity.id] || [], monthKeys);
+      out[entity.id] = computeMonths(apptsMap[entity.id] || [], invoicesMap[entity.id] || [], monthKeys, !!entity.is_w2);
     }
     return out;
   }, [entities, apptsMap, invoicesMap, monthKeys]);
@@ -810,6 +813,7 @@ const ContractedEntitiesPage: React.FC = () => {
                           <div className="flex items-center gap-2 min-w-0">
                             <Building2 size={14} className="text-purple-500 flex-shrink-0" />
                             <span className="font-medium text-[var(--color-text)] truncate">{entity.name}</span>
+                            {!!entity.is_w2 && <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-700 flex-shrink-0">W-2</span>}
                           </div>
                         </td>
                         {monthKeys.map((key) => {
@@ -956,7 +960,10 @@ const ContractedEntitiesPage: React.FC = () => {
                     <div className="flex items-center gap-2.5 min-w-0">
                       <Building2 size={16} className="text-purple-500 flex-shrink-0" />
                       <div className="min-w-0">
-                        <h3 className="text-sm font-semibold text-[var(--color-text)] truncate">{entity.name}</h3>
+                        <h3 className="text-sm font-semibold text-[var(--color-text)] truncate">
+                          {entity.name}
+                          {!!entity.is_w2 && <span className="ml-1.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-700 align-middle">W-2</span>}
+                        </h3>
                         {(entity.contact_name || entity.billing_address_city) && (
                           <p className="text-[11px] text-[var(--color-text-secondary)] truncate">
                             {entity.contact_name || `${entity.billing_address_city}, ${entity.billing_address_state}`}
@@ -992,7 +999,7 @@ const ContractedEntitiesPage: React.FC = () => {
                       <div className="flex items-center justify-between">
                         <span className="text-xs text-[var(--color-text-secondary)]">Unbilled</span>
                         <span className={`text-xs font-semibold ${s && s.unbilledValue > 0 ? 'text-amber-500' : 'text-[var(--color-text-secondary)]'}`}>
-                          {s && s.unbilledValue > 0 ? formatCurrency(s.unbilledValue) : '—'}
+                          {entity.is_w2 ? 'W-2, not invoiced' : s && s.unbilledValue > 0 ? formatCurrency(s.unbilledValue) : '—'}
                         </span>
                       </div>
                     </div>

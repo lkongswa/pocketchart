@@ -3093,6 +3093,19 @@ function runMigrations(): void {
 
   // Every start, whatever the version says (see ensureCalendarImportTables).
   ensureCalendarImportTables();
+  ensureW2Column();
+}
+
+/**
+ * contracted_entities.is_w2: 1 = the therapist is this agency's employee (paid through its payroll),
+ * so its visits are scheduled, documented and counted but never invoiced. Existing agencies stay 0.
+ * Run at every start instead of as a numbered upgrade, so it can never push the version past an
+ * upgrade from another branch that this database has not had yet.
+ */
+function ensureW2Column(): void {
+  if (!columnExists('contracted_entities', 'is_w2')) {
+    db.exec('ALTER TABLE contracted_entities ADD COLUMN is_w2 INTEGER DEFAULT 0');
+  }
 }
 
 function createIndexes(): void {
@@ -3755,12 +3768,13 @@ export function importSelectedClients(
           const result = db.prepare(`
             INSERT INTO contracted_entities (name, contact_name, contact_email, contact_phone,
               billing_address_street, billing_address_city, billing_address_state, billing_address_zip,
-              default_note_type, notes, created_at, updated_at, deleted_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              default_note_type, notes, created_at, updated_at, deleted_at, is_w2)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `).run(
             entity.name, entity.contact_name || '', entity.contact_email || '', entity.contact_phone || '',
             entity.billing_address_street || '', entity.billing_address_city || '', entity.billing_address_state || '', entity.billing_address_zip || '',
-            entity.default_note_type || 'soap', entity.notes || '', entity.created_at, entity.updated_at, entity.deleted_at
+            entity.default_note_type || 'soap', entity.notes || '', entity.created_at, entity.updated_at, entity.deleted_at,
+            entity.is_w2 ? 1 : 0 // a W-2 job must not come back asking for invoices
           );
           entityIdMap.set(oldEntityId, Number(result.lastInsertRowid));
           counts.entities++;
